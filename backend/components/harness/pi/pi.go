@@ -1,0 +1,156 @@
+// Package pi is a harness that runs each request as one non-interactive pi
+// coding-agent session (`pi -p --mode json`). Each run gets a private config
+// directory in its environment's scratch space, so the user's own pi
+// configuration is never read or written.
+package pi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"harness"
+	"harness/internal/excerpt"
+)
+
+// Harness runs pi. The request Input is the prompt; the response Output is the
+// text of the agent's final reply.
+type Harness struct {
+	Bin     string // executable; default "pi"
+	BaseURL string
+	Model   string
+	APIKey  string
+	// API is the wire protocol of the endpoint: "openai-completions"
+	// (default), "openai-responses", "anthropic-messages" or
+	// "google-generative-ai".
+	API string
+}
+
+var _ harness.Harness = Harness{}
+
+const (
+	provider = "harness_pi"
+	keyEnv   = "HARNESS_PI_API_KEY"
+)
+
+// Run implements harness.Harness.
+func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
+	if req.Env == nil {
+		return harness.Response{}, harness.ErrNoEnv
+	}
+	bin := h.Bin
+	if bin == "" {
+		bin = "pi"
+	}
+	models, err := h.models()
+	if err != nil {
+		return harness.Response{}, err
+	}
+	if err := req.Env.WriteFile("pi/models.json", models); err != nil {
+		return harness.Response{}, err
+	}
+	args := []string{
+		"-p",
+		"--mode", "json",
+		"--provider", provider,
+		"--model", h.Model,
+		"--no-session",
+		"--offline",
+		"--no-extensions",
+		"--no-skills",
+		"--no-prompt-templates",
+		"--no-themes",
+		"--no-context-files",
+	}
+	if req.SystemPrompt != "" {
+		// pi reads the contents when the argument is a file path; a file keeps
+		// multi-line text intact through the Windows .cmd shim.
+		if err := req.Env.WriteFile("pi/system-prompt.md", []byte(req.SystemPrompt)); err != nil {
+			return harness.Response{}, err
+		}
+		args = append(args, "--append-system-prompt", req.Env.Path("pi/system-prompt.md"))
+	}
+
+	stdout, err := req.Env.Run(ctx, bin, args, map[string]string{
+		"PI_CODING_AGENT_DIR": req.Env.Path("pi"),
+		"PI_TELEMETRY":        "0",
+		keyEnv:                h.APIKey,
+	}, req.Input)
+	req.Emit("stdout", stdout)
+	if err != nil {
+		return harness.Response{}, err
+	}
+	return finalReply(stdout)
+}
+
+// models renders models.json, declaring the endpoint as a custom provider. The
+// key is referenced by environment variable name, so it never touches the
+// disk.
+func (h Harness) models() ([]byte, error) {
+	api := h.API
+	if api == "" {
+		api = "openai-completions"
+	}
+	return json.Marshal(map[string]any{
+		"providers": map[string]any{
+			provider: map[string]any{
+				"baseUrl": h.BaseURL,
+				"api":     api,
+				"apiKey":  keyEnv,
+				"models":  []map[string]string{{"id": h.Model}},
+			},
+		},
+	})
+}
+
+// event is the part of a `--mode json` line this harness reads.
+type event struct {
+	Type    string `json:"type"`
+	Message struct {
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StopReason   string `json:"stopReason"`
+		ErrorMessage string `json:"errorMessage"`
+	} `json:"message"`
+}
+
+// finalReply extracts the text of the last assistant message from the event
+// stream, or the error that message ended with.
+func finalReply(stream []byte) (harness.Response, error) {
+	var last *event
+	sc := bufio.NewScanner(bytes.NewReader(stream))
+	sc.Buffer(nil, 64<<20)
+	for sc.Scan() {
+		var ev event
+		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			continue
+		}
+		if ev.Type == "message_end" && ev.Message.Role == "assistant" {
+			last = &ev
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return harness.Response{}, fmt.Errorf("pi: read events: %w", err)
+	}
+	if last == nil {
+		return harness.Response{}, fmt.Errorf("pi: no assistant reply: %s", excerpt.Tail(stream, 500))
+	}
+	switch last.Message.StopReason {
+	case "error", "aborted":
+		return harness.Response{}, errors.New("pi: " + last.Message.StopReason + ": " + last.Message.ErrorMessage)
+	}
+	var text strings.Builder
+	for _, c := range last.Message.Content {
+		if c.Type == "text" {
+			text.WriteString(c.Text)
+		}
+	}
+	return harness.Response{Output: []byte(strings.TrimSpace(text.String()))}, nil
+}

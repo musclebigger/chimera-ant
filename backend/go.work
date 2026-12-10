@@ -1,0 +1,10 @@
+go 1.26
+
+use (
+	./components/harness
+	./components/orchestrator
+	./components/permission
+	./components/prompt
+	./components/workspace
+	./factory
+)

@@ -1,17 +1,43 @@
 # fuwalls
 
-按层组织，每层是一个独立的 Go module，由根目录的 `go.work` 串起来。
+## backend
 
-| 层 | 职责 | 依赖 |
+Go 后端分两层：底层是互不依赖的 **components**，上层的 **factory** 把它们组装成一套能跑的 agent 编排。每个 component 和 factory 都是独立的 Go module，由 `backend/go.work` 串起来。
+
+```
+backend/
+├── go.work
+├── factory/            组装层
+└── components/
+    ├── orchestrator/
+    ├── harness/
+    ├── prompt/
+    ├── permission/
+    └── workspace/
+```
+
+| 目录 | 职责 | 依赖 |
 |---|---|---|
-| [orchestrator](orchestrator/) | 编排：并发、重试、暂停、超时、触发器、跨任务、持久化 | 仅标准库 |
-| [harness](harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
-| [factory](factory/) | 组装：把注册表里的 harness 接到编排层上 | orchestrator、harness |
+| [factory](backend/factory/) | 组装：把各个 component 组装成一套能跑的编排 | 全部 components |
+| [components/orchestrator](backend/components/orchestrator/) | 编排：并发、准入排队、重试、暂停、超时、触发器、跨任务、持久化 | 仅标准库 |
+| [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
+| [components/prompt](backend/components/prompt/) | system prompt 管理：片段加载与按序拼接 | 仅标准库 |
+| [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能委派给谁（能力模型） | 仅标准库 |
+| [components/workspace](backend/components/workspace/) | 工作空间：agent 运行的执行环境 | 仅标准库 |
 
-`orchestrator` 和 `harness` 互不依赖，只在 `factory` 里组装到一起。
+components 之间互不依赖，只在 factory 里组装到一起。
 
-## 新增一层
+## 新增一个 component
 
-1. 建目录 `<层>/`，在里面执行 `go mod init <层>`；
-2. 在 `go.work` 的 `use` 里加上 `./<层>`；
-3. 需要用到其他层时，在它的 `go.mod` 里 `require <其他层> v0.0.0`。
+1. 建目录 `backend/components/<名字>/`，在里面执行 `go mod init <名字>`；
+2. 在 `backend/go.work` 的 `use` 里加上 `./components/<名字>`；
+3. 在 `backend/factory/go.mod` 里 `require <名字> v0.0.0`，由 factory 组装。component 之间不要互相依赖。
+
+## 测试
+
+对每个 module 分别执行，例如：
+
+```sh
+cd backend/components/orchestrator && go test ./...
+cd backend/factory && go test -skip E2E ./...
+```
