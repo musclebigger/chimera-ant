@@ -1,0 +1,427 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"harness"
+)
+
+const testTimeout = 10 * time.Second
+
+// The test binary doubles as the agent: with HELPER set it acts as the agent
+// process instead of running tests.
+func TestMain(m *testing.M) {
+	switch os.Getenv("HELPER") {
+	case "edit": // add note.txt holding the input, delete remove.txt
+		input, _ := io.ReadAll(os.Stdin)
+		os.WriteFile("note.txt", input, 0o644)
+		os.Remove("remove.txt")
+		fmt.Print("done")
+		os.Exit(0)
+	case "sleep":
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// helperAgent runs the test binary as its agent process and replies with the
+// agent's output followed by the system prompt it was given.
+type helperAgent struct{ mode string }
+
+func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
+	out, err := req.Env.Run(ctx, os.Args[0], nil, map[string]string{"HELPER": h.mode}, req.Input, nil)
+	if err != nil {
+		return harness.Response{}, err
+	}
+	return harness.Response{Output: []byte(string(out) + "|" + req.SystemPrompt)}, nil
+}
+
+var testKinds = map[string]kind{
+	"editor":  {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
+	"sleeper": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"sleep"} }},
+	"tuned":   {Options: []string{"level"}, build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
+}
+
+// fixture is a running service over a fresh data directory, and a workspace
+// holding keep.txt and remove.txt.
+type fixture struct {
+	t         *testing.T
+	url       string
+	workspace string
+	timeout   time.Duration // how long a test run may take
+}
+
+// newFixture serves the test kinds, with one credential "local".
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	return startFixture(t, testKinds, map[string]credential{"local": {BaseURL: "http://127.0.0.1:9", APIKey: "secret-key"}})
+}
+
+func startFixture(t *testing.T, kinds map[string]kind, creds map[string]credential) *fixture {
+	t.Helper()
+	data := t.TempDir()
+	credsJSON, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "credentials.json"), credsJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	for name, text := range map[string]string{"keep.txt": "keep", "remove.txt": "remove me"} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := newServer(data, kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(func() {
+		srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := s.runs.shutdown(ctx); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	})
+	return &fixture{t: t, url: srv.URL, workspace: workspace, timeout: testTimeout}
+}
+
+// call sends a JSON request and decodes a JSON response into out (if not
+// nil), returning the status.
+func (f *fixture) call(method, path string, body, out any) int {
+	f.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, f.url+path, reader)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if out != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			f.t.Fatalf("%s %s: %v: %s", method, path, err, data)
+		}
+	}
+	return resp.StatusCode
+}
+
+func (f *fixture) expect(want int, method, path string, body, out any) {
+	f.t.Helper()
+	if got := f.call(method, path, body, out); got != want {
+		f.t.Fatalf("%s %s: status %d, want %d", method, path, got, want)
+	}
+}
+
+func (f *fixture) spec(kind string, prompt ...string) spec {
+	return spec{
+		Workspace: f.workspace,
+		Harnesses: map[string]harnessSpec{
+			"worker": {
+				Kind: kind, Credential: "local", Model: "m", Prompt: prompt,
+				Policy: policySpec{Files: []fileSpec{{Path: ".", Access: "write"}}},
+			},
+		},
+	}
+}
+
+func (f *fixture) createAssembly(sp spec) assembly {
+	f.t.Helper()
+	var a assembly
+	f.expect(http.StatusCreated, "POST", "/api/assemblies", assemblyBody{Name: "test", Spec: sp}, &a)
+	return a
+}
+
+// testRunToEnd starts a test run and waits until it has ended.
+func (f *fixture) testRunToEnd(id, input string) testRun {
+	f.t.Helper()
+	var run testRun
+	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+id+"/test-runs",
+		map[string]any{"harness": "worker", "input": input}, &run)
+	return f.awaitEnd(run.ID)
+}
+
+func (f *fixture) awaitEnd(runID string) testRun {
+	f.t.Helper()
+	deadline := time.Now().Add(f.timeout)
+	for {
+		var run testRun
+		f.expect(http.StatusOK, "GET", "/api/test-runs/"+runID, nil, &run)
+		if run.EndedAt != nil {
+			return run
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("test run %s still %s", runID, run.State)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (f *fixture) putPrompt(name, text string) {
+	f.t.Helper()
+	f.expect(http.StatusOK, "PUT", "/api/prompts/"+name, map[string]string{"text": text}, nil)
+}
+
+func TestDraftTestPublish(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("editor", "roles/worker"))
+	if a.Status != statusDraft {
+		t.Fatalf("new assembly is %s", a.Status)
+	}
+
+	// Not ready until its prompt fragment exists.
+	var found struct{ Problems []string }
+	f.expect(http.StatusOK, "GET", "/api/assemblies/"+a.ID+"/problems", nil, &found)
+	if len(found.Problems) != 1 || !strings.Contains(found.Problems[0], `unknown fragment "roles/worker"`) {
+		t.Fatalf("problems %v", found.Problems)
+	}
+	f.putPrompt("roles/worker", "Role v1")
+	f.expect(http.StatusOK, "GET", "/api/assemblies/"+a.ID+"/problems", nil, &found)
+	if len(found.Problems) != 0 {
+		t.Fatalf("problems %v", found.Problems)
+	}
+
+	// The test run works on a copy: the result shows the edits, the real
+	// workspace keeps its files.
+	run := f.testRunToEnd(a.ID, "hello")
+	if run.State != "succeeded" || run.Output != "done|Role v1" {
+		t.Fatalf("state %s output %q error %q", run.State, run.Output, run.Error)
+	}
+	if len(run.Changes) != 2 {
+		t.Fatalf("changes %+v", run.Changes)
+	}
+	note, removed := run.Changes[0], run.Changes[1]
+	if note.Path != "note.txt" || note.Kind != "added" || !note.Text || note.After == nil || *note.After != "hello" || note.Before != nil {
+		t.Fatalf("note.txt change %+v", note)
+	}
+	if removed.Path != "remove.txt" || removed.Kind != "deleted" || removed.Before == nil || *removed.Before != "remove me" {
+		t.Fatalf("remove.txt change %+v", removed)
+	}
+	if _, err := os.Stat(filepath.Join(f.workspace, "note.txt")); !os.IsNotExist(err) {
+		t.Fatal("the test run wrote to the real workspace")
+	}
+	if _, err := os.Stat(filepath.Join(f.workspace, "remove.txt")); err != nil {
+		t.Fatal("the test run deleted from the real workspace")
+	}
+
+	// Publishing freezes the assembly and the prompt text it uses.
+	var published assembly
+	f.expect(http.StatusOK, "POST", "/api/assemblies/"+a.ID+"/publish", nil, &published)
+	if published.Status != statusPublished || published.PublishedAt == nil || published.Fragments["roles/worker"] != "Role v1" {
+		t.Fatalf("published %+v", published)
+	}
+	f.expect(http.StatusConflict, "PUT", "/api/assemblies/"+a.ID, assemblyBody{Name: "x", Spec: f.spec("editor")}, nil)
+	f.expect(http.StatusConflict, "DELETE", "/api/assemblies/"+a.ID, nil, nil)
+	f.expect(http.StatusConflict, "POST", "/api/assemblies/"+a.ID+"/publish", nil, nil)
+
+	f.putPrompt("roles/worker", "Role v2")
+	if run := f.testRunToEnd(a.ID, "again"); run.Output != "done|Role v1" {
+		t.Fatalf("published assembly ran with %q: its prompt must stay frozen", run.Output)
+	}
+}
+
+func TestNotReadyIsRefused(t *testing.T) {
+	f := newFixture(t)
+	sp := spec{
+		Workspace:   "relative/dir",
+		Concurrency: -1,
+		Harnesses: map[string]harnessSpec{
+			"a": {
+				Kind: "nope", Credential: "missing", Options: map[string]string{"x": "1"},
+				Policy: policySpec{
+					Files:      []fileSpec{{Path: "../out", Access: "all"}},
+					DelegateTo: []string{"ghost"},
+				},
+			},
+			"b": {Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"bogus": "1", "level": "2"}},
+		},
+	}
+	a := f.createAssembly(sp)
+	var body struct {
+		Error    string
+		Problems []string
+	}
+	f.expect(http.StatusUnprocessableEntity, "POST", "/api/assemblies/"+a.ID+"/publish", nil, &body)
+	want := []string{
+		"workspace: must be an absolute path",
+		"concurrency: must not be negative",
+		`harnesses.a.kind: unknown kind "nope"`,
+		`harnesses.a.credential: unknown credential "missing"`,
+		"harnesses.a.model: required",
+		`harnesses.a.policy.files[0].access: must be "read" or "write"`,
+		`harnesses.a.policy.delegate_to: unknown instance "ghost"`,
+		`harnesses.b.options: "bogus" is not an option of tuned`,
+	}
+	for _, w := range want {
+		if !slices.Contains(body.Problems, w) {
+			t.Errorf("problems lack %q", w)
+		}
+	}
+	if !slices.ContainsFunc(body.Problems, func(p string) bool { return strings.HasPrefix(p, "harnesses.a.policy.files[0].path:") }) {
+		t.Error("problems lack the escaping path")
+	}
+	f.expect(http.StatusUnprocessableEntity, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "b"}, nil)
+	var still assembly
+	f.expect(http.StatusOK, "GET", "/api/assemblies/"+a.ID, nil, &still)
+	if still.Status != statusDraft {
+		t.Fatal("a refused publish changed the assembly")
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	f := newFixture(t)
+	f.expect(http.StatusBadRequest, "POST", "/api/assemblies", map[string]any{"name": "x", "spec": map[string]any{"workspac": "/"}}, nil)
+	f.expect(http.StatusBadRequest, "POST", "/api/assemblies", assemblyBody{Spec: f.spec("editor")}, nil)
+	f.expect(http.StatusNotFound, "GET", "/api/assemblies/0123456789abcdef", nil, nil)
+	f.expect(http.StatusNotFound, "GET", "/api/assemblies/..%2Fcredentials", nil, nil)
+	a := f.createAssembly(f.spec("editor"))
+	f.expect(http.StatusBadRequest, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "nobody"}, nil)
+	f.expect(http.StatusNotFound, "GET", "/api/test-runs/nope", nil, nil)
+}
+
+func TestPromptAPI(t *testing.T) {
+	f := newFixture(t)
+	f.putPrompt("roles/reviewer", "Review.")
+	f.putPrompt("rules", "Be safe.")
+	var names []string
+	f.expect(http.StatusOK, "GET", "/api/prompts", nil, &names)
+	if !slices.Equal(names, []string{"roles/reviewer", "rules"}) {
+		t.Fatalf("names %v", names)
+	}
+	var got fragmentBody
+	f.expect(http.StatusOK, "GET", "/api/prompts/roles/reviewer", nil, &got)
+	if got.Text != "Review." {
+		t.Fatalf("text %q", got.Text)
+	}
+	f.expect(http.StatusBadRequest, "PUT", "/api/prompts/rules", map[string]string{"text": "  "}, nil)
+	f.expect(http.StatusBadRequest, "PUT", "/api/prompts/roles/x.md", map[string]string{"text": "x"}, nil)
+	f.expect(http.StatusNoContent, "DELETE", "/api/prompts/rules", nil, nil)
+	f.expect(http.StatusNotFound, "GET", "/api/prompts/rules", nil, nil)
+	f.expect(http.StatusNotFound, "DELETE", "/api/prompts/rules", nil, nil)
+}
+
+func TestCredentialsAreListedByName(t *testing.T) {
+	f := newFixture(t)
+	var names []string
+	f.expect(http.StatusOK, "GET", "/api/credentials", nil, &names)
+	if !slices.Equal(names, []string{"local"}) {
+		t.Fatalf("credentials %v", names)
+	}
+	var kinds map[string]kind
+	f.expect(http.StatusOK, "GET", "/api/kinds", nil, &kinds)
+	if !slices.Equal(kinds["tuned"].Options, []string{"level"}) {
+		t.Fatalf("kinds %+v", kinds)
+	}
+}
+
+func TestEmptyListsAreArrays(t *testing.T) {
+	f := startFixture(t, testKinds, map[string]credential{})
+	for path, want := range map[string]string{
+		"/api/credentials": "[]",
+		"/api/prompts":     "[]",
+		"/api/assemblies":  "[]",
+		"/api/test-runs":   "[]",
+	} {
+		var raw json.RawMessage
+		f.expect(http.StatusOK, "GET", path, nil, &raw)
+		if string(raw) != want {
+			t.Errorf("%s = %s, want %s", path, raw, want)
+		}
+	}
+	var kinds map[string]json.RawMessage
+	f.expect(http.StatusOK, "GET", "/api/kinds", nil, &kinds)
+	if string(kinds["editor"]) != `{"options":[]}` {
+		t.Errorf("kind without options = %s", kinds["editor"])
+	}
+}
+
+func TestCancelTestRun(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("sleeper"))
+	var run testRun
+	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "worker"}, &run)
+	f.expect(http.StatusNoContent, "POST", "/api/test-runs/"+run.ID+"/cancel", nil, nil)
+	if ended := f.awaitEnd(run.ID); ended.State != "cancelled" {
+		t.Fatalf("state %s", ended.State)
+	}
+	f.expect(http.StatusConflict, "POST", "/api/test-runs/"+run.ID+"/cancel", nil, nil)
+}
+
+func TestTestRunEvents(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("editor"))
+	run := f.testRunToEnd(a.ID, "x") // joining after the end still replays everything
+	resp, err := http.Get(f.url + "/api/test-runs/" + run.ID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	var kinds []string
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "event: end" {
+			break
+		}
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			var ev event
+			if err := json.Unmarshal([]byte(data), &ev); err != nil {
+				t.Fatal(err)
+			}
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	if want := []string{"state.queued", "state.running", "state.succeeded"}; !slices.Equal(kinds, want) {
+		t.Fatalf("events %v, want %v", kinds, want)
+	}
+}
+
+func TestListTestRunsByAssembly(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("editor"))
+	b := f.createAssembly(f.spec("editor"))
+	f.testRunToEnd(a.ID, "1")
+	f.testRunToEnd(b.ID, "2")
+	var runs []testRun
+	f.expect(http.StatusOK, "GET", "/api/test-runs?assembly="+a.ID, nil, &runs)
+	if len(runs) != 1 || runs[0].Assembly != a.ID {
+		t.Fatalf("runs %+v", runs)
+	}
+	f.expect(http.StatusOK, "GET", "/api/test-runs", nil, &runs)
+	if len(runs) != 2 {
+		t.Fatalf("%d runs", len(runs))
+	}
+}

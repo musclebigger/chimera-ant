@@ -49,7 +49,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		return harness.Response{}, err
 	}
 
-	stdout, err := req.Env.Run(ctx, bin, []string{
+	_, err := req.Env.Run(ctx, bin, []string{
 		"exec",
 		"--skip-git-repo-check",
 		"--ephemeral",
@@ -61,8 +61,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	}, map[string]string{
 		"CODEX_HOME": req.Env.Path("codex"),
 		keyEnv:       h.APIKey,
-	}, req.Input)
-	req.Emit("stdout", stdout)
+	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
 	if err != nil {
 		return harness.Response{}, err
 	}

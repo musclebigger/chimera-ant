@@ -4,10 +4,10 @@ system prompt 的管理层：把 prompt 拆成可复用的片段，从一个 Mar
 
 ## 片段
 
-片段文件放在 `backend/components/prompt/fragments/` 下，按用途分子目录：
+片段文件放在一个目录里，按用途分子目录（后端服务把它们放在数据目录的 `prompts/` 下）：
 
 ```
-fragments/
+prompts/
 ├── roles/reviewer.md
 ├── rules/safety.md
 └── formats/json.md
@@ -19,12 +19,14 @@ fragments/
 ## 用法
 
 ```go
-lib, err := prompt.Load(os.DirFS("backend/components/prompt/fragments")) // 运行时读磁盘，改文件不用重新编译
-text, err := lib.Compose("roles/reviewer", "rules/safety")              // 按顺序拼接，片段之间空一行
-lib.Names()                                                             // 所有片段名，已排序
+lib, err := prompt.Load(os.DirFS("data/prompts"))          // 从目录加载，改文件不用重新编译
+lib, err := prompt.NewLibrary(map[string]string{...})      // 或者直接从内存里的片段构造
+text, err := lib.Compose("roles/reviewer", "rules/safety") // 按顺序拼接，片段之间空一行
+text, ok := lib.Fragment("roles/reviewer")                // 单个片段的内容
+lib.Names()                                                // 所有片段名，已排序
 ```
 
-想把 prompt 编译进程序，可以给 `Load` 传一个 `embed.FS`。
+想把 prompt 编译进程序，可以给 `Load` 传一个 `embed.FS`。片段名的规则由 `ValidName` 判断：相对路径、用 `/` 分隔、不带 `.md` 扩展名。
 
 `Compose` 遇到不存在的片段名会返回 `prompt.ErrNotFound`。片段库加载后不可变，可以并发使用。
 

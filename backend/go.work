@@ -7,4 +7,5 @@ use (
 	./components/prompt
 	./components/workspace
 	./factory
+	./host
 )

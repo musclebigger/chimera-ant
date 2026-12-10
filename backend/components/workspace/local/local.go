@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -60,17 +61,19 @@ type env struct {
 	root, scratch string
 }
 
-func (e *env) Run(ctx context.Context, bin string, args []string, vars map[string]string, stdin []byte) ([]byte, error) {
+func (e *env) Run(ctx context.Context, bin string, args []string, vars map[string]string, stdin []byte, onLine func(line []byte)) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = e.root
 	cmd.Env = mergeEnv(os.Environ(), vars)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	lines := &lineSplitter{w: &stdout, onLine: onLine}
+	cmd.Stdout, cmd.Stderr = lines, &stderr
 	cmd.Cancel = func() error { return killTree(cmd.Process) }
 	cmd.WaitDelay = 5 * time.Second
 
 	err := cmd.Run()
+	lines.flush()
 	if ctx.Err() != nil {
 		return stdout.Bytes(), context.Cause(ctx)
 	}
@@ -98,6 +101,49 @@ func (e *env) ReadFile(name string) ([]byte, error) {
 
 func (e *env) Close() error {
 	return os.RemoveAll(e.scratch)
+}
+
+// lineSplitter tees everything written to it into w, keeping the output whole,
+// and reports each completed line to onLine as it arrives, with the trailing
+// newline and any carriage return removed. flush reports a final unterminated
+// line, if any. Empty lines are not reported, and a nil onLine disables
+// reporting. os/exec copies a command's stdout on one goroutine, so Write is
+// never called concurrently with itself.
+type lineSplitter struct {
+	w       io.Writer
+	onLine  func(line []byte)
+	pending []byte
+}
+
+func (s *lineSplitter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if s.onLine != nil {
+		s.pending = append(s.pending, p[:n]...)
+		for {
+			i := bytes.IndexByte(s.pending, '\n')
+			if i < 0 {
+				break
+			}
+			s.report(s.pending[:i])
+			s.pending = s.pending[i+1:]
+		}
+	}
+	return n, err
+}
+
+func (s *lineSplitter) flush() {
+	if s.onLine != nil {
+		s.report(s.pending)
+		s.pending = nil
+	}
+}
+
+func (s *lineSplitter) report(line []byte) {
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if len(line) == 0 {
+		return
+	}
+	s.onLine(bytes.Clone(line))
 }
 
 // relPath turns a mount path into a clean host-relative path inside the root.

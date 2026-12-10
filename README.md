@@ -2,11 +2,12 @@
 
 ## backend
 
-Go 后端分两层：底层是互不依赖的 **components**，上层的 **factory** 把它们组装成一套能跑的 agent 编排。每个 component 和 factory 都是独立的 Go module，由 `backend/go.work` 串起来。
+Go 后端分三层：底层是互不依赖的 **components**；中间的 **factory** 把它们组装成一套能跑的 agent 编排；最上层的 **host** 是后端服务，按存储的配置调用 factory，提供组装的草稿、测试运行和发布。每一层都是独立的 Go module，由 `backend/go.work` 串起来。
 
 ```
 backend/
 ├── go.work
+├── host/               后端服务
 ├── factory/            组装层
 └── components/
     ├── orchestrator/
@@ -18,6 +19,7 @@ backend/
 
 | 目录 | 职责 | 依赖 |
 |---|---|---|
+| [host](backend/host/) | 后端服务：组装的草稿、测试运行、发布，HTTP 接口 | factory、全部 components |
 | [factory](backend/factory/) | 组装：把各个 component 组装成一套能跑的编排 | 全部 components |
 | [components/orchestrator](backend/components/orchestrator/) | 编排：并发、准入排队、重试、暂停、超时、触发器、跨任务、持久化 | 仅标准库 |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
@@ -25,7 +27,9 @@ backend/
 | [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能委派给谁（能力模型） | 仅标准库 |
 | [components/workspace](backend/components/workspace/) | 工作空间：agent 运行的执行环境 | 仅标准库 |
 
-components 之间互不依赖，只在 factory 里组装到一起。
+components 之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。
+
+服务运行时的数据（凭证、prompt 片段、组装）放在数据目录里，不进版本库，见 [host](backend/host/)。
 
 ## 新增一个 component
 
@@ -40,4 +44,5 @@ components 之间互不依赖，只在 factory 里组装到一起。
 ```sh
 cd backend/components/orchestrator && go test ./...
 cd backend/factory && go test -skip E2E ./...
+cd backend/host && go test -skip E2E ./...
 ```

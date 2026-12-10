@@ -25,9 +25,12 @@ type Mount struct {
 type Env interface {
 	// Run executes bin with args in the environment, with the workspace as
 	// its working directory, env added to the inherited environment and stdin
-	// as its input, and returns its standard output. Cancelling ctx stops the
-	// command and everything it started.
-	Run(ctx context.Context, bin string, args []string, env map[string]string, stdin []byte) ([]byte, error)
+	// as its input, and returns its complete standard output. As the command
+	// runs, each completed line of standard output is reported to onLine with
+	// the trailing newline removed, letting a caller surface progress before
+	// the command exits; onLine may be nil. Cancelling ctx stops the command
+	// and everything it started.
+	Run(ctx context.Context, bin string, args []string, env map[string]string, stdin []byte, onLine func(line []byte)) ([]byte, error)
 	// Path returns the location of a scratch file, named by a slash-separated
 	// relative name, as commands run by Run see it.
 	Path(name string) string

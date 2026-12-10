@@ -42,7 +42,7 @@ func (fakeWorkspace) Open(_ context.Context, mounts []workspace.Mount) (workspac
 
 type fakeEnv struct{ mounts []workspace.Mount }
 
-func (*fakeEnv) Run(context.Context, string, []string, map[string]string, []byte) ([]byte, error) {
+func (*fakeEnv) Run(context.Context, string, []string, map[string]string, []byte, func([]byte)) ([]byte, error) {
 	return nil, errors.New("the fake environment runs nothing")
 }
 func (*fakeEnv) Path(name string) string         { return name }

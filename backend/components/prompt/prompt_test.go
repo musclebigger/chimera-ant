@@ -65,3 +65,35 @@ func TestLoadRejectsEmptyFragment(t *testing.T) {
 		t.Fatal("empty fragment accepted")
 	}
 }
+
+func TestNewLibrary(t *testing.T) {
+	lib, err := prompt.NewLibrary(map[string]string{"roles/a": "  A  ", "b": "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lib.Compose("roles/a", "b"); err != nil || got != "A\n\nB" {
+		t.Fatalf("compose %q, %v", got, err)
+	}
+	if text, ok := lib.Fragment("roles/a"); !ok || text != "A" {
+		t.Fatalf("fragment %q, %v", text, ok)
+	}
+	if _, ok := lib.Fragment("missing"); ok {
+		t.Fatal("missing fragment found")
+	}
+	if _, err := prompt.NewLibrary(map[string]string{"x": " "}); err == nil {
+		t.Fatal("empty fragment accepted")
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for _, ok := range []string{"a", "roles/reviewer", "a.b/c"} {
+		if err := prompt.ValidName(ok); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../x", "/abs", `a\b`, "a//b", "a/", "roles/x.md"} {
+		if prompt.ValidName(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

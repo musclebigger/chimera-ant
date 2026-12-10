@@ -79,8 +79,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"PI_CODING_AGENT_DIR": req.Env.Path("pi"),
 		"PI_TELEMETRY":        "0",
 		keyEnv:                h.APIKey,
-	}, req.Input)
-	req.Emit("stdout", stdout)
+	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
 	if err != nil {
 		return harness.Response{}, err
 	}

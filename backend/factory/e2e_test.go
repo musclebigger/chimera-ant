@@ -24,8 +24,8 @@ import (
 
 // End-to-end tests: real agent CLIs registered as harness instances and run
 // through the assembled engine. They call the LLM endpoints configured in
-// .env (see .env.example) and skip any harness whose configuration or CLI is
-// missing.
+// backend/.env (see backend/.env.example) and skip any harness whose
+// configuration or CLI is missing.
 
 const (
 	e2eTimeout = 5 * time.Minute
@@ -35,7 +35,7 @@ const (
 // e2eRegistry registers every configured harness and returns the registry.
 func e2eRegistry(t *testing.T) *harness.Registry {
 	t.Helper()
-	env := loadEnv(t, ".env")
+	env := loadEnv(t, "../.env")
 	reg := harness.NewRegistry()
 	if configured(t, "claude", env, "CC_BASE_URL", "CC_MODEL", "CC_API_KEY") {
 		register(t, reg, "claude-code", claudecode.Harness{

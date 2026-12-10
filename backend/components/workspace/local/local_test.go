@@ -27,6 +27,11 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "lines":
+		fmt.Println("one")
+		fmt.Println("two")
+		fmt.Print("tail-no-newline")
+		os.Exit(0)
 	case "fail":
 		fmt.Fprint(os.Stderr, "something broke")
 		os.Exit(3)
@@ -48,7 +53,7 @@ func open(t *testing.T, mounts ...workspace.Mount) (string, workspace.Env) {
 func TestRunInRoot(t *testing.T) {
 	root, env := open(t)
 	out, err := env.Run(context.Background(), os.Args[0], nil,
-		map[string]string{"HELPER": "report", "GREETING": "hi"}, []byte("input"))
+		map[string]string{"HELPER": "report", "GREETING": "hi"}, []byte("input"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +62,28 @@ func TestRunInRoot(t *testing.T) {
 	}
 }
 
+func TestRunStreamsLines(t *testing.T) {
+	_, env := open(t)
+	var got []string
+	out, err := env.Run(context.Background(), os.Args[0], nil,
+		map[string]string{"HELPER": "lines"}, nil,
+		func(line []byte) { got = append(got, string(line)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every line is reported as it arrives, the final one without a newline.
+	if want := []string{"one", "two", "tail-no-newline"}; !slices.Equal(got, want) {
+		t.Fatalf("streamed %q, want %q", got, want)
+	}
+	// The complete output is still returned intact.
+	if want := "one\ntwo\ntail-no-newline"; string(out) != want {
+		t.Fatalf("output %q, want %q", out, want)
+	}
+}
+
 func TestRunFailureCarriesStderr(t *testing.T) {
 	_, env := open(t)
-	_, err := env.Run(context.Background(), os.Args[0], nil, map[string]string{"HELPER": "fail"}, nil)
+	_, err := env.Run(context.Background(), os.Args[0], nil, map[string]string{"HELPER": "fail"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "something broke") {
 		t.Fatalf("err %v, want stderr in it", err)
 	}
@@ -71,7 +95,7 @@ func TestRunCancelStopsCommand(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	time.AfterFunc(200*time.Millisecond, func() { cancel(cause) })
 	began := time.Now()
-	_, err := env.Run(ctx, os.Args[0], nil, map[string]string{"HELPER": "sleep"}, nil)
+	_, err := env.Run(ctx, os.Args[0], nil, map[string]string{"HELPER": "sleep"}, nil, nil)
 	if !errors.Is(err, cause) {
 		t.Fatalf("err %v, want the cancellation cause", err)
 	}

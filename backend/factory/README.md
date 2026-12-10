@@ -9,7 +9,7 @@ reg := harness.NewRegistry()
 reg.Register("claude-code", claudecode.Harness{...})
 reg.Register("codex", codex.Harness{...})
 
-lib, _ := prompt.Load(os.DirFS("backend/components/prompt/fragments"))
+lib, _ := prompt.Load(os.DirFS("data/prompts"))
 
 e, _ := factory.New(factory.Assembly{
     Workspace: local.Workspace{Root: "/path/to/project"},
@@ -52,8 +52,8 @@ snap, _ := e.Wait(ctx, id)
 
 ```sh
 go test -skip E2E ./...       # 用假 harness 和假 workspace 验证组装规则
-cp .env.example .env          # 填好 base url、model、key
+cp ../.env.example ../.env    # 在 backend/.env 里填好 base url、model、key
 go test -run E2E -v .         # 真实的 Claude Code / Codex / pi 在本地 workspace 上经由组装后的引擎运行
 ```
 
-端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。
+端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `backend/.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。

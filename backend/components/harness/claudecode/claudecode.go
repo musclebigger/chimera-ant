@@ -4,6 +4,8 @@
 package claudecode
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,8 +26,11 @@ type Harness struct {
 
 var _ harness.Harness = Harness{}
 
-// result is the part of `claude -p --output-format json` this harness reads.
+// result is the part of a `claude -p --output-format stream-json` event this
+// harness reads. The run emits one event per line; the final reply is the event
+// whose type is "result".
 type result struct {
+	Type    string `json:"type"`
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
 }
@@ -43,7 +48,10 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"-p",
 		"--bare",
 		"--no-session-persistence",
-		"--output-format", "json",
+		// stream-json emits one JSON event per line as the session runs, so the
+		// run is observable live; --verbose is required with it under --print.
+		"--output-format", "stream-json",
+		"--verbose",
 		"--model", h.Model,
 	}
 	if req.SystemPrompt != "" {
@@ -57,15 +65,32 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	stdout, err := req.Env.Run(ctx, bin, args, map[string]string{
 		"ANTHROPIC_BASE_URL": h.BaseURL,
 		"ANTHROPIC_API_KEY":  h.APIKey,
-	}, req.Input)
-	req.Emit("stdout", stdout)
+	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
 	if err != nil {
 		return harness.Response{}, err
 	}
+	return finalResult(stdout)
+}
 
-	var res result
-	if err := json.Unmarshal(stdout, &res); err != nil {
-		return harness.Response{}, fmt.Errorf("claudecode: decode result: %w: %s", err, excerpt.Tail(stdout, 500))
+// finalResult extracts the reply from the last "result" event in the
+// stream-json output, or the error that event reports.
+func finalResult(stream []byte) (harness.Response, error) {
+	var res *result
+	sc := bufio.NewScanner(bytes.NewReader(stream))
+	sc.Buffer(nil, 64<<20)
+	for sc.Scan() {
+		var ev result
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "result" {
+			continue
+		}
+		r := ev
+		res = &r
+	}
+	if err := sc.Err(); err != nil {
+		return harness.Response{}, fmt.Errorf("claudecode: read events: %w", err)
+	}
+	if res == nil {
+		return harness.Response{}, fmt.Errorf("claudecode: no result event: %s", excerpt.Tail(stream, 500))
 	}
 	if res.IsError {
 		return harness.Response{}, errors.New("claudecode: " + res.Result)
