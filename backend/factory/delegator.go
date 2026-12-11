@@ -17,49 +17,50 @@ import (
 //
 // Every action is checked against the delegating task's authority: whom its
 // policy lets it delegate to and how far, and the file access it holds, which
-// it can hand down whole or narrowed but never widened. A task can only await
-// or cancel work it delegated itself. Delegated work whose write access
-// overlaps a running task's waits in the queue, like any other task.
+// it can hand down whole or narrowed but never widened. Its warehouse access,
+// its own warehouse included, is handed down whole; the delegate's own
+// warehouse is its own regardless. A task can only await or cancel work it
+// delegated itself. Delegated work whose write access overlaps a running
+// task's waits in the queue, like any other task.
 type delegator struct {
-	b       *bridge
-	orch    orchestrator.Orchestrator // scoped to the delegating task
-	self    string                    // harness name of the delegating task
-	task    string                    // delegating task ID
-	lineage []string                  // the delegating task's ancestors, root first
-	grants  permission.Grants         // the delegating task's file access
+	b    *bridge
+	orch orchestrator.Orchestrator // scoped to the delegating task
+	self string                    // harness name of the delegating task
+	task string                    // delegating task ID
+	auth authority                 // the delegating task's authority
 }
 
 func (d delegator) Delegate(name string, input []byte, files ...harness.FileAccess) (string, error) {
 	if _, ok := d.b.reg.Get(name); !ok {
 		return "", fmt.Errorf("factory: %w: %q", harness.ErrNotFound, name)
 	}
-	if err := d.b.policies[d.self].CheckDelegation(name, len(d.lineage), d.children()); err != nil {
+	if err := d.b.policies[d.self].CheckDelegation(name, len(d.auth.lineage), d.children()); err != nil {
 		return "", err
 	}
 	scope, err := d.scope(files)
 	if err != nil {
 		return "", err
 	}
-	lineage := append(slices.Clone(d.lineage), d.task)
-	scopeJSON, err := json.Marshal(scope)
-	if err != nil {
-		return "", err
+	meta := map[string]string{}
+	for key, v := range map[string]any{
+		scopeKey:          scope,
+		warehouseScopeKey: d.auth.warehouses,
+		lineageKey:        append(slices.Clone(d.auth.lineage), d.task),
+	} {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		meta[key] = string(data)
 	}
-	lineageJSON, err := json.Marshal(lineage)
-	if err != nil {
-		return "", err
-	}
-	return d.orch.Submit(Assign(orchestrator.Task{
-		Input: input,
-		Meta:  map[string]string{scopeKey: string(scopeJSON), lineageKey: string(lineageJSON)},
-	}, name))
+	return d.orch.Submit(Assign(orchestrator.Task{Input: input, Meta: meta}, name))
 }
 
 // scope returns the file access to hand down: all of the delegator's own, or
 // the requested part of it.
 func (d delegator) scope(files []harness.FileAccess) (permission.Grants, error) {
 	if len(files) == 0 {
-		return slices.Clone(d.grants), nil
+		return slices.Clone(d.auth.files), nil
 	}
 	requested := make(permission.Grants, 0, len(files))
 	for _, f := range files {
@@ -73,7 +74,7 @@ func (d delegator) scope(files []harness.FileAccess) (permission.Grants, error) 
 	if err != nil {
 		return nil, err
 	}
-	if !d.grants.Covers(requested) {
+	if !d.auth.files.Covers(requested) {
 		return nil, fmt.Errorf("%w: requested file access exceeds the delegator's own", permission.ErrDenied)
 	}
 	return requested, nil

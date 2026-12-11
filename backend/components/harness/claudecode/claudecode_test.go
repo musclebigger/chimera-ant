@@ -1,9 +1,30 @@
 package claudecode
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
+
+	"harness"
+	"harness/internal/envtest"
 )
+
+func TestDirsAreAdded(t *testing.T) {
+	env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+	_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{
+		Env:  env,
+		Dirs: []harness.Dir{{Path: "/wh/mine", Write: true}, {Path: "/wh/theirs"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claude Code needs every directory added, read-only ones included, for
+	// its file tools to reach them.
+	if got, want := envtest.Values(env.Calls[0].Args, "--add-dir"), []string{"/wh/mine", "/wh/theirs"}; !slices.Equal(got, want) {
+		t.Fatalf("--add-dir %q, want %q", got, want)
+	}
+}
 
 func TestFinalResult(t *testing.T) {
 	stream := `{"type":"system","subtype":"init","session_id":"s1"}

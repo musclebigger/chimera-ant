@@ -64,6 +64,14 @@ export function changeKind(harness: HarnessSpec, kind: string, kinds: Record<str
   return { ...harness, kind, options }
 }
 
+/** Gives an instance its own warehouse, or takes it away for an empty name. */
+export function setWarehouse(harness: HarnessSpec, warehouse: string): HarnessSpec {
+  const next = { ...harness }
+  if (warehouse) next.warehouse = warehouse
+  else delete next.warehouse
+  return next
+}
+
 function withDelegates(harness: HarnessSpec, edit: (delegates: string[]) => string[]): HarnessSpec {
   const delegates = harness.policy.delegate_to
   return delegates ? { ...harness, policy: { ...harness.policy, delegate_to: edit(delegates) } } : harness

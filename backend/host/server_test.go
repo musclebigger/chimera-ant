@@ -34,16 +34,31 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "stash": // count what is in the warehouse, then store the input there
+		dir := os.Getenv("WAREHOUSE")
+		found, _ := os.ReadDir(dir)
+		input, _ := io.ReadAll(os.Stdin)
+		os.WriteFile(filepath.Join(dir, "notes.txt"), input, 0o644)
+		fmt.Printf("found %d", len(found))
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
 
-// helperAgent runs the test binary as its agent process and replies with the
-// agent's output followed by the system prompt it was given.
+// helperAgent runs the test binary as its agent process, telling it where its
+// first writable warehouse is, and replies with the agent's output followed
+// by the system prompt it was given.
 type helperAgent struct{ mode string }
 
 func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
-	out, err := req.Env.Run(ctx, os.Args[0], nil, map[string]string{"HELPER": h.mode}, req.Input, nil)
+	vars := map[string]string{"HELPER": h.mode}
+	for _, d := range req.Dirs {
+		if d.Write {
+			vars["WAREHOUSE"] = d.Path
+			break
+		}
+	}
+	out, err := req.Env.Run(ctx, os.Args[0], nil, vars, req.Input, nil)
 	if err != nil {
 		return harness.Response{}, err
 	}
@@ -53,6 +68,7 @@ func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Resp
 var testKinds = map[string]kind{
 	"editor":  {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
 	"sleeper": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"sleep"} }},
+	"stasher": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"stash"} }},
 	"tuned":   {Options: []string{"level"}, build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
 }
 
@@ -149,7 +165,7 @@ func (f *fixture) spec(kind string, prompt ...string) spec {
 		Harnesses: map[string]harnessSpec{
 			"worker": {
 				Kind: kind, Credential: "local", Model: "m", Prompt: prompt,
-				Policy: policySpec{Files: []fileSpec{{Path: ".", Access: "write"}}},
+				Policy: policySpec{Files: []grantSpec{{Path: ".", Access: "write"}}},
 			},
 		},
 	}
@@ -250,6 +266,36 @@ func TestDraftTestPublish(t *testing.T) {
 	}
 }
 
+func TestWarehousesStartEmptyInEveryTestRun(t *testing.T) {
+	f := newFixture(t)
+	sp := f.spec("stasher")
+	worker := sp.Harnesses["worker"]
+	worker.Warehouse = "mine"
+	worker.Policy.Warehouses = []grantSpec{{Path: "theirs", Access: "read"}}
+	sp.Harnesses["worker"] = worker
+	sp.Harnesses["other"] = harnessSpec{Kind: "editor", Credential: "local", Model: "m", Warehouse: "theirs"}
+	a := f.createAssembly(sp)
+	for range 2 {
+		run := f.testRunToEnd(a.ID, "remember this")
+		if run.State != "succeeded" || !strings.HasPrefix(run.Output, "found 0|") {
+			t.Fatalf("state %s output %q error %q: want an empty warehouse", run.State, run.Output, run.Error)
+		}
+		if !strings.Contains(run.Output, `your own warehouse "mine", read-write`) ||
+			!strings.Contains(run.Output, `warehouse "theirs", read-only`) {
+			t.Fatalf("the agent was not told about its warehouses: %q", run.Output)
+		}
+		if len(run.WarehouseChanges) != 1 {
+			t.Fatalf("warehouse changes %+v", run.WarehouseChanges)
+		}
+		if c := run.WarehouseChanges[0]; c.Path != "mine/notes.txt" || c.Kind != "added" || c.After == nil || *c.After != "remember this" {
+			t.Fatalf("warehouse change %+v", c)
+		}
+		if len(run.Changes) != 0 {
+			t.Fatalf("workspace changes %+v: the warehouse is not in the workspace", run.Changes)
+		}
+	}
+}
+
 func TestNotReadyIsRefused(t *testing.T) {
 	f := newFixture(t)
 	sp := spec{
@@ -259,11 +305,21 @@ func TestNotReadyIsRefused(t *testing.T) {
 			"a": {
 				Kind: "nope", Credential: "missing", Options: map[string]string{"x": "1"},
 				Policy: policySpec{
-					Files:      []fileSpec{{Path: "../out", Access: "all"}},
+					Files:      []grantSpec{{Path: "../out", Access: "all"}},
 					DelegateTo: []string{"ghost"},
 				},
 			},
-			"b": {Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"bogus": "1", "level": "2"}},
+			"b": {
+				Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"bogus": "1", "level": "2"},
+				Warehouse: "Shared",
+				Policy: policySpec{Warehouses: []grantSpec{
+					{Path: "c-wh/notes", Access: "read"},
+					{Path: ".", Access: "all"},
+					{Path: "elsewhere", Access: "read"},
+				}},
+			},
+			"c": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
+			"d": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
 		},
 	}
 	a := f.createAssembly(sp)
@@ -281,6 +337,12 @@ func TestNotReadyIsRefused(t *testing.T) {
 		`harnesses.a.policy.files[0].access: must be "read" or "write"`,
 		`harnesses.a.policy.delegate_to: unknown instance "ghost"`,
 		`harnesses.b.options: "bogus" is not an option of tuned`,
+		`harnesses.b.warehouse: "Shared" must consist of a-z, 0-9, _ and -`,
+		`harnesses.b.policy.warehouses[0].path: "c-wh/notes" must name a whole warehouse: a-z, 0-9, _ and -`,
+		`harnesses.b.policy.warehouses[1].access: must be "read" or "write"`,
+		`harnesses.b.policy.warehouses[1].path: "." must name a whole warehouse: a-z, 0-9, _ and -`,
+		`harnesses.b.policy.warehouses[2].path: no instance here has the warehouse "elsewhere"`,
+		`harnesses.d.warehouse: "c-wh" is already the warehouse of c`,
 	}
 	for _, w := range want {
 		if !slices.Contains(body.Problems, w) {

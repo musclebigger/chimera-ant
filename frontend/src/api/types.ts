@@ -2,13 +2,16 @@
 
 export type Access = "read" | "write"
 
-export interface FileGrant {
+/** Access to a path in a tree: the workspace, or the warehouses. */
+export interface Grant {
   path: string
   access: Access
 }
 
 export interface Policy {
-  files?: FileGrant[]
+  files?: Grant[]
+  /** Access to other instances' warehouses; each path names a whole warehouse. */
+  warehouses?: Grant[]
   delegate_to?: string[]
   max_children?: number
   max_depth?: number
@@ -20,6 +23,8 @@ export interface HarnessSpec {
   model: string
   options?: Record<string, string>
   prompt?: string[]
+  /** The instance's own warehouse, where its agent keeps what it builds up across runs. */
+  warehouse?: string
   policy: Policy
 }
 
@@ -77,6 +82,8 @@ export interface TestRun {
   output: string
   error?: string
   changes: Change[]
+  /** What the agents put in the warehouses, which start empty in every test run; paths start with the warehouse name. */
+  warehouse_changes: Change[]
   started_at: string
   ended_at?: string
 }

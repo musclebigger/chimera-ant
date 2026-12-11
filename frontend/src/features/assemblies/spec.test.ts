@@ -10,6 +10,7 @@ import {
   removeHarness,
   renameHarness,
   renameProblem,
+  setWarehouse,
 } from "@/features/assemblies/spec"
 
 const harness = (delegateTo?: string[]): HarnessSpec => ({
@@ -25,6 +26,12 @@ const team = (): Spec => ({
 })
 
 describe("spec edits", () => {
+  it("sets a warehouse and drops it when cleared", () => {
+    const owner = setWarehouse(harness(), "notes")
+    expect(owner.warehouse).toBe("notes")
+    expect("warehouse" in setWarehouse(owner, "")).toBe(false)
+  })
+
   it("fills in what the API omits", () => {
     const spec = normalizeSpec({ workspace: "", harnesses: null } as unknown as Spec)
     expect(spec.harnesses).toEqual({})

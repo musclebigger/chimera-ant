@@ -55,6 +55,11 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"--verbose",
 		"--model", h.Model,
 	}
+	for _, d := range req.Dirs {
+		// Claude Code's file tools stay inside the working directory and the
+		// directories added here.
+		args = append(args, "--add-dir", d.Path)
+	}
 	if req.SystemPrompt != "" {
 		// Passed as a file: multi-line text does not survive the Windows .cmd
 		// shim as an argument.

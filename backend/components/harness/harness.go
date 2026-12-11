@@ -30,6 +30,10 @@ type Request struct {
 	// Env is where the harness executes. Harnesses run their processes and
 	// keep their files only through it. Required.
 	Env Env
+	// Dirs are directories outside the working directory that the run may
+	// use, located as commands run by Env see them. A harness whose agent
+	// confines itself to its working directory lets it reach them.
+	Dirs []Dir
 	// Events receives progress events while the harness runs. Nil discards
 	// them; harnesses report through Emit rather than calling it directly.
 	Events func(Event)
@@ -82,6 +86,12 @@ type Delegator interface {
 	// Cancel stops work this harness delegated. Await then reports it as
 	// cancelled.
 	Cancel(id string) error
+}
+
+// Dir is a directory outside the working directory that a run may use.
+type Dir struct {
+	Path  string
+	Write bool // false: read only
 }
 
 // FileAccess asks for access to a workspace path and everything below it.

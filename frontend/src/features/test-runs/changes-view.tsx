@@ -5,10 +5,10 @@ import { cn } from "@/lib/utils"
 
 const kinds: Record<Change["kind"], string> = { added: "新增", modified: "修改", deleted: "删除" }
 
-/** The files a test run changed in its copy of the workspace. */
-export function ChangesView({ changes }: { changes: Change[] }) {
+/** The files a test run changed in its copy of the workspace, or put in the warehouses. */
+export function ChangesView({ changes, empty = "没有改动任何文件。" }: { changes: Change[]; empty?: string }) {
   if (changes.length === 0) {
-    return <p className="text-sm text-muted-foreground">没有改动任何文件。</p>
+    return <p className="text-sm text-muted-foreground">{empty}</p>
   }
   return (
     <div className="space-y-3">

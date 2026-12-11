@@ -36,7 +36,7 @@ func TestE2EDraftTestPublish(t *testing.T) {
 				Kind: "pi", Credential: "pi", Model: env["PI_MODEL"],
 				Options: map[string]string{"api": env["PI_API"]},
 				Prompt:  []string{"test/codeword"},
-				Policy:  policySpec{Files: []fileSpec{{Path: ".", Access: "write"}}},
+				Policy:  policySpec{Files: []grantSpec{{Path: ".", Access: "write"}}},
 			},
 		},
 	})

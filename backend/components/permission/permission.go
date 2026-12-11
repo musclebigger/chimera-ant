@@ -1,7 +1,8 @@
-// Package permission decides what agents may do at run time: which workspace
-// paths they may read or write, whom they may delegate to and how far. It only
-// describes and decides; enforcing the decisions is up to the caller. It knows
-// nothing about agents, workspaces or scheduling.
+// Package permission decides what agents may do at run time: which paths of
+// the workspace and of other agents' warehouses they may read or write, whom
+// they may delegate to and how far. It only describes and decides; enforcing
+// the decisions is up to the caller. It knows nothing about agents,
+// workspaces, warehouses or scheduling.
 //
 // Access is denied unless granted, and authority only flows downward: a
 // delegated task never gets more than its delegator holds.
@@ -21,7 +22,7 @@ var (
 	ErrConflict = errors.New("permission: conflicting access")
 )
 
-// Access is a level of access to a path.
+// Access is a level of access to a path in a tree.
 type Access int
 
 const (
@@ -40,10 +41,11 @@ func (a Access) String() string {
 	return "none"
 }
 
-// Grant gives access to a path and everything below it.
+// Grant gives access to a path in a tree — the workspace, or the warehouses —
+// and everything below it.
 type Grant struct {
-	// Path is slash-separated and relative to the workspace root; "." is the
-	// root itself.
+	// Path is slash-separated and relative to the root of the tree; "." is
+	// the root itself.
 	Path   string
 	Access Access
 }
@@ -52,7 +54,7 @@ type Grant struct {
 type Grants []Grant
 
 // Normalize returns g with clean paths and without grants of no access. It
-// fails on a path that is absolute or leaves the workspace.
+// fails on a path that is absolute or leaves its tree.
 func (g Grants) Normalize() (Grants, error) {
 	out := make(Grants, 0, len(g))
 	for _, gr := range g {
@@ -137,7 +139,7 @@ func cleanPath(p string) (string, error) {
 	}
 	c := path.Clean(p)
 	if path.IsAbs(c) || c == ".." || strings.HasPrefix(c, "../") {
-		return "", fmt.Errorf("permission: path %q leaves the workspace", p)
+		return "", fmt.Errorf("permission: path %q leaves its tree", p)
 	}
 	return c, nil
 }

@@ -48,6 +48,7 @@ func (*fakeEnv) Run(context.Context, string, []string, map[string]string, []byte
 func (*fakeEnv) Path(name string) string         { return name }
 func (*fakeEnv) WriteFile(string, []byte) error  { return nil }
 func (*fakeEnv) ReadFile(string) ([]byte, error) { return nil, os.ErrNotExist }
+func (*fakeEnv) Locate(tree, p string) string    { return "/" + tree + "/" + p }
 func (*fakeEnv) Close() error                    { return nil }
 
 func assemble(t *testing.T, a factory.Assembly, opts ...orchestrator.Option) *orchestrator.Engine {

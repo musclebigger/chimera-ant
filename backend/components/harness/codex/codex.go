@@ -49,7 +49,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		return harness.Response{}, err
 	}
 
-	_, err := req.Env.Run(ctx, bin, []string{
+	args := []string{
 		"exec",
 		"--skip-git-repo-check",
 		"--ephemeral",
@@ -57,8 +57,15 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"--color", "never",
 		"-m", h.Model,
 		"-o", req.Env.Path("codex/last-message.txt"),
-		"-",
-	}, map[string]string{
+	}
+	for _, d := range req.Dirs {
+		// Codex's sandbox lets the agent read anywhere but write only in the
+		// working directory and the directories added here.
+		if d.Write {
+			args = append(args, "--add-dir", d.Path)
+		}
+	}
+	_, err := req.Env.Run(ctx, bin, append(args, "-"), map[string]string{
 		"CODEX_HOME": req.Env.Path("codex"),
 		keyEnv:       h.APIKey,
 	}, req.Input, func(line []byte) {

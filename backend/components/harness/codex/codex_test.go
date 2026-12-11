@@ -1,9 +1,33 @@
 package codex
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
+
+	"harness"
+	"harness/internal/envtest"
 )
+
+func TestWritableDirsAreAdded(t *testing.T) {
+	env := &envtest.Env{Files: map[string][]byte{"codex/last-message.txt": []byte("ok")}}
+	_, err := Harness{Model: "m", Sandbox: "workspace-write"}.Run(context.Background(), harness.Request{
+		Env:  env,
+		Dirs: []harness.Dir{{Path: "/wh/mine", Write: true}, {Path: "/wh/theirs"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := env.Calls[0].Args
+	// Codex reads anywhere; only the writable directory needs adding.
+	if got, want := envtest.Values(args, "--add-dir"), []string{"/wh/mine"}; !slices.Equal(got, want) {
+		t.Fatalf("--add-dir %q, want %q", got, want)
+	}
+	if args[len(args)-1] != "-" {
+		t.Fatalf("args %q: the prompt must still come from stdin", args)
+	}
+}
 
 func TestTOMLString(t *testing.T) {
 	for in, want := range map[string]string{

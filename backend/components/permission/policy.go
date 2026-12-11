@@ -10,6 +10,11 @@ import (
 type Policy struct {
 	// Files is the workspace access. Paths not granted are invisible.
 	Files Grants
+	// Warehouses is the access to warehouses other than the agent's own: a
+	// path's first element names a warehouse. An agent's own warehouse is
+	// part of its assembly, not of its policy. Warehouses not granted are
+	// invisible.
+	Warehouses Grants
 	// DelegateTo lists the agents a task of this agent may delegate to.
 	DelegateTo []string
 	// MaxChildren caps how many tasks a single task may delegate in total.

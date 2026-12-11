@@ -19,13 +19,17 @@ const (
 )
 
 // showMounts replies with the mounts its environment was opened with, as
-// "ro:path" / "rw:path" separated by spaces.
+// "ro:path" / "rw:path" separated by spaces, a path in a tree other than the
+// workspace prefixed with "tree:".
 var showMounts = fn(func(_ context.Context, req harness.Request) (harness.Response, error) {
 	var parts []string
 	for _, m := range req.Env.(*fakeEnv).mounts {
 		mode := "rw:"
 		if m.ReadOnly {
 			mode = "ro:"
+		}
+		if m.Tree != "" {
+			mode += m.Tree + ":"
 		}
 		parts = append(parts, mode+m.Path)
 	}

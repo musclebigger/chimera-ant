@@ -9,9 +9,9 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
-import { FilesEditor } from "@/features/assemblies/files-editor"
+import { GrantsEditor } from "@/features/assemblies/grants-editor"
 import { PromptPicker } from "@/features/assemblies/prompt-picker"
-import { changeKind } from "@/features/assemblies/spec"
+import { changeKind, setWarehouse } from "@/features/assemblies/spec"
 
 /** Edits one agent instance of an assembly. */
 export function HarnessCard({
@@ -143,8 +143,41 @@ export function HarnessCard({
 
         <Separator />
         <Field label="文件权限" hint="授权一个路径，等于授权它下面的所有内容；没有授权的路径不可见。">
-          <FilesEditor value={policy.files ?? []} onChange={(files) => setPolicy({ files })} />
+          <GrantsEditor
+            value={policy.files ?? []}
+            onChange={(files) => setPolicy({ files })}
+            empty="看不到 workspace 的任何部分。"
+            placeholder=". 表示整个 workspace"
+            newPath="."
+            addLabel="添加路径"
+          />
         </Field>
+
+        <Separator />
+        <div className="space-y-4">
+          <Field
+            label="数仓"
+            htmlFor={`${id}-warehouse`}
+            hint="agent 自己的数据空间，它在里面自由建库，内容跨运行保留。只能用小写字母、数字、_ 和 -；留空表示没有。"
+          >
+            <Input
+              id={`${id}-warehouse`}
+              className="font-mono"
+              value={harness.warehouse ?? ""}
+              onChange={(e) => onChange(setWarehouse(harness, e.target.value))}
+            />
+          </Field>
+          <Field label="可访问的其他数仓" hint="按整个数仓授权：只读能查询，可写还能建库、写数据。">
+            <GrantsEditor
+              value={policy.warehouses ?? []}
+              onChange={(warehouses) => setPolicy({ warehouses })}
+              empty="看不到其他数仓。"
+              placeholder="数仓名"
+              newPath=""
+              addLabel="添加数仓"
+            />
+          </Field>
+        </div>
 
         <Separator />
         <div className="space-y-3">

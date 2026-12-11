@@ -13,6 +13,7 @@ type Harness interface {
 - `req.Input`：输入，比如 prompt。
 - `req.SystemPrompt`：追加到 agent 内置 system prompt 后面的内容，内置的那部分保留。为空表示不追加。
 - `req.Env`：这次运行的执行环境，必填。harness 只能通过它启动进程（`Run`）、读写自己的私有文件（`WriteFile` / `ReadFile` / `Path`），不直接碰宿主机。没有它时返回 `ErrNoEnv`，属于永久失败。
+- `req.Dirs`：工作目录之外、这次运行可以使用的目录（比如数仓），路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只给可写目录加 `--add-dir`，因为它的沙箱本来就能读任何地方；pi 没有自己的沙箱，不需要处理。
 - `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器把模型写出的文字（每条 assistant 消息）以 `harness.EventText`（`"text"`）事件实时上报，不上报 CLI 的原始输出。
 - 返回 `error` 表示这次运行失败；用 `%w` 包上 `ErrPermanent`，表示重试也没用。
 - `ctx` 结束后必须尽快返回。

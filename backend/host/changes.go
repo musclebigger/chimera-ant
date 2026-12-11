@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,9 +12,10 @@ import (
 )
 
 // change is a difference between a workspace and the copy a test run worked
-// in. Before and After are included for text files up to maxTextSize.
+// in, or a file a test run left in a warehouse. Before and After are included
+// for text files up to maxTextSize.
 type change struct {
-	Path   string  `json:"path"` // slash-separated, relative to the workspace
+	Path   string  `json:"path"` // slash-separated, relative to the workspace or the warehouses
 	Kind   string  `json:"kind"` // "added", "modified" or "deleted"
 	Text   bool    `json:"text"` // Before and After are included
 	Before *string `json:"before,omitempty"`
@@ -107,6 +109,23 @@ func diffTrees(base, work string) ([]change, error) {
 			}
 			c, err = describe(p, "modified", b, a)
 		}
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c)
+	}
+	return changes, nil
+}
+
+// addedFiles lists every regular file under dir as added, in path order.
+func addedFiles(dir string) ([]change, error) {
+	files, err := regularFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	changes := []change{}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		c, err := describe(p, "added", "", files[p])
 		if err != nil {
 			return nil, err
 		}

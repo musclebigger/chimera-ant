@@ -20,20 +20,25 @@ var (
 	errEnded   = errors.New("the test run has ended")
 )
 
-// testRun runs one task on an assembly in a private copy of its workspace and
-// reports the result and the files the agents changed. The copy is discarded
-// afterwards; the real workspace is never touched.
+// testRun runs one task on an assembly in a private copy of its workspace,
+// with every warehouse it refers to starting empty, and reports the result,
+// the files the agents changed and what they put in the warehouses. The copy
+// and the warehouses are discarded afterwards: the real workspace is never
+// touched, and drafts accumulate nothing.
 type testRun struct {
-	ID        string     `json:"id"`
-	Assembly  string     `json:"assembly"`
-	Harness   string     `json:"harness"`
-	Input     string     `json:"input"`
-	State     string     `json:"state"` // the task's state: queued, running, succeeded, ...
-	Output    string     `json:"output"`
-	Error     string     `json:"error,omitempty"`
-	Changes   []change   `json:"changes"` // set when the run has ended
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	ID       string `json:"id"`
+	Assembly string `json:"assembly"`
+	Harness  string `json:"harness"`
+	Input    string `json:"input"`
+	State    string `json:"state"` // the task's state: queued, running, succeeded, ...
+	Output   string `json:"output"`
+	Error    string `json:"error,omitempty"`
+	// Changes and WarehouseChanges are set when the run has ended. Warehouse
+	// paths start with the warehouse name.
+	Changes          []change   `json:"changes"`
+	WarehouseChanges []change   `json:"warehouse_changes"`
+	StartedAt        time.Time  `json:"started_at"`
+	EndedAt          *time.Time `json:"ended_at,omitempty"`
 }
 
 // event is an orchestration event of a test run, from any of its tasks.
@@ -73,11 +78,12 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 	if err != nil {
 		return testRun{}, err
 	}
-	root := filepath.Join(tmp, "workspace")
+	root, warehouses := filepath.Join(tmp, "workspace"), filepath.Join(tmp, "warehouses")
 	live := &liveRun{
 		run: testRun{
 			ID: newID(), Assembly: a.ID, Harness: instance, Input: input,
-			State: orchestrator.StateQueued.String(), Changes: []change{}, StartedAt: time.Now().UTC(),
+			State:   orchestrator.StateQueued.String(),
+			Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC(),
 		},
 		events: newEventLog(),
 	}
@@ -90,7 +96,16 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 	if err := copyTree(a.Spec.Workspace, root); err != nil {
 		return testRun{}, fmt.Errorf("copy the workspace: %w", err)
 	}
-	live.engine, err = s.engine(a, root, func(ev orchestrator.Event) { s.runs.observe(live, ev) })
+	// Every warehouse exists, empty, so that read-only ones can be opened too.
+	if err := os.MkdirAll(warehouses, 0o755); err != nil {
+		return testRun{}, err
+	}
+	for _, w := range a.Spec.warehouses() {
+		if err := os.MkdirAll(filepath.Join(warehouses, w), 0o755); err != nil {
+			return testRun{}, err
+		}
+	}
+	live.engine, err = s.engine(a, root, warehouses, func(ev orchestrator.Event) { s.runs.observe(live, ev) })
 	if err != nil {
 		return testRun{}, err
 	}
@@ -104,7 +119,7 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 	}
 	started = true
 	run := s.runs.add(live)
-	s.runs.wg.Go(func() { s.runs.finish(live, a.Spec.Workspace, root, tmp) })
+	s.runs.wg.Go(func() { s.runs.finish(live, a.Spec.Workspace, root, warehouses, tmp) })
 	return run, nil
 }
 
@@ -126,23 +141,28 @@ func (t *testRuns) observe(live *liveRun, ev orchestrator.Event) {
 }
 
 // finish waits for the run's task, stops the engine so that no agent still
-// writes, records the result and the changes, and deletes the copy.
-func (t *testRuns) finish(live *liveRun, workspace, root, tmp string) {
+// writes, records the result and the changes, and deletes the copy and the
+// warehouses.
+func (t *testRuns) finish(live *liveRun, workspace, root, warehouses, tmp string) {
 	snap, waitErr := live.engine.Wait(context.Background(), live.run.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	stopErr := live.engine.Shutdown(ctx)
 	changes, diffErr := diffTrees(workspace, root)
+	stored, storedErr := addedFiles(warehouses)
 	os.RemoveAll(tmp)
 
 	now := time.Now().UTC()
 	t.mu.Lock()
 	live.run.State, live.run.Output, live.run.Error = snap.State.String(), string(snap.Output), snap.Err
-	if err := errors.Join(waitErr, stopErr, diffErr); err != nil {
+	if err := errors.Join(waitErr, stopErr, diffErr, storedErr); err != nil {
 		live.run.Error = strings.TrimSpace(live.run.Error + "\n" + err.Error())
 	}
 	if changes != nil {
 		live.run.Changes = changes
+	}
+	if stored != nil {
+		live.run.WarehouseChanges = stored
 	}
 	live.run.EndedAt = &now
 	t.mu.Unlock()

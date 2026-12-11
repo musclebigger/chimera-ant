@@ -1,6 +1,6 @@
 # permission
 
-权限层：判断 agent 在**运行时**能做什么。能读写 workspace 的哪些路径，能把活委派给谁、能委派多少、委派链能有多深。它只负责描述和判断，真正执行限制由调用方负责。只依赖 Go 标准库，不知道 agent、workspace 和调度的存在。
+权限层：判断 agent 在**运行时**能做什么。能读写 workspace 和其他 agent 数仓的哪些路径，能把活委派给谁、能委派多少、委派链能有多深。它只负责描述和判断，真正执行限制由调用方负责。只依赖 Go 标准库，不知道 agent、workspace、数仓和调度的存在。
 
 它只管 agent 的运行时行为，不管组装者的配置（有哪些 agent、绑定什么 prompt、并发多少）。
 
@@ -20,6 +20,9 @@ permission.Policy{
         {Path: ".",   Access: permission.Read},   // 整个 workspace 可读
         {Path: "src", Access: permission.Write},  // src 及其下面可写
     },
+    Warehouses: permission.Grants{
+        {Path: "writer-wh", Access: permission.Read}, // 可以读 writer 的数仓
+    },
     DelegateTo:  []string{"reviewer"}, // 只能委派给 reviewer
     MaxChildren: 5,                    // 一个任务最多委派 5 个子任务，0 表示不限
     MaxDepth:    2,                    // 委派链深度上限，0 表示不限
@@ -28,7 +31,16 @@ permission.Policy{
 
 - **默认拒绝**：没有授权的路径不可见，没有列出的 agent 不能委派。
 - **按目录继承**：授权一个路径，等于授权它下面的所有内容。多条授权重叠时取最强的那条。
-- 路径用 `/` 分隔，相对于 workspace 根目录，`.` 表示根目录；越出 workspace 的路径会被拒绝。
+- 路径用 `/` 分隔，相对于它所在的那棵树的根目录，`.` 表示根目录；越出这棵树的路径会被拒绝。`Files` 的树是 workspace，`Warehouses` 的树是所有数仓，路径的第一段就是数仓名。
+
+## 数仓
+
+数仓是 agent 自己的数据空间（一个命名空间），agent 在里面自由建库。`Warehouses` 和 `Files` 用同一套 `Grants`：
+
+- `Read`：能看到、能查询；`Write`：还能建库、删库、写数据。有写权限就能在别人的数仓里建库，不需要别的权限级别。
+- `Warehouses` 只写**别人的**数仓。agent 自己的数仓是组装时绑定的，属于它的身份，不写在策略里，也不随委派衰减（见 factory）。
+- 授权 `.` 等于授权所有数仓，调用方应该拒绝。
+- 数仓的并发写由存储本身（SQLite 的锁和事务）处理，不进入 `Leases`。
 
 ## 委派时的权限衰减
 

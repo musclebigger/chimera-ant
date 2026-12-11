@@ -12,7 +12,7 @@ import { StateBadge } from "@/features/test-runs/state-badge"
 import { useRunEvents } from "@/features/test-runs/use-run-events"
 import { formatDuration, formatTime } from "@/lib/format"
 
-/** One test run: its result, the files it changed, and what happened. */
+/** One test run: its result, the files it changed, what it put in the warehouses, and what happened. */
 export function TestRunView({ runID }: { runID: string }) {
   const run = useTestRun(runID)
   const { events } = useRunEvents(runID)
@@ -78,6 +78,7 @@ export function TestRunView({ runID }: { runID: string }) {
         <Tabs defaultValue="changes">
           <TabsList>
             <TabsTrigger value="changes">文件改动{ended && `（${r.changes.length}）`}</TabsTrigger>
+            <TabsTrigger value="warehouses">数仓{ended && `（${r.warehouse_changes.length}）`}</TabsTrigger>
             <TabsTrigger value="events">运行过程（{events.length}）</TabsTrigger>
           </TabsList>
           <TabsContent value="changes" className="mt-3">
@@ -85,6 +86,15 @@ export function TestRunView({ runID }: { runID: string }) {
               <ChangesView changes={r.changes} />
             ) : (
               <p className="text-sm text-muted-foreground">运行结束后显示改动了哪些文件。</p>
+            )}
+          </TabsContent>
+          <TabsContent value="warehouses" className="mt-3">
+            {ended ? (
+              <ChangesView changes={r.warehouse_changes} empty="没有往数仓里放任何东西。" />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                测试运行时数仓都是空的，运行结束后显示 agent 往里面放了什么，然后丢弃。
+              </p>
             )}
           </TabsContent>
           <TabsContent value="events" className="mt-3">

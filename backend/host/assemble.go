@@ -66,8 +66,9 @@ func (s *server) libraryFor(a assembly) (*prompt.Library, error) {
 }
 
 // engine assembles the orchestration a describes, working in the workspace at
-// root and sending its events to sink. a must be ready.
-func (s *server) engine(a assembly, root string, sink func(orchestrator.Event)) (*orchestrator.Engine, error) {
+// root with the warehouses under warehouses, and sending its events to sink.
+// a must be ready.
+func (s *server) engine(a assembly, root, warehouses string, sink func(orchestrator.Event)) (*orchestrator.Engine, error) {
 	creds, err := loadCredentials(s.credentialsPath())
 	if err != nil {
 		return nil, err
@@ -78,6 +79,7 @@ func (s *server) engine(a assembly, root string, sink func(orchestrator.Event)) 
 	}
 	reg := harness.NewRegistry()
 	bind := map[string][]string{}
+	owned := map[string]string{}
 	policies := map[string]permission.Policy{}
 	for name, h := range a.Spec.Harnesses {
 		k, ok := s.kinds[h.Kind]
@@ -90,6 +92,9 @@ func (s *server) engine(a assembly, root string, sink func(orchestrator.Event)) 
 		if len(h.Prompt) > 0 {
 			bind[name] = h.Prompt
 		}
+		if h.Warehouse != "" {
+			owned[name] = h.Warehouse
+		}
 		policies[name] = h.Policy.policy()
 	}
 	opts := []orchestrator.Option{orchestrator.WithEventSink(sink)}
@@ -100,10 +105,11 @@ func (s *server) engine(a assembly, root string, sink func(orchestrator.Event)) 
 		opts = append(opts, orchestrator.WithMaxAttempts(a.Spec.MaxAttempts))
 	}
 	return factory.New(factory.Assembly{
-		Workspace: local.Workspace{Root: root},
-		Harnesses: reg,
-		Prompts:   lib,
-		Bind:      bind,
-		Policies:  policies,
+		Workspace:  local.Workspace{Root: root, Trees: map[string]string{factory.WarehouseTree: warehouses}},
+		Harnesses:  reg,
+		Prompts:    lib,
+		Bind:       bind,
+		Warehouses: owned,
+		Policies:   policies,
 	}, opts...)
 }

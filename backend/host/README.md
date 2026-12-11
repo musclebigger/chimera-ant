@@ -37,10 +37,10 @@ data/
 ## 组装的生命周期
 
 1. **草稿**：可以随意修改和删除。保存时只检查 JSON 格式，字段写错会被拒绝；内容是否完整、正确，不影响保存。
-2. **测试运行**：先检查组装是否就绪，然后把 workspace 复制到临时目录，在副本上组装一套编排、运行一个任务。结束后列出 agent 改动了哪些文件，再删除副本。**正式的 workspace 不会被改动。**
+2. **测试运行**：先检查组装是否就绪，然后把 workspace 复制到临时目录，在副本上组装一套编排、运行一个任务。组装用到的每个数仓都在临时目录里建成**空目录**，草稿是无状态的，不会读到也不会留下任何积累。结束后列出 agent 改动了哪些文件、往数仓里放了什么，再删除副本和数仓。**正式的 workspace 不会被改动。**
 3. **发布**：检查通过后，把组装和它用到的 prompt 片段**内容**一起定版。发布后不能修改，也不能删除；之后再改片段，也不会影响已发布的组装。
 
-"就绪"的检查项包括：workspace 是存在的绝对路径；至少有一个 agent 实例；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；委派对象是同一组装里的实例。
+"就绪"的检查项包括：workspace 是存在的绝对路径；至少有一个 agent 实例；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；委派对象是同一组装里的实例；数仓名只用小写字母、数字、`_` 和 `-`，一个数仓只能绑定给一个实例；授权访问的数仓必须是一个完整的数仓名（不能是 `.`，也不能是数仓里的子路径），并且是同一组装里某个实例的数仓。
 
 ## 组装配置
 
@@ -58,8 +58,10 @@ data/
         "model": "gpt-5",
         "options": { "wire_api": "responses", "sandbox": "read-only" },
         "prompt": ["roles/reviewer", "rules/safety"],
+        "warehouse": "reviewer-wh",
         "policy": {
           "files": [{ "path": ".", "access": "read" }],
+          "warehouses": [{ "path": "writer-wh", "access": "read" }],
           "delegate_to": [],
           "max_children": 0,
           "max_depth": 0
@@ -71,6 +73,11 @@ data/
 ```
 
 `concurrency`、`max_attempts`、`max_children`、`max_depth` 填 0 或省略，表示使用默认值或不限制。
+
+- `warehouse`：这个实例自己的数仓，agent 在里面自由建库，内容跨运行保留。省略表示没有。
+- `policy.warehouses`：可以访问的别人的数仓，按整个数仓授权：`read` 能查询，`write` 还能建库、写数据。
+
+数仓的设计见 `prd/warehouse.md`。目前只有测试运行，测试运行里数仓总是空的，所以数仓还不会真正积累数据。正式运行已发布组装的入口还没有做。
 
 ## 接口
 
@@ -114,6 +121,10 @@ data/
     { "path": "src/a.go", "kind": "modified", "text": true, "before": "...", "after": "..." },
     { "path": "logo.png", "kind": "added",    "text": false }
   ],
+  "warehouse_changes": [
+    { "path": "reviewer-wh/README.md", "kind": "added", "text": true, "after": "..." },
+    { "path": "reviewer-wh/findings.db", "kind": "added", "text": false }
+  ],
   "started_at": "...",
   "ended_at": "..."
 }
@@ -121,6 +132,7 @@ data/
 
 - `state` 是任务状态：`queued`、`running`、`succeeded`、`failed`、`cancelled`、`timed_out` 等。`ended_at` 有值时，测试运行已经结束，`changes` 已经填好。
 - `changes` 按路径排序，`kind` 是 `added`、`modified` 或 `deleted`。文本文件（不超过 1 MiB）带上改动前后的内容，`text` 为 true；二进制文件和超大文件只给出路径和改动类型。
+- `warehouse_changes` 是 agent 往数仓里放的文件，路径以数仓名开头。测试运行时数仓是空的，所以这里都是 `added`。
 - 测试运行的记录只保存在内存里，服务重启后就没有了。
 
 ### 实时事件

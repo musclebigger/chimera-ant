@@ -150,6 +150,53 @@ func TestOpenRejectsEscapingMounts(t *testing.T) {
 	}
 }
 
+func TestMountsInOtherTrees(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	env, err := Workspace{Root: root, Trees: map[string]string{"data": data}}.Open(context.Background(), []workspace.Mount{
+		{Tree: "data", Path: "mine"},
+		{Tree: "data", Path: "theirs", ReadOnly: true},
+		{Path: "src"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Close()
+	if info, err := os.Stat(filepath.Join(data, "mine")); err != nil || !info.IsDir() {
+		t.Fatalf("writable mount in a tree not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "theirs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a read-only mount in a tree must not be created")
+	}
+	if _, err := os.Stat(filepath.Join(root, "mine")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a tree's mount landed in the workspace")
+	}
+	for _, tc := range []struct{ tree, path, want string }{
+		{"data", "mine", filepath.Join(data, "mine")},
+		{"data", ".", data},
+		{"", "src", filepath.Join(root, "src")},
+		{"elsewhere", "x", ""},
+	} {
+		if got := env.Locate(tc.tree, tc.path); got != tc.want {
+			t.Errorf("Locate(%q, %q) = %q, want %q", tc.tree, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestOpenRejectsBadTrees(t *testing.T) {
+	ws := Workspace{Root: t.TempDir(), Trees: map[string]string{"gone": filepath.Join(t.TempDir(), "missing")}}
+	for _, m := range []workspace.Mount{{Tree: "unknown", Path: "x"}, {Tree: "gone", Path: "x"}} {
+		if _, err := ws.Open(context.Background(), []workspace.Mount{m}); err == nil {
+			t.Errorf("mount in tree %q accepted", m.Tree)
+		}
+	}
+	// A tree no mount uses is not looked at.
+	env, err := ws.Open(context.Background(), []workspace.Mount{{Path: "src"}})
+	if err != nil {
+		t.Fatalf("an unused missing tree failed Open: %v", err)
+	}
+	env.Close()
+}
+
 func TestMergeEnv(t *testing.T) {
 	got := mergeEnv([]string{"PATH=/bin", "Api_Key=old", "KEEP=1"}, map[string]string{"API_KEY": "new"})
 	slices.Sort(got)

@@ -2,7 +2,9 @@
 // in. Each agent run opens its own environment on the workspace; the
 // environment exposes the given mounts, runs commands with the workspace as
 // their working directory, and has private scratch space for the run's own
-// files. Implementations decide how strictly the mounts are enforced.
+// files. Besides the workspace itself, an implementation may be configured
+// with further named trees — directories outside the workspace — that mounts
+// can expose too. Implementations decide how strictly the mounts are enforced.
 package workspace
 
 import "context"
@@ -13,10 +15,14 @@ type Workspace interface {
 	Open(ctx context.Context, mounts []Mount) (Env, error)
 }
 
-// Mount exposes part of the workspace to an environment.
+// Mount exposes part of the workspace, or of another tree, to an environment.
 type Mount struct {
-	// Path is slash-separated and relative to the workspace root; "." is the
-	// root itself. A writable mount that does not exist yet is created.
+	// Tree names the tree the mount is in: "" is the workspace itself, any
+	// other name a tree the implementation was configured with. Opening an
+	// environment with a mount in an unknown tree fails.
+	Tree string
+	// Path is slash-separated and relative to the root of the tree; "." is
+	// the root itself. A writable mount that does not exist yet is created.
 	Path     string
 	ReadOnly bool
 }
@@ -38,6 +44,10 @@ type Env interface {
 	WriteFile(name string, data []byte) error
 	// ReadFile reads a scratch file.
 	ReadFile(name string) ([]byte, error)
+	// Locate returns the location of a path in a tree, given as in a Mount,
+	// as commands run by Run see it. It is meant for mounts the environment
+	// was opened with; anything else may not be reachable there.
+	Locate(tree, path string) string
 	// Close releases the environment and deletes its scratch space.
 	Close() error
 }
