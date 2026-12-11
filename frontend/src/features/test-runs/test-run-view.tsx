@@ -22,6 +22,11 @@ export function TestRunView({ runID }: { runID: string }) {
   if (run.isError) return <LoadError error={run.error} />
   const r = run.data
   const ended = !!r.ended_at
+  // While running, show what the model has written so far.
+  const liveText = events
+    .filter((e) => e.task === r.id && e.kind === "text" && e.data)
+    .map((e) => e.data)
+    .join("\n\n")
 
   return (
     <Card>
@@ -41,7 +46,9 @@ export function TestRunView({ runID }: { runID: string }) {
               size="sm"
               disabled={cancel.isPending}
               onClick={() =>
-                cancel.mutate(r.id, { onError: (error) => toast.error("取消失败", { description: error.message }) })
+                cancel.mutate(r.id, {
+                  onError: (error) => toast.error("取消失败", { description: error.message }),
+                })
               }
             >
               <Square />
@@ -55,7 +62,13 @@ export function TestRunView({ runID }: { runID: string }) {
           <Text>{r.input || "（空）"}</Text>
         </Section>
         <Section title="回复">
-          {ended ? <Text>{r.output || "（空）"}</Text> : <p className="text-sm text-muted-foreground">运行中…</p>}
+          {ended ? (
+            <Text>{r.output || "（空）"}</Text>
+          ) : liveText ? (
+            <Text>{liveText}</Text>
+          ) : (
+            <p className="text-sm text-muted-foreground">运行中…</p>
+          )}
         </Section>
         {r.error && (
           <Section title="错误">

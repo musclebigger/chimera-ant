@@ -61,7 +61,13 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	}, map[string]string{
 		"CODEX_HOME": req.Env.Path("codex"),
 		keyEnv:       h.APIKey,
-	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
+	}, req.Input, func(line []byte) {
+		// codex exec writes the agent's messages to stdout and its progress
+		// log to stderr.
+		if len(bytes.TrimSpace(line)) > 0 {
+			req.Emit(harness.EventText, line)
+		}
+	})
 	if err != nil {
 		return harness.Response{}, err
 	}

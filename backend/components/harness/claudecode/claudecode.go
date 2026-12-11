@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"harness"
 	"harness/internal/excerpt"
@@ -65,11 +66,39 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	stdout, err := req.Env.Run(ctx, bin, args, map[string]string{
 		"ANTHROPIC_BASE_URL": h.BaseURL,
 		"ANTHROPIC_API_KEY":  h.APIKey,
-	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
+	}, req.Input, func(line []byte) {
+		if text := assistantText(line); text != "" {
+			req.Emit(harness.EventText, []byte(text))
+		}
+	})
 	if err != nil {
 		return harness.Response{}, err
 	}
 	return finalResult(stdout)
+}
+
+// assistantText returns the text of an "assistant" stream-json event, or ""
+// for any other line.
+func assistantText(line []byte) string {
+	var ev struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &ev) != nil || ev.Type != "assistant" {
+		return ""
+	}
+	var text strings.Builder
+	for _, c := range ev.Message.Content {
+		if c.Type == "text" {
+			text.WriteString(c.Text)
+		}
+	}
+	return strings.TrimSpace(text.String())
 }
 
 // finalResult extracts the reply from the last "result" event in the

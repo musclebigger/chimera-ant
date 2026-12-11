@@ -131,7 +131,7 @@ data/
 { "task": "任务 id", "kind": "state.running", "data": "", "time": "..." }
 ```
 
-`kind` 为 `state.<状态>` 表示任务状态变化，`retry` 表示重试，`blocked` 表示在排队等待资源（`data` 里是原因），其余是 agent 上报的进度（例如 `stdout`）。委派出去的子任务的事件也在这个流里，用 `task` 区分。
+`kind` 为 `state.<状态>` 表示任务状态变化，`retry` 表示重试，`blocked` 表示在排队等待资源（`data` 里是原因），`text` 是模型写出的文字（每条一条消息），其余是 agent 上报的其他进度。委派出去的子任务的事件也在这个流里，用 `task` 区分。
 
 ### 错误
 

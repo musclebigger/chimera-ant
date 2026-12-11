@@ -19,6 +19,19 @@ func TestFinalResult(t *testing.T) {
 	}
 }
 
+func TestAssistantText(t *testing.T) {
+	for line, want := range map[string]string{
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"hi "},{"type":"tool_use","name":"Read"},{"type":"text","text":"there"}]}}`: "hi there",
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}`:                                                             "",
+		`{"type":"user","message":{"content":[{"type":"text","text":"tool output"}]}}`:                                                               "",
+		`not json`: "",
+	} {
+		if got := assistantText([]byte(line)); got != want {
+			t.Errorf("assistantText(%s) = %q, want %q", line, got, want)
+		}
+	}
+}
+
 func TestFinalResultError(t *testing.T) {
 	stream := `{"type":"system","subtype":"init"}
 {"type":"result","is_error":true,"result":"401 unauthorized"}

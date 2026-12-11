@@ -347,3 +347,44 @@ func TestE2ECancelStopsAgent(t *testing.T) {
 		})
 	}
 }
+
+// TestE2ETextEvents checks that every harness reports what the model wrote as
+// "text" events while it runs, as plain text rather than raw CLI output.
+func TestE2ETextEvents(t *testing.T) {
+	reg := e2eRegistry(t)
+	var mu sync.Mutex
+	texts := map[string][]string{} // task ID -> text events
+	e := e2eEngine(t, reg, orchestrator.WithEventSink(func(ev orchestrator.Event) {
+		if ev.Kind == harness.EventText {
+			mu.Lock()
+			texts[ev.TaskID] = append(texts[ev.TaskID], string(ev.Data))
+			mu.Unlock()
+		}
+	}))
+	for _, name := range reg.Names() {
+		t.Run(name, func(t *testing.T) {
+			id, err := e.Submit(factory.Assign(orchestrator.Task{Input: []byte(pingPrompt), Timeout: e2eTimeout}, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap := waitLong(t, e, id); snap.State != orchestrator.StateSucceeded {
+				t.Fatalf("state %s: %s", snap.State, snap.Err)
+			}
+			mu.Lock()
+			got := texts[id]
+			mu.Unlock()
+			t.Logf("text events: %q", got)
+			if len(got) == 0 {
+				t.Fatal("no text events")
+			}
+			for _, text := range got {
+				if strings.HasPrefix(strings.TrimSpace(text), "{") {
+					t.Errorf("text event looks like raw JSON: %s", text)
+				}
+			}
+			if !strings.Contains(strings.ToUpper(strings.Join(got, "\n")), "PONG") {
+				t.Errorf("text events %q do not contain the reply PONG", got)
+			}
+		})
+	}
+}

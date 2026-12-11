@@ -92,6 +92,10 @@ type FileAccess struct {
 	Write bool // false: read only
 }
 
+// EventText is the kind of event carrying text the model wrote, such as one
+// assistant message, as the run produces it.
+const EventText = "text"
+
 // Emit reports a progress event, if anyone is listening.
 func (r Request) Emit(kind string, data []byte) {
 	if r.Events != nil {

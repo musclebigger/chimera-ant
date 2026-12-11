@@ -79,7 +79,14 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"PI_CODING_AGENT_DIR": req.Env.Path("pi"),
 		"PI_TELEMETRY":        "0",
 		keyEnv:                h.APIKey,
-	}, req.Input, func(line []byte) { req.Emit("stdout", line) })
+	}, req.Input, func(line []byte) {
+		var ev event
+		if json.Unmarshal(line, &ev) == nil && ev.Type == "message_end" && ev.Message.Role == "assistant" {
+			if text := ev.text(); text != "" {
+				req.Emit(harness.EventText, []byte(text))
+			}
+		}
+	})
 	if err != nil {
 		return harness.Response{}, err
 	}
@@ -145,11 +152,16 @@ func finalReply(stream []byte) (harness.Response, error) {
 	case "error", "aborted":
 		return harness.Response{}, errors.New("pi: " + last.Message.StopReason + ": " + last.Message.ErrorMessage)
 	}
+	return harness.Response{Output: []byte(last.text())}, nil
+}
+
+// text returns the text parts of the event's message.
+func (ev event) text() string {
 	var text strings.Builder
-	for _, c := range last.Message.Content {
+	for _, c := range ev.Message.Content {
 		if c.Type == "text" {
 			text.WriteString(c.Text)
 		}
 	}
-	return harness.Response{Output: []byte(strings.TrimSpace(text.String()))}, nil
+	return strings.TrimSpace(text.String())
 }
