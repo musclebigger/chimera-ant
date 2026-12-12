@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,6 +92,7 @@ var testKinds = map[string]kind{
 type fixture struct {
 	t         *testing.T
 	url       string
+	data      string // the service's data directory
 	workspace string
 	timeout   time.Duration // how long a test run may take
 }
@@ -130,7 +132,7 @@ func startFixture(t *testing.T, kinds map[string]kind, creds map[string]credenti
 			t.Errorf("shutdown: %v", err)
 		}
 	})
-	return &fixture{t: t, url: srv.URL, workspace: workspace, timeout: testTimeout}
+	return &fixture{t: t, url: srv.URL, data: data, workspace: workspace, timeout: testTimeout}
 }
 
 // call sends a JSON request and decodes a JSON response into out (if not
@@ -176,7 +178,6 @@ func (f *fixture) expect(want int, method, path string, body, out any) {
 // spec has one instance, "worker", of the given kind, alone.
 func (f *fixture) spec(kind string, prompt ...string) spec {
 	return spec{
-		Workspace:     f.workspace,
 		Collaboration: collaborationSpec{Type: "solo", Entry: "worker"},
 		Harnesses: map[string]harnessSpec{
 			"worker": {
@@ -194,12 +195,23 @@ func (f *fixture) createAssembly(sp spec) assembly {
 	return a
 }
 
+// startTest asks for a test run of the assembly with the given ID, in the
+// fixture's workspace unless body names one, and expects the status want.
+func (f *fixture) startTest(want int, id string, body map[string]any) testRun {
+	f.t.Helper()
+	body = maps.Clone(body)
+	if _, ok := body["workspace"]; !ok {
+		body["workspace"] = f.workspace
+	}
+	var run testRun
+	f.expect(want, "POST", "/api/assemblies/"+id+"/test-runs", body, &run)
+	return run
+}
+
 // testRunToEnd starts a test run and waits until it has ended.
 func (f *fixture) testRunToEnd(id, input string) testRun {
 	f.t.Helper()
-	var run testRun
-	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+id+"/test-runs",
-		map[string]any{"harness": "worker", "input": input}, &run)
+	run := f.startTest(http.StatusCreated, id, map[string]any{"harness": "worker", "input": input})
 	return f.awaitEnd(run.ID)
 }
 
@@ -316,7 +328,6 @@ func TestWarehousesStartEmptyInEveryTestRun(t *testing.T) {
 func TestNotReadyIsRefused(t *testing.T) {
 	f := newFixture(t)
 	sp := spec{
-		Workspace:   "relative/dir",
 		Concurrency: -1,
 		MaxRounds:   -1,
 		Harnesses: map[string]harnessSpec{
@@ -345,7 +356,6 @@ func TestNotReadyIsRefused(t *testing.T) {
 	}
 	f.expect(http.StatusUnprocessableEntity, "POST", "/api/assemblies/"+a.ID+"/publish", nil, &body)
 	want := []string{
-		"workspace: must be an absolute path",
 		"concurrency: must not be negative",
 		"max_rounds: must not be negative",
 		"collaboration.type: required",
@@ -370,7 +380,7 @@ func TestNotReadyIsRefused(t *testing.T) {
 	if !slices.ContainsFunc(body.Problems, func(p string) bool { return strings.HasPrefix(p, "harnesses.a.policy.files[0].path:") }) {
 		t.Error("problems lack the escaping path")
 	}
-	f.expect(http.StatusUnprocessableEntity, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "b"}, nil)
+	f.startTest(http.StatusUnprocessableEntity, a.ID, map[string]any{"harness": "b"})
 	var still assembly
 	f.expect(http.StatusOK, "GET", "/api/assemblies/"+a.ID, nil, &still)
 	if still.Status != statusDraft {
@@ -385,7 +395,10 @@ func TestRequestValidation(t *testing.T) {
 	f.expect(http.StatusNotFound, "GET", "/api/assemblies/0123456789abcdef", nil, nil)
 	f.expect(http.StatusNotFound, "GET", "/api/assemblies/..%2Fcredentials", nil, nil)
 	a := f.createAssembly(f.spec("editor"))
-	f.expect(http.StatusBadRequest, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "nobody"}, nil)
+	f.startTest(http.StatusBadRequest, a.ID, map[string]any{"harness": "nobody"})
+	for _, workspace := range []string{"", "relative/dir", filepath.Join(f.workspace, "keep.txt"), filepath.Join(f.workspace, "missing")} {
+		f.startTest(http.StatusBadRequest, a.ID, map[string]any{"harness": "worker", "workspace": workspace})
+	}
 	f.expect(http.StatusNotFound, "GET", "/api/test-runs/nope", nil, nil)
 }
 
@@ -448,8 +461,7 @@ func TestEmptyListsAreArrays(t *testing.T) {
 func TestCancelTestRun(t *testing.T) {
 	f := newFixture(t)
 	a := f.createAssembly(f.spec("sleeper"))
-	var run testRun
-	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "worker"}, &run)
+	run := f.startTest(http.StatusCreated, a.ID, map[string]any{"harness": "worker"})
 	f.expect(http.StatusNoContent, "POST", "/api/test-runs/"+run.ID+"/cancel", nil, nil)
 	if ended := f.awaitEnd(run.ID); ended.State != "cancelled" {
 		t.Fatalf("state %s", ended.State)
@@ -460,10 +472,87 @@ func TestCancelTestRun(t *testing.T) {
 func TestTestRunTimesOut(t *testing.T) {
 	f := newFixture(t)
 	a := f.createAssembly(f.spec("sleeper"))
-	var run testRun
-	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "worker", "timeout_seconds": 1}, &run)
+	run := f.startTest(http.StatusCreated, a.ID, map[string]any{"harness": "worker", "timeout_seconds": 1})
 	if ended := f.awaitEnd(run.ID); ended.State != "timed_out" {
 		t.Fatalf("state %s, error %q; want it timed out", ended.State, ended.Error)
+	}
+}
+
+// TestTestRunIsKept: what a run leaves stays in its directory after it ends,
+// and the run is still there after a restart, until it is deleted.
+func TestTestRunIsKept(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("editor"))
+	run := f.testRunToEnd(a.ID, "kept")
+	dir := filepath.Join(f.data, "test-runs", run.ID)
+	if note, err := os.ReadFile(filepath.Join(dir, "workspace", "note.txt")); err != nil || string(note) != "kept" {
+		t.Fatalf("the run's workspace holds %q, %v; want the agent's note", note, err)
+	}
+	events, err := os.ReadFile(filepath.Join(dir, eventsFile))
+	if err != nil || !bytes.Contains(events, []byte(`"kind":"state.succeeded"`)) {
+		t.Fatalf("events file %s, %v: want every event, the end included", events, err)
+	}
+
+	restarted, err := newServer(f.data, testKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, log, err := restarted.runs.get(run.ID)
+	if err != nil || again.State != "succeeded" || again.Output != run.Output || len(again.Changes) != len(run.Changes) {
+		t.Fatalf("after a restart: %+v, %v; want the run as it ended", again, err)
+	}
+	if replayed, closed, _ := log.since(0); !closed || len(replayed) == 0 || replayed[len(replayed)-1].Kind != "state.succeeded" {
+		t.Fatalf("after a restart the events are %v (closed %v); want them all", replayed, closed)
+	}
+
+	f.expect(http.StatusNoContent, "DELETE", "/api/test-runs/"+run.ID, nil, nil)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the run's directory is still there: %v", err)
+	}
+	f.expect(http.StatusNotFound, "GET", "/api/test-runs/"+run.ID, nil, nil)
+	f.expect(http.StatusNotFound, "DELETE", "/api/test-runs/"+run.ID, nil, nil)
+}
+
+func TestRunningTestRunIsNotDeleted(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("sleeper"))
+	run := f.startTest(http.StatusCreated, a.ID, map[string]any{"harness": "worker"})
+	f.expect(http.StatusConflict, "DELETE", "/api/test-runs/"+run.ID, nil, nil)
+	f.expect(http.StatusNoContent, "POST", "/api/test-runs/"+run.ID+"/cancel", nil, nil)
+	f.awaitEnd(run.ID)
+	f.expect(http.StatusNoContent, "DELETE", "/api/test-runs/"+run.ID, nil, nil)
+}
+
+// TestInterruptedTestRunIsFoundFailed: a run the service stopped in the
+// middle of is failed on the next start, and says why.
+func TestInterruptedTestRunIsFoundFailed(t *testing.T) {
+	data := t.TempDir()
+	runs, err := loadTestRuns(filepath.Join(data, "test-runs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := testRun{ID: newID(), State: "running", Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC()}
+	if err := os.MkdirAll(runs.path(cut.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.save(cut); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "test-runs", newID()), 0o755); err != nil { // never started
+		t.Fatal(err)
+	}
+	s, err := newServer(data, testKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := s.runs.list("")
+	if len(found) != 1 || found[0].ID != cut.ID || found[0].State != "failed" || found[0].EndedAt == nil ||
+		!strings.Contains(found[0].Error, "stopped") {
+		t.Fatalf("runs %+v: want the cut run, failed", found)
+	}
+	// It stays failed.
+	if reloaded, err := loadTestRuns(filepath.Join(data, "test-runs")); err != nil || reloaded.list("")[0].State != "failed" {
+		t.Fatalf("reloaded: %v", err)
 	}
 }
 
@@ -495,6 +584,9 @@ func TestTestRunEvents(t *testing.T) {
 				own = append(own, ev.Kind)
 			} else {
 				round = append(round, ev.Kind)
+				if ev.Agent != "worker" {
+					t.Errorf("a %s event of the round names agent %q, want worker", ev.Kind, ev.Agent)
+				}
 			}
 		}
 	}
@@ -514,9 +606,8 @@ func TestTestRunCollaborates(t *testing.T) {
 	sp.Harnesses["lead"] = harnessSpec{Kind: "relay", Credential: "local", Model: "m"}
 	sp.Collaboration = collaborationSpec{Type: "supervisor", Entry: "lead"}
 	a := f.createAssembly(sp)
-	var run testRun // with no instance named, the input goes to the entry
-	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"input": "hello"}, &run)
-	run = f.awaitEnd(run.ID)
+	// With no instance named, the input goes to the entry.
+	run := f.awaitEnd(f.startTest(http.StatusCreated, a.ID, map[string]any{"input": "hello"}).ID)
 	if run.State != "succeeded" || !strings.HasPrefix(run.Output, "relayed <reply from=\"worker\" status=\"completed\">\ndone") {
 		t.Fatalf("state %s output %q error %q: want the lead to report the worker's answer", run.State, run.Output, run.Error)
 	}
@@ -533,7 +624,7 @@ func TestTestRunWithoutEntryNeedsAnInstance(t *testing.T) {
 	sp := f.spec("editor")
 	sp.Collaboration = collaborationSpec{Type: "custom"}
 	a := f.createAssembly(sp)
-	f.expect(http.StatusBadRequest, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"input": "x"}, nil)
+	f.startTest(http.StatusBadRequest, a.ID, map[string]any{"input": "x"})
 	if run := f.testRunToEnd(a.ID, "x"); run.State != "succeeded" {
 		t.Fatalf("naming the instance: state %s, error %q", run.State, run.Error)
 	}

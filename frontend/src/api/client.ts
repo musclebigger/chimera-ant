@@ -53,13 +53,15 @@ export const api = {
 
   testRuns: (assembly: string) => request<TestRun[]>("GET", `/test-runs?assembly=${assembly}`),
   testRun: (id: string) => request<TestRun>("GET", `/test-runs/${id}`),
-  startTestRun: (assembly: string, harness: string, input: string, timeoutSeconds: number) =>
+  startTestRun: (assembly: string, workspace: string, harness: string, input: string, timeoutSeconds: number) =>
     request<TestRun>("POST", `/assemblies/${assembly}/test-runs`, {
+      workspace,
       harness,
       input,
       timeout_seconds: timeoutSeconds,
     }),
   cancelTestRun: (id: string) => request<void>("POST", `/test-runs/${id}/cancel`),
+  deleteTestRun: (id: string) => request<void>("DELETE", `/test-runs/${id}`),
 
   /** The URL of a test run's server-sent event stream. */
   testRunEventsURL: (id: string) => `/api/test-runs/${id}/events`,

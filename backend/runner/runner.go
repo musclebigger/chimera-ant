@@ -24,14 +24,16 @@ type Options struct {
 
 const defaultConcurrency = 4
 
-// Event is something that happened in a collaboration. Round is "" for the
-// collaboration's own events, its A2A events (collaboration.EventA2A), and
-// names the round for a round's: "blocked" when it has to wait for write
-// access (the data says for whom), "state.running" when it starts,
-// "state.succeeded", "state.failed" or "state.cancelled" when it ends, and
-// whatever its harness reports in between, such as harness.EventText.
+// Event is something that happened in a collaboration. Round and Agent are
+// "" for the collaboration's own events, its A2A events
+// (collaboration.EventA2A), and name the round and the agent taking it for a
+// round's: "blocked" when it has to wait for write access (the data says for
+// whom), "state.running" when it starts, "state.succeeded", "state.failed" or
+// "state.cancelled" when it ends, and whatever its harness reports in
+// between, such as harness.EventText and harness.EventTool.
 type Event struct {
 	Round string
+	Agent string
 	Kind  string
 	Data  []byte
 	Time  time.Time

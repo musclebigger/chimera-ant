@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,12 +11,11 @@ import (
 	"prompt"
 )
 
-// spec describes an orchestration: the workspace its agents share, the agent
-// instances, each with its model, system prompt, warehouse and permissions,
-// and how they collaborate.
+// spec describes an orchestration: the agent instances, each with its
+// model, system prompt, warehouse and permissions, and how they collaborate.
+// It says nothing of where the agents work: paths in it are relative to the
+// workspace a run gives them.
 type spec struct {
-	// Workspace is the absolute path of the directory the agents work in.
-	Workspace string `json:"workspace"`
 	// Concurrency caps how many rounds of a collaboration run at once,
 	// MaxRounds how many it takes in all; 0 keeps the default.
 	Concurrency   int                    `json:"concurrency,omitempty"`
@@ -103,14 +100,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 		out = append(out, where+": "+fmt.Sprintf(format, args...))
 	}
 
-	switch info, err := os.Stat(s.Workspace); {
-	case s.Workspace == "":
-		add("workspace", "required")
-	case !filepath.IsAbs(s.Workspace):
-		add("workspace", "must be an absolute path")
-	case err != nil || !info.IsDir():
-		add("workspace", "%q is not a directory", s.Workspace)
-	}
 	if s.Concurrency < 0 {
 		add("concurrency", "must not be negative")
 	}

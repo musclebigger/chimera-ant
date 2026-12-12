@@ -14,7 +14,7 @@
 u, _ := factory.Build(factory.Assembly{...}) // 见 factory
 
 answer, err := runner.Collaborate(ctx, u, "c1", "lead", "用户的输入", runner.Options{Concurrency: 4}, func(ev runner.Event) {
-    // ev.Round 为空是协作自己的事件，否则是这一轮的事件
+    // ev.Round 为空是协作自己的事件，否则是这一轮的事件，ev.Agent 是跑这一轮的 agent
 })
 ```
 
@@ -24,12 +24,14 @@ answer, err := runner.Collaborate(ctx, u, "c1", "lead", "用户的输入", runne
 
 `emit` 按发生的先后，一次一条地收到协作的所有事件，每条带时间：
 
+轮次的事件带着 `Round`（轮次 ID）和 `Agent`（跑这一轮的 agent），协作自己的事件两者都为空。
+
 | `Round` | `Kind` | 含义 |
 |---|---|---|
 | 空 | `a2a.status`（`collaboration.EventA2A`） | 协作里的一条消息，`Data` 是 A2A 的 `TaskStatusUpdateEvent` |
 | 轮次 ID | `blocked` | 这一轮要等写权限，`Data` 说明在等谁 |
 | 轮次 ID | `state.running` | 这一轮开始运行 |
-| 轮次 ID | harness 上报的事件，比如 `text` | 模型写出的文字等进度 |
+| 轮次 ID | harness 上报的事件：`text`、`tool`、`tool.result` 等 | 模型写出的文字、调用的工具和工具的结果（见 harness） |
 | 轮次 ID | `state.succeeded` / `state.failed` / `state.cancelled` | 这一轮结束；一轮先报告结束，再让等它的轮次开跑 |
 
 ## 测试

@@ -200,6 +200,9 @@ func TestAgentAloneAnswersTheUser(t *testing.T) {
 		if ev.Time.IsZero() {
 			t.Errorf("event %s has no time", ev.Kind)
 		}
+		if (ev.Round == "") != (ev.Agent == "") || ev.Round == round && ev.Agent != "solo" {
+			t.Errorf("event %s of round %q names agent %q: want the round's agent", ev.Kind, ev.Round, ev.Agent)
+		}
 	}
 }
 

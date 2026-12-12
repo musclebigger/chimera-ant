@@ -20,7 +20,8 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 data/
 ├── credentials.json       凭证，只在服务器上手工维护
 ├── prompts/               prompt 片段，roles/reviewer.md 就是片段 "roles/reviewer"
-└── assemblies/<id>.json   每个组装一个文件
+├── assemblies/<id>.json   每个组装一个文件
+└── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
 ```
 
 `credentials.json` 的格式如下。每次使用时都会重新读取，修改后不需要重启：
@@ -40,10 +41,12 @@ data/
 ## 组装的生命周期
 
 1. **草稿**：可以随意修改和删除。保存时只检查 JSON 格式，字段写错会被拒绝；内容是否完整、正确，不影响保存。
-2. **测试运行**：先检查组装是否就绪，然后把 workspace 复制到临时目录，在副本上组装一套编排，把输入作为用户的消息交给协作的入口（也可以指定别的实例，从它开始单独测试），开始一次**协作**：agent 们按组装的协作方式互相派活、追问、转交、发言或发布，直到这个实例回答用户（见下文和 factory、runner 的说明）。组装用到的每个数仓都在临时目录里建成**空目录**，草稿是无状态的，不会读到也不会留下任何积累；agent 的会话也只保存在临时目录里。结束后列出 agent 改动了哪些文件、往数仓里放了什么，再删除副本、数仓和会话。**正式的 workspace 不会被改动。**
+2. **测试运行**：先检查组装是否就绪，然后把请求里指定的 workspace 目录复制到这次运行自己的目录里，在副本上组装一套编排，把输入作为用户的消息交给协作的入口（也可以指定别的实例，从它开始单独测试），开始一次**协作**：agent 们按组装的协作方式互相派活、追问、转交、发言或发布，直到这个实例回答用户（见下文和 factory、runner 的说明）。组装用到的每个数仓都在这次运行的目录里建成**空目录**，草稿是无状态的，不会读到别的运行的积累；agent 的会话也保存在这次运行的目录里。结束后列出 agent 改动了哪些文件、往数仓里放了什么。副本、数仓、会话和完整的事件记录都**保留**在这次运行的目录里，供事后查看，直到删除这次测试运行。**指定的 workspace 目录不会被改动。**
 3. **发布**：检查通过后，把组装和它用到的 prompt 片段**内容**一起定版。发布后不能修改，也不能删除；之后再改片段，也不会影响已发布的组装。
 
-"就绪"的检查项包括：workspace 是存在的绝对路径；至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）；数仓名只用小写字母、数字、`_` 和 `-`，一个数仓只能绑定给一个实例；授权访问的数仓必须是一个完整的数仓名（不能是 `.`，也不能是数仓里的子路径），并且是同一组装里某个实例的数仓。
+组装里不写 workspace：它描述的是一支团队，和在哪台机器、对着哪个目录干活无关，权限里的路径都相对于运行时给它的 workspace。
+
+"就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）；数仓名只用小写字母、数字、`_` 和 `-`，一个数仓只能绑定给一个实例；授权访问的数仓必须是一个完整的数仓名（不能是 `.`，也不能是数仓里的子路径），并且是同一组装里某个实例的数仓。
 
 ## 组装配置
 
@@ -51,7 +54,6 @@ data/
 {
   "name": "代码审查",
   "spec": {
-    "workspace": "D:/projects/my-repo",
     "concurrency": 4,
     "max_rounds": 30,
     "collaboration": { "type": "supervisor", "entry": "lead" },
@@ -131,11 +133,12 @@ data/
 | PUT | `/api/assemblies/{id}` | 修改草稿，请求体 `{"name", "spec"}` |
 | DELETE | `/api/assemblies/{id}` | 删除草稿 |
 | GET | `/api/assemblies/{id}/problems` | 就绪检查，返回 `{"problems": [...]}`，为空表示就绪 |
-| POST | `/api/assemblies/{id}/test-runs` | 开始测试运行，请求体 `{"harness", "input", "timeout_seconds"}`；`harness` 省略时交给协作的入口 |
+| POST | `/api/assemblies/{id}/test-runs` | 开始测试运行，请求体 `{"workspace", "harness", "input", "timeout_seconds"}`；`workspace` 是要复制的目录的绝对路径，必填；`harness` 省略时交给协作的入口；`timeout_seconds` 为 0 或省略表示不限 |
 | POST | `/api/assemblies/{id}/publish` | 发布 |
 | GET | `/api/test-runs?assembly={id}` | 测试运行列表，可按组装筛选 |
 | GET | `/api/test-runs/{id}` | 测试运行详情 |
 | POST | `/api/test-runs/{id}/cancel` | 取消测试运行 |
+| DELETE | `/api/test-runs/{id}` | 删除已结束的测试运行，连同它的目录 |
 | GET | `/api/test-runs/{id}/events` | 实时事件（SSE） |
 
 列表类接口在没有数据时返回 `[]`，不会返回 `null`。
@@ -147,6 +150,7 @@ data/
   "id": "...",
   "assembly": "...",
   "harness": "lead",
+  "workspace": "D:/projects/my-repo",
   "input": "...",
   "state": "succeeded",
   "output": "lead 给用户的回答",
@@ -168,17 +172,30 @@ data/
 - `state` 是测试运行的状态：开始后是 `running`，结束时是 `succeeded`、`failed`、`cancelled` 或 `timed_out`。`ended_at` 有值时，测试运行已经结束，`changes` 已经填好。
 - `changes` 按路径排序，`kind` 是 `added`、`modified` 或 `deleted`。文本文件（不超过 1 MiB）带上改动前后的内容，`text` 为 true；二进制文件和超大文件只给出路径和改动类型。
 - `warehouse_changes` 是 agent 往数仓里放的文件，路径以数仓名开头。测试运行时数仓是空的，所以这里都是 `added`。
-- 测试运行的记录只保存在内存里，服务重启后就没有了。
+- `workspace` 是这次运行复制的目录。
+
+每次测试运行都在数据目录下有一个自己的目录，运行就在这里进行，结束后什么都不删：
+
+```
+test-runs/<id>/
+├── run.json        上面这份记录：开始时写一次，结束时写最终结果
+├── events.jsonl    全部事件，每行一条，事件发生时就写入，中途崩溃也不丢已发生的部分
+├── workspace/      workspace 副本，agent 改动后的样子
+├── warehouses/     各个数仓，原样保留（包括 SQLite 数据库）
+└── conversations/  各个 agent 的会话
+```
+
+服务启动时从这些目录恢复测试运行列表，事件也能照常回放。服务在某次运行中途停止的话，下次启动时这次运行记为 `failed`，`error` 说明服务在它结束前停止了。不需要的测试运行用 `DELETE /api/test-runs/{id}` 删除，它的目录一起删掉；正在运行的不能删除，要先取消。
 
 ### 实时事件
 
 `/api/test-runs/{id}/events` 是 SSE 流：先补发这次测试运行已经发生的所有事件，再实时推送新事件；运行结束后发送 `event: end` 并关闭连接。所以任何时候订阅，都能看到完整过程。每条事件是：
 
 ```json
-{ "task": "任务 id", "kind": "state.running", "data": "", "time": "..." }
+{ "task": "轮次 id", "agent": "collector-1", "kind": "tool", "data": "{\"id\":\"call_1\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}", "time": "..." }
 ```
 
-`task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
+`task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id，`agent` 是跑这一轮的 agent：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`tool` 是 agent 调用的工具，`tool.result` 是工具返回的结果（`data` 的格式见 harness），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
 
 ### 错误
 
@@ -186,9 +203,9 @@ data/
 
 | 状态码 | 含义 |
 |---|---|
-| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
+| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、测试运行的 workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
 | 404 | 找不到 |
-| 409 | 修改、删除或重复发布已发布的组装；取消已结束的测试运行 |
+| 409 | 修改、删除或重复发布已发布的组装；取消已结束的测试运行；删除还在运行的测试运行 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |
 
 ## 测试

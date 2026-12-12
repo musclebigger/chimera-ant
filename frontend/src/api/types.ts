@@ -50,7 +50,6 @@ export interface CollaborationSpec {
 }
 
 export interface Spec {
-  workspace: string
   /** How many rounds of a collaboration may run at once. */
   concurrency?: number
   /** How many times the agents of one collaboration may run in all. */
@@ -92,6 +91,8 @@ export interface Change {
 export interface TestRun {
   id: string
   assembly: string
+  /** The absolute path of the directory the run copied. */
+  workspace: string
   /** The instance the input went to. */
   harness: string
   input: string
@@ -106,7 +107,10 @@ export interface TestRun {
 }
 
 export interface RunEvent {
+  /** The run's ID for an event of its collaboration, a round's ID for an event of the round. */
   task: string
+  /** The agent taking the round, for an event of a round. */
+  agent?: string
   kind: string
   data?: string
   time: string

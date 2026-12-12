@@ -1,7 +1,7 @@
 // Command host is the fuwalls backend service: it stores orchestration
-// assemblies and prompt fragments, test-runs draft assemblies in a private
-// copy of their workspace, and publishes them. It serves a JSON API on a
-// local address.
+// assemblies and prompt fragments, test-runs draft assemblies in a copy of a
+// workspace, keeping what each run leaves, and publishes them. It serves a
+// JSON API on a local address.
 package main
 
 import (

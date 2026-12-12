@@ -39,6 +39,35 @@ func TestConversation(t *testing.T) {
 	}
 }
 
+// TestReport feeds the lines of a real run that called a tool, trimmed, and
+// checks what is reported: the call, its result, then the reply. The tool's
+// result is reported once, though it also comes as a message.
+func TestReport(t *testing.T) {
+	var got []string
+	req := harness.Request{Events: func(ev harness.Event) { got = append(got, ev.Kind+" "+string(ev.Data)) }}
+	for _, line := range []string{
+		`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"run cat probe.txt"}]}}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Need use bash tool."},{"type":"toolCall","id":"call_00_h","name":"bash","arguments":{"command":"cat probe.txt"}}],"stopReason":"toolUse"}}`,
+		`{"type":"tool_execution_start","toolCallId":"call_00_h","toolName":"bash","args":{"command":"cat probe.txt"}}`,
+		`{"type":"tool_execution_end","toolCallId":"call_00_h","toolName":"bash","result":{"content":[{"type":"text","text":"PROBE-CONTENT-42\n"}]},"isError":false}`,
+		`{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_h","toolName":"bash","content":[{"type":"text","text":"PROBE-CONTENT-42\n"}],"isError":false}}`,
+		`{"type":"tool_execution_end","toolCallId":"call_01_w","toolName":"write","result":{"content":[{"type":"text","text":"EACCES"}]},"isError":true}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"PROBE-CONTENT-42"}],"stopReason":"stop"}}`,
+		`not json`,
+	} {
+		report(req, []byte(line))
+	}
+	want := []string{
+		`tool {"id":"call_00_h","name":"bash","input":{"command":"cat probe.txt"}}`,
+		`tool.result {"id":"call_00_h","name":"bash","output":"PROBE-CONTENT-42\n"}`,
+		`tool.result {"id":"call_01_w","name":"write","output":"EACCES","error":true}`,
+		`text PROBE-CONTENT-42`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events:\n  got  %q\n  want %q", got, want)
+	}
+}
+
 func TestFinalReply(t *testing.T) {
 	stream := strings.Join([]string{
 		`{"type":"session","version":3}`,

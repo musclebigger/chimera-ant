@@ -66,16 +66,34 @@ func TestFinalResult(t *testing.T) {
 	}
 }
 
-func TestAssistantText(t *testing.T) {
-	for line, want := range map[string]string{
-		`{"type":"assistant","message":{"content":[{"type":"text","text":"hi "},{"type":"tool_use","name":"Read"},{"type":"text","text":"there"}]}}`: "hi there",
-		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}`:                                                             "",
-		`{"type":"user","message":{"content":[{"type":"text","text":"tool output"}]}}`:                                                               "",
-		`not json`: "",
+// TestReport feeds the lines of a real run that called a tool, trimmed, and
+// checks what is reported: the call, its result named after the call, then
+// the reply. Results come as a string, or as a list of parts.
+func TestReport(t *testing.T) {
+	var got []string
+	report := reporter(harness.Request{Events: func(ev harness.Event) { got = append(got, ev.Kind+" "+string(ev.Data)) }})
+	for _, line := range []string{
+		`{"type":"system","subtype":"init"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"run it"}]}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_00_z","name":"PowerShell","input":{"command":"cat probe.txt"}}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"call_00_z","type":"tool_result","content":"PROBE-CONTENT-42","is_error":false}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"reading "},{"type":"tool_use","id":"call_01_r","name":"Read","input":{"file_path":"a.txt"}}]}}`,
+		`{"type":"user","message":{"content":[{"tool_use_id":"call_01_r","type":"tool_result","content":[{"type":"text","text":"no such file"}],"is_error":true}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"PROBE-CONTENT-42"}]}}`,
+		`not json`,
 	} {
-		if got := assistantText([]byte(line)); got != want {
-			t.Errorf("assistantText(%s) = %q, want %q", line, got, want)
-		}
+		report([]byte(line))
+	}
+	want := []string{
+		`tool {"id":"call_00_z","name":"PowerShell","input":{"command":"cat probe.txt"}}`,
+		`tool.result {"id":"call_00_z","name":"PowerShell","output":"PROBE-CONTENT-42"}`,
+		`text reading`,
+		`tool {"id":"call_01_r","name":"Read","input":{"file_path":"a.txt"}}`,
+		`tool.result {"id":"call_01_r","name":"Read","output":"no such file","error":true}`,
+		`text PROBE-CONTENT-42`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events:\n  got  %q\n  want %q", got, want)
 	}
 }
 

@@ -8,7 +8,9 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"unicode/utf8"
 )
 
 // Harness is the unified interface of an agent harness: it takes one request,
@@ -91,15 +93,77 @@ type Dir struct {
 	Write bool // false: read only
 }
 
-// EventText is the kind of event carrying text the model wrote, such as one
-// assistant message, as the run produces it.
-const EventText = "text"
+// Kinds of the events harnesses report as a run goes on.
+const (
+	// EventText carries text the model wrote, such as one assistant
+	// message.
+	EventText = "text"
+	// EventTool reports a tool the agent called, such as a shell command or
+	// a file it wrote. Its data is the JSON of a ToolCall.
+	EventTool = "tool"
+	// EventToolResult reports what a tool call returned. Its data is the
+	// JSON of a ToolResult.
+	EventToolResult = "tool.result"
+)
+
+// ToolCall is a tool the agent called.
+type ToolCall struct {
+	// ID pairs the call with its result.
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Input is the call's arguments as the agent gave them: JSON, as cut
+	// from its output.
+	Input json.RawMessage `json:"input,omitempty"`
+}
+
+// ToolResult is what a tool call returned.
+type ToolResult struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Output string `json:"output"`
+	// Error says the call failed; Output then says how.
+	Error bool `json:"error,omitempty"`
+	// Truncated is how many bytes of the output were left out, when it was
+	// longer than MaxToolOutput.
+	Truncated int `json:"truncated,omitempty"`
+}
+
+// MaxToolOutput caps how many bytes of a tool's output an EventToolResult
+// carries: tools may return whole files.
+const MaxToolOutput = 4000
 
 // Emit reports a progress event, if anyone is listening.
 func (r Request) Emit(kind string, data []byte) {
 	if r.Events != nil {
 		r.Events(Event{Kind: kind, Data: data})
 	}
+}
+
+// EmitToolCall reports a tool call as an EventTool.
+func (r Request) EmitToolCall(c ToolCall) {
+	r.emitJSON(EventTool, c)
+}
+
+// EmitToolResult reports a tool call's result as an EventToolResult, its
+// output cut to MaxToolOutput bytes.
+func (r Request) EmitToolResult(res ToolResult) {
+	if len(res.Output) > MaxToolOutput {
+		cut := MaxToolOutput
+		for cut > 0 && !utf8.RuneStart(res.Output[cut]) {
+			cut--
+		}
+		res.Truncated, res.Output = len(res.Output)-cut, res.Output[:cut]
+	}
+	r.emitJSON(EventToolResult, res)
+}
+
+func (r Request) emitJSON(kind string, v any) {
+	if r.Events == nil {
+		return
+	}
+	// Inputs are cut from the agent's own JSON output, so they marshal.
+	data, _ := json.Marshal(v)
+	r.Emit(kind, data)
 }
 
 // Event is a progress report from a running harness.

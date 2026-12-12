@@ -8,7 +8,7 @@ const components = [
   { name: "Agent 执行器", module: "harness", configuration: "在组装的 Agent 实例里选择执行器类型和模型。" },
   { name: "权限", module: "permission", configuration: "在组装的 Agent 实例里设置文件与数仓访问权限。" },
   { name: "Prompt", module: "prompt", configuration: "管理可复用片段，在组装的 Agent 实例里引用。", path: "/components/prompts" },
-  { name: "工作区", module: "workspace", configuration: "在组装中指定工作区路径。" },
+  { name: "工作区", module: "workspace", configuration: "在测试运行时指定要复制的工作区目录；组装里的权限路径都相对于它。" },
 ]
 
 export function ComponentsPage() {

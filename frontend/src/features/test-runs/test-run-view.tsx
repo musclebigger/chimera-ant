@@ -1,7 +1,8 @@
-import { Square } from "lucide-react"
+import { Square, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { useCancelTestRun, useTestRun } from "@/api/queries"
+import { useCancelTestRun, useDeleteTestRun, useTestRun } from "@/api/queries"
+import { ConfirmButton } from "@/components/confirm-button"
 import { LoadError, Loading } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,12 +18,14 @@ import { formatDuration, formatTime } from "@/lib/format"
 
 /**
  * One test run: the answer, the messages the agents exchanged, the files they
- * changed, what they put in the warehouses, and what happened.
+ * changed, what they put in the warehouses, and what happened. An ended run
+ * can be deleted, with everything it left.
  */
-export function TestRunView({ runID }: { runID: string }) {
+export function TestRunView({ runID, onDeleted }: { runID: string; onDeleted: () => void }) {
   const run = useTestRun(runID)
   const { events } = useRunEvents(runID)
   const cancel = useCancelTestRun()
+  const remove = useDeleteTestRun(run.data?.assembly ?? "")
 
   if (run.isPending) return <Loading />
   if (run.isError) return <LoadError error={run.error} />
@@ -45,8 +48,30 @@ export function TestRunView({ runID }: { runID: string }) {
         <CardDescription>
           开始于 {formatTime(r.started_at)}
           {r.ended_at && `，用时 ${formatDuration(r.started_at, r.ended_at)}`}
+          <span className="block font-mono text-xs">{r.workspace}</span>
         </CardDescription>
-        {!ended && (
+        {ended ? (
+          <CardAction>
+            <ConfirmButton
+              variant="outline"
+              size="sm"
+              disabled={remove.isPending}
+              title="删除这次测试运行？"
+              description="它的记录、事件和现场（workspace 副本、数仓、会话）都会被删除，不能恢复。"
+              confirm="删除"
+              destructive
+              onConfirm={() =>
+                remove.mutate(r.id, {
+                  onSuccess: onDeleted,
+                  onError: (error) => toast.error("删除失败", { description: error.message }),
+                })
+              }
+            >
+              <Trash2 />
+              删除
+            </ConfirmButton>
+          </CardAction>
+        ) : (
           <CardAction>
             <Button
               variant="outline"
@@ -110,13 +135,11 @@ export function TestRunView({ runID }: { runID: string }) {
             {ended ? (
               <ChangesView changes={r.warehouse_changes} empty="没有往数仓里放任何东西。" />
             ) : (
-              <p className="text-sm text-muted-foreground">
-                测试运行时数仓都是空的，运行结束后显示 agent 往里面放了什么，然后丢弃。
-              </p>
+              <p className="text-sm text-muted-foreground">测试运行时数仓都是空的，运行结束后显示 agent 往里面放了什么。</p>
             )}
           </TabsContent>
           <TabsContent value="events" className="mt-3">
-            <EventsView runID={r.id} events={events} />
+            <EventsView events={events} />
           </TabsContent>
         </Tabs>
       </CardContent>

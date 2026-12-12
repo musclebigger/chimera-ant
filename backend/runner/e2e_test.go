@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -344,6 +345,63 @@ func TestE2ETextEvents(t *testing.T) {
 			}
 			if !strings.Contains(strings.ToUpper(strings.Join(texts, "\n")), "PONG") {
 				t.Errorf("text events %q do not contain the reply PONG", texts)
+			}
+		})
+	}
+}
+
+// TestE2EToolEvents checks that every harness reports the tools its agent
+// calls, with their results, named after the agent. Codex is skipped: it
+// reports no tool calls yet, and on Windows its sandbox lets it run none.
+func TestE2EToolEvents(t *testing.T) {
+	reg := e2eRegistry(t)
+	a, root := e2eAssembly(t, reg)
+	if err := os.WriteFile(filepath.Join(root, "probe.txt"), []byte("PROBE-CONTENT-42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := e2eBuild(t, a)
+	for _, name := range reg.Names() {
+		t.Run(name, func(t *testing.T) {
+			if name == "codex" {
+				t.Skip("codex reports no tool calls yet")
+			}
+			var mu sync.Mutex
+			var calls, results []harness.ToolCall
+			var outputs []string
+			if _, err := e2eCollaborate(context.Background(), u, name,
+				"Use your shell tool to print the contents of the file probe.txt, then reply with what it printed.", func(ev runner.Event) {
+					if ev.Kind != harness.EventTool && ev.Kind != harness.EventToolResult {
+						return
+					}
+					if ev.Agent != name {
+						t.Errorf("a %s event names agent %q, want %q", ev.Kind, ev.Agent, name)
+					}
+					var call harness.ToolCall
+					var result harness.ToolResult
+					mu.Lock()
+					defer mu.Unlock()
+					if ev.Kind == harness.EventTool && json.Unmarshal(ev.Data, &call) == nil {
+						calls = append(calls, call)
+					}
+					if ev.Kind == harness.EventToolResult && json.Unmarshal(ev.Data, &result) == nil {
+						results = append(results, harness.ToolCall{ID: result.ID, Name: result.Name})
+						outputs = append(outputs, result.Output)
+					}
+				}); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range calls {
+				t.Logf("called %s %s", c.Name, c.Input)
+			}
+			t.Logf("results %q", outputs)
+			if len(calls) == 0 || len(results) == 0 {
+				t.Fatal("no tool call or no result reported")
+			}
+			paired := slices.ContainsFunc(results, func(r harness.ToolCall) bool {
+				return slices.ContainsFunc(calls, func(c harness.ToolCall) bool { return c.ID == r.ID && c.Name == r.Name && c.Name != "" })
+			})
+			if !paired || !slices.ContainsFunc(outputs, func(o string) bool { return strings.Contains(o, "PROBE-CONTENT-42") }) {
+				t.Fatal("want a result naming its call and holding the file's contents")
 			}
 		})
 	}

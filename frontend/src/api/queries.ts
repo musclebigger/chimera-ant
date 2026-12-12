@@ -85,11 +85,18 @@ export function usePublish(id: string) {
   })
 }
 
+interface TestRunRequest {
+  workspace: string
+  harness: string
+  input: string
+  timeoutSeconds: number
+}
+
 export function useStartTestRun(assembly: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ harness, input, timeoutSeconds }: { harness: string; input: string; timeoutSeconds: number }) =>
-      api.startTestRun(assembly, harness, input, timeoutSeconds),
+    mutationFn: ({ workspace, harness, input, timeoutSeconds }: TestRunRequest) =>
+      api.startTestRun(assembly, workspace, harness, input, timeoutSeconds),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.testRuns(assembly) }),
   })
 }
@@ -99,6 +106,17 @@ export function useCancelTestRun() {
   return useMutation({
     mutationFn: api.cancelTestRun,
     onSuccess: (_, id) => client.invalidateQueries({ queryKey: keys.testRun(id) }),
+  })
+}
+
+export function useDeleteTestRun(assembly: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: api.deleteTestRun,
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: keys.testRun(id) })
+      return client.invalidateQueries({ queryKey: keys.testRuns(assembly) })
+    },
   })
 }
 

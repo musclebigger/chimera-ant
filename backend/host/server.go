@@ -28,13 +28,17 @@ func newServer(data string, kinds map[string]kind) (*server, error) {
 		kinds:      kinds,
 		assemblies: &assemblies{dir: filepath.Join(data, "assemblies")},
 		fragments:  &fragments{dir: filepath.Join(data, "prompts")},
-		runs:       &testRuns{runs: map[string]*liveRun{}},
 	}
 	for _, dir := range []string{s.assemblies.dir, s.fragments.dir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
 	}
+	runs, err := loadTestRuns(filepath.Join(data, "test-runs"))
+	if err != nil {
+		return nil, err
+	}
+	s.runs = runs
 	return s, nil
 }
 
@@ -69,6 +73,7 @@ func (s *server) routes() http.Handler {
 	handle("GET /api/test-runs", s.listTests)
 	handle("GET /api/test-runs/{id}", s.getTest)
 	handle("POST /api/test-runs/{id}/cancel", s.cancelTest)
+	handle("DELETE /api/test-runs/{id}", s.deleteTest)
 	handle("GET /api/test-runs/{id}/events", s.testEvents)
 	return mux
 }
@@ -228,6 +233,7 @@ func (s *server) publish(w http.ResponseWriter, r *http.Request) error {
 
 func (s *server) startTest(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
+		Workspace      string `json:"workspace"`
 		Harness        string `json:"harness"`
 		Input          string `json:"input"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
@@ -239,7 +245,7 @@ func (s *server) startTest(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	run, err := s.startTestRun(a, body.Harness, body.Input, time.Duration(body.TimeoutSeconds)*time.Second)
+	run, err := s.startTestRun(a, body.Workspace, body.Harness, body.Input, time.Duration(body.TimeoutSeconds)*time.Second)
 	if err != nil {
 		return err
 	}
@@ -260,6 +266,14 @@ func (s *server) getTest(w http.ResponseWriter, r *http.Request) error {
 
 func (s *server) cancelTest(w http.ResponseWriter, r *http.Request) error {
 	if err := s.runs.cancel(r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *server) deleteTest(w http.ResponseWriter, r *http.Request) error {
+	if err := s.runs.delete(r.PathValue("id")); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -341,7 +355,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errPublished), errors.Is(err, errEnded):
+	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning):
 		status = http.StatusConflict
 	}
 	writeJSON(w, status, body)

@@ -46,7 +46,7 @@ func (rs *rounds) Start(r collaboration.Round) error {
 	rs.all[r.ID] = rd
 	turn, by := rs.locks.queue(r.ID, rs.u.Files(r.Agent))
 	if len(by) > 0 {
-		rs.report(Event{Round: r.ID, Kind: "blocked", Data: []byte("waiting for write access held by " + strings.Join(by, ", "))})
+		rs.report(Event{Round: r.ID, Agent: r.Agent, Kind: "blocked", Data: []byte("waiting for write access held by " + strings.Join(by, ", "))})
 	}
 	rs.wg.Go(func() {
 		defer cancel()
@@ -61,7 +61,7 @@ func (rs *rounds) Start(r collaboration.Round) error {
 // slot, so that a round ends before the rounds waiting for it start.
 func (rs *rounds) run(ctx context.Context, r collaboration.Round, turn *waiter) collaboration.Result {
 	end := func(state string, result collaboration.Result) collaboration.Result {
-		rs.report(Event{Round: r.ID, Kind: "state." + state})
+		rs.report(Event{Round: r.ID, Agent: r.Agent, Kind: "state." + state})
 		return result
 	}
 	fail := func(err error) collaboration.Result {
@@ -84,9 +84,9 @@ func (rs *rounds) run(ctx context.Context, r collaboration.Round, turn *waiter) 
 	if ctx.Err() != nil { // done as the turn or the slot came: start nothing more
 		return fail(context.Cause(ctx))
 	}
-	rs.report(Event{Round: r.ID, Kind: "state.running"})
+	rs.report(Event{Round: r.ID, Agent: r.Agent, Kind: "state.running"})
 	out, err := rs.u.RunRound(ctx, r, func(kind string, data []byte) {
-		rs.report(Event{Round: r.ID, Kind: kind, Data: data})
+		rs.report(Event{Round: r.ID, Agent: r.Agent, Kind: kind, Data: data})
 	})
 	if err != nil {
 		return fail(err)

@@ -98,14 +98,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 			return harness.Response{}, err
 		}
 	}
-	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) {
-		var ev event
-		if json.Unmarshal(line, &ev) == nil && ev.Type == "message_end" && ev.Message.Role == "assistant" {
-			if text := ev.text(); text != "" {
-				req.Emit(harness.EventText, []byte(text))
-			}
-		}
-	})
+	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) { report(req, line) })
 	if err != nil {
 		return harness.Response{}, err
 	}
@@ -132,18 +125,63 @@ func (h Harness) models() ([]byte, error) {
 	})
 }
 
+// report reports one line of the `--mode json` stream as it comes: the text
+// and the tool calls of each assistant message, and the result of each tool
+// call as its execution ends.
+func report(req harness.Request, line []byte) {
+	var ev event
+	if json.Unmarshal(line, &ev) != nil {
+		return
+	}
+	switch {
+	case ev.Type == "message_end" && ev.Message.Role == "assistant":
+		if text := ev.text(); text != "" {
+			req.Emit(harness.EventText, []byte(text))
+		}
+		for _, c := range ev.Message.Content {
+			if c.Type == "toolCall" {
+				req.EmitToolCall(harness.ToolCall{ID: c.ID, Name: c.Name, Input: c.Arguments})
+			}
+		}
+	case ev.Type == "tool_execution_end":
+		var output strings.Builder
+		for _, c := range ev.Result.Content {
+			if c.Type == "text" {
+				output.WriteString(c.Text)
+			}
+		}
+		req.EmitToolResult(harness.ToolResult{ID: ev.ToolCallID, Name: ev.ToolName, Output: output.String(), Error: ev.IsError})
+	}
+}
+
 // event is the part of a `--mode json` line this harness reads.
 type event struct {
 	Type    string `json:"type"`
 	Message struct {
-		Role    string `json:"role"`
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
+		Role    string    `json:"role"`
+		Content []content `json:"content"`
+		// StopReason and ErrorMessage say how an assistant message ended.
 		StopReason   string `json:"stopReason"`
 		ErrorMessage string `json:"errorMessage"`
 	} `json:"message"`
+	// A tool_execution_end event names the call and holds its result.
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	Result     struct {
+		Content []content `json:"content"`
+	} `json:"result"`
+	IsError bool `json:"isError"`
+}
+
+// content is a part of a message or of a tool's result: text, or in an
+// assistant message also a tool call.
+type content struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+	// A toolCall part names the call and holds its arguments.
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 // finalReply extracts the text of the last assistant message from the event
