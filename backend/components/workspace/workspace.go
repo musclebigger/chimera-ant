@@ -2,17 +2,31 @@
 // in. Each agent run opens its own environment on the workspace; the
 // environment exposes the given mounts, runs commands with the workspace as
 // their working directory, and has private scratch space for the run's own
-// files. Besides the workspace itself, an implementation may be configured
-// with further named trees — directories outside the workspace — that mounts
-// can expose too. Implementations decide how strictly the mounts are enforced.
+// files, which can be kept for a later run. Besides the workspace itself, an
+// implementation may be configured with further named trees — directories
+// outside the workspace — that mounts can expose too. Implementations decide
+// how strictly the mounts are enforced.
 package workspace
 
 import "context"
 
 // Workspace is the storage an orchestration's agents share.
 type Workspace interface {
-	// Open prepares an environment for one agent run that exposes mounts.
-	Open(ctx context.Context, mounts []Mount) (Env, error)
+	// Open prepares an environment for one agent run.
+	Open(ctx context.Context, setup Setup) (Env, error)
+}
+
+// Setup describes the environment of one agent run.
+type Setup struct {
+	// Mounts are the parts of the workspace and of other trees the
+	// environment exposes.
+	Mounts []Mount
+	// Home, when not empty, names scratch space that outlasts the run: the
+	// environment's scratch space starts with whatever the last environment
+	// opened with the same Home left there, and Close keeps it. It is
+	// slash-separated and relative, like a mount path. Empty: fresh scratch
+	// space, deleted on Close.
+	Home string
 }
 
 // Mount exposes part of the workspace, or of another tree, to an environment.
@@ -48,6 +62,7 @@ type Env interface {
 	// as commands run by Run see it. It is meant for mounts the environment
 	// was opened with; anything else may not be reachable there.
 	Locate(tree, path string) string
-	// Close releases the environment and deletes its scratch space.
+	// Close releases the environment and deletes its scratch space, unless
+	// that is kept as a Home.
 	Close() error
 }

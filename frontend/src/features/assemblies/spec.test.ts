@@ -4,25 +4,22 @@ import type { HarnessSpec, Spec } from "@/api/types"
 import {
   addHarness,
   changeKind,
-  emptySpec,
   freeName,
+  newSpec,
   normalizeSpec,
   removeHarness,
   renameHarness,
   renameProblem,
+  setDescription,
   setWarehouse,
 } from "@/features/assemblies/spec"
 
-const harness = (delegateTo?: string[]): HarnessSpec => ({
-  kind: "pi",
-  credential: "c",
-  model: "m",
-  policy: delegateTo ? { delegate_to: delegateTo } : {},
-})
+const harness = (): HarnessSpec => ({ kind: "pi", credential: "c", model: "m", policy: {} })
 
 const team = (): Spec => ({
   workspace: "/w",
-  harnesses: { boss: harness(["a", "b"]), a: harness(), b: harness(["a"]) },
+  collaboration: { type: "custom", entry: "boss", links: { boss: ["a", "b"], b: ["a"] } },
+  harnesses: { boss: harness(), a: harness(), b: harness() },
 })
 
 describe("spec edits", () => {
@@ -32,24 +29,37 @@ describe("spec edits", () => {
     expect("warehouse" in setWarehouse(owner, "")).toBe(false)
   })
 
+  it("sets a description and drops it when cleared", () => {
+    const described = setDescription(harness(), "writes drafts")
+    expect(described.description).toBe("writes drafts")
+    expect("description" in setDescription(described, "")).toBe(false)
+  })
+
   it("fills in what the API omits", () => {
     const spec = normalizeSpec({ workspace: "", harnesses: null } as unknown as Spec)
     expect(spec.harnesses).toEqual({})
+    expect(spec.collaboration).toEqual({ type: "" })
     const withPolicy = normalizeSpec({ workspace: "", harnesses: { x: { kind: "", credential: "", model: "" } } } as unknown as Spec)
     expect(withPolicy.harnesses.x.policy).toEqual({})
   })
 
-  it("adds instances under free names", () => {
-    const spec = addHarness(addHarness(emptySpec()))
-    expect(Object.keys(spec.harnesses)).toEqual(["agent-1", "agent-2"])
+  it("starts a spec of a collaboration type", () => {
+    const spec = newSpec("/w", "supervisor", ["lead", "w"])
+    expect(Object.keys(spec.harnesses)).toEqual(["lead", "w"])
+    expect(spec.collaboration).toEqual({ type: "supervisor", entry: "lead" })
+  })
+
+  it("adds instances under free names, fitting them into the collaboration", () => {
+    const spec = addHarness(addHarness(newSpec("/w", "hierarchy", ["lead"])))
+    expect(Object.keys(spec.harnesses)).toEqual(["lead", "agent-1", "agent-2"])
     expect(freeName(spec)).toBe("agent-3")
+    expect(spec.collaboration.parents).toEqual({ "agent-1": "lead", "agent-2": "lead" })
   })
 
   it("renames in place and follows references", () => {
     const spec = renameHarness(team(), "a", "worker")
     expect(Object.keys(spec.harnesses)).toEqual(["boss", "worker", "b"])
-    expect(spec.harnesses.boss.policy.delegate_to).toEqual(["worker", "b"])
-    expect(spec.harnesses.b.policy.delegate_to).toEqual(["worker"])
+    expect(spec.collaboration.links).toEqual({ boss: ["worker", "b"], b: ["worker"] })
   })
 
   it("refuses empty and taken names", () => {
@@ -57,13 +67,13 @@ describe("spec edits", () => {
     expect(renameProblem(team(), "a", "b")).toBeDefined()
     expect(renameProblem(team(), "a", "a")).toBeUndefined()
     expect(renameProblem(team(), "a", "c")).toBeUndefined()
+    expect(renameProblem(team(), "a", 'say "hi"')).toBeDefined()
   })
 
   it("removes an instance and the references to it", () => {
     const spec = removeHarness(team(), "a")
     expect(Object.keys(spec.harnesses)).toEqual(["boss", "b"])
-    expect(spec.harnesses.boss.policy.delegate_to).toEqual(["b"])
-    expect(spec.harnesses.b.policy.delegate_to).toEqual([])
+    expect(spec.collaboration.links).toEqual({ boss: ["b"], b: [] })
   })
 
   it("drops options the new kind does not take", () => {

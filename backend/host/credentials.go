@@ -17,6 +17,9 @@ import (
 type credential struct {
 	BaseURL string `json:"base_url"`
 	APIKey  string `json:"api_key"`
+	// Direct has agents reach the endpoint without the HTTP(S) proxy the
+	// service's environment names, for an endpoint the proxy is not for.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // loadCredentials reads the credentials file; a missing file means none.

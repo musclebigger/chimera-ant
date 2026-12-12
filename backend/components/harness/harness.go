@@ -34,13 +34,30 @@ type Request struct {
 	// use, located as commands run by Env see them. A harness whose agent
 	// confines itself to its working directory lets it reach them.
 	Dirs []Dir
+	// Conversation says whether the run's conversation is kept for a later
+	// run to continue. The zero value discards it.
+	Conversation Conversation
 	// Events receives progress events while the harness runs. Nil discards
 	// them; harnesses report through Emit rather than calling it directly.
 	Events func(Event)
-	// Delegator hands work to other harnesses. Nil when the caller does not
-	// support delegation.
-	Delegator Delegator
 }
+
+// Conversation says what becomes of a run's conversation with the agent.
+//
+// A kept conversation lives in the run's scratch space. Continuing it takes
+// an Env whose scratch space is the one the conversation was kept in, and the
+// same working directory as the run that kept it.
+type Conversation int
+
+const (
+	// Discard: the conversation ends with the run.
+	Discard Conversation = iota
+	// Keep: a new conversation, kept for a later run to continue.
+	Keep
+	// Continue: the kept conversation goes on with this run's input, and
+	// stays kept.
+	Continue
+)
 
 // ErrNoEnv is returned by a harness run without an Env. It is permanent.
 var ErrNoEnv error = noEnv{}
@@ -68,36 +85,8 @@ type Env interface {
 	ReadFile(name string) ([]byte, error)
 }
 
-// Delegator lets a running harness hand work to other registered harnesses
-// and collect the results. Delegated work runs independently of the
-// delegating harness; how it is executed and what it may access is the
-// caller's concern.
-type Delegator interface {
-	// Delegate starts input on the harness registered as name and returns an
-	// ID for it without waiting. files narrows the workspace access the
-	// delegated work gets; with none, it gets the delegator's own access. It
-	// fails with ErrNotFound for an unknown name, and when the caller does
-	// not permit the delegation.
-	Delegate(name string, input []byte, files ...FileAccess) (id string, err error)
-	// Await blocks until the delegated work finishes or ctx is done. It
-	// returns the Response of successful work, or an error describing how the
-	// work ended otherwise.
-	Await(ctx context.Context, id string) (Response, error)
-	// Cancel stops work this harness delegated. Await then reports it as
-	// cancelled.
-	Cancel(id string) error
-}
-
 // Dir is a directory outside the working directory that a run may use.
 type Dir struct {
-	Path  string
-	Write bool // false: read only
-}
-
-// FileAccess asks for access to a workspace path and everything below it.
-type FileAccess struct {
-	// Path is slash-separated and relative to the workspace root; "." is the
-	// root itself.
 	Path  string
 	Write bool // false: read only
 }

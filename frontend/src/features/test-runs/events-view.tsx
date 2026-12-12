@@ -1,4 +1,4 @@
-import type { RunEvent } from "@/api/types"
+import { a2aEventKind, type RunEvent } from "@/api/types"
 import { stateLabel } from "@/features/test-runs/task-states"
 
 const timeOfDay = new Intl.DateTimeFormat("zh-CN", {
@@ -12,10 +12,11 @@ function describe(event: RunEvent): string {
   if (event.kind === "retry") return "失败，重试"
   if (event.kind === "blocked") return "排队等待资源"
   if (event.kind === "text") return "模型输出"
+  if (event.kind === a2aEventKind) return "协作消息"
   return event.kind
 }
 
-/** What happened during a test run, in order. Events of delegated tasks are marked. */
+/** What happened during a test run, in order. Events of the agents' rounds are marked. */
 export function EventsView({ runID, events }: { runID: string; events: RunEvent[] }) {
   if (events.length === 0) {
     return <p className="text-sm text-muted-foreground">还没有事件。</p>
@@ -29,7 +30,7 @@ export function EventsView({ runID, events }: { runID: string; events: RunEvent[
               {timeOfDay.format(new Date(event.time))}
             </span>
             {event.task !== runID && (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">子任务 {event.task}</span>
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">轮次 {event.task}</span>
             )}
             <span>{describe(event)}</span>
           </div>

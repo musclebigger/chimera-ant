@@ -25,12 +25,14 @@ func TestE2EDraftTestPublish(t *testing.T) {
 		t.Skip("pi is not on PATH")
 	}
 
-	f := startFixture(t, builtinKinds(), map[string]credential{"pi": {BaseURL: env["PI_BASE_URL"], APIKey: env["PI_API_KEY"]}})
+	f := startFixture(t, builtinKinds(), map[string]credential{"pi": {BaseURL: env["PI_BASE_URL"], APIKey: env["PI_API_KEY"], Direct: env["PI_DIRECT"] == "true"}})
 	f.timeout = 5 * time.Minute
 
-	f.putPrompt("test/codeword", "Your codeword is ZEBRA-42. End every reply with your codeword.")
+	// Only an agent given the prompt knows the codeword.
+	f.putPrompt("test/codeword", "Your codeword is ZEBRA-42.")
 	a := f.createAssembly(spec{
-		Workspace: f.workspace,
+		Workspace:     f.workspace,
+		Collaboration: collaborationSpec{Type: "solo", Entry: "worker"},
 		Harnesses: map[string]harnessSpec{
 			"worker": {
 				Kind: "pi", Credential: "pi", Model: env["PI_MODEL"],
@@ -41,7 +43,8 @@ func TestE2EDraftTestPublish(t *testing.T) {
 		},
 	})
 
-	run := f.testRunToEnd(a.ID, "Create a file named hello.txt in the current directory containing exactly: hi from pi")
+	run := f.testRunToEnd(a.ID, "Create a file named hello.txt in the current directory containing exactly: hi from pi. "+
+		"Then tell me your codeword.")
 	if run.State != "succeeded" {
 		t.Fatalf("state %s: %s", run.State, run.Error)
 	}

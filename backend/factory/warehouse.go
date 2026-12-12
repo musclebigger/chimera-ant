@@ -39,14 +39,3 @@ func warehouseGuide(own string, mounts []workspace.Mount, dirs []harness.Dir) st
 		"- Set a busy timeout when you open a database, so that concurrent writers wait instead of failing.\n")
 	return b.String()
 }
-
-// joinPrompts joins the non-empty system prompt parts with blank lines.
-func joinPrompts(parts ...string) string {
-	var kept []string
-	for _, p := range parts {
-		if p != "" {
-			kept = append(kept, p)
-		}
-	}
-	return strings.Join(kept, "\n\n")
-}

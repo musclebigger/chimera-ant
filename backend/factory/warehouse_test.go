@@ -2,7 +2,6 @@ package factory_test
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -76,30 +75,6 @@ func TestWarehouseGuideFollowsBoundPrompt(t *testing.T) {
 	})
 	if got := output(t, e, "agent"); !strings.HasPrefix(got, "You write.\n\n# Warehouses\n") {
 		t.Fatalf("system prompt %q: want the bound prompt, then the warehouse guide", got)
-	}
-}
-
-func TestDelegateKeepsItsOwnWarehouseButGrantedOnesAreNarrowed(t *testing.T) {
-	reg := harness.NewRegistry()
-	register(t, reg, "boss", delegateTo("worker"))
-	register(t, reg, "worker", showMounts)
-	e := assemble(t, factory.Assembly{
-		Workspace:  fakeWorkspace{},
-		Harnesses:  reg,
-		Warehouses: map[string]string{"boss": "boss-wh", "worker": "worker-wh"},
-		Policies: map[string]permission.Policy{
-			// The boss may not see the worker's warehouse, nor "secret".
-			"boss": {DelegateTo: []string{"worker"}, Warehouses: permission.Grants{{Path: "shared", Access: read}}},
-			"worker": {Warehouses: permission.Grants{
-				{Path: "shared", Access: write}, // the boss only reads it: read
-				{Path: "secret", Access: read},  // the boss lacks it: gone
-				{Path: "boss-wh", Access: read}, // the boss owns it: kept
-			}},
-		},
-	}, orchestrator.WithConcurrency(2))
-	want := fmt.Sprintf("ro:%[1]s:boss-wh ro:%[1]s:shared rw:%[1]s:worker-wh", wh)
-	if got := output(t, e, "boss"); got != want {
-		t.Fatalf("worker mounts %q, want %q", got, want)
 	}
 }
 

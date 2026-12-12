@@ -12,9 +12,6 @@ export interface Policy {
   files?: Grant[]
   /** Access to other instances' warehouses; each path names a whole warehouse. */
   warehouses?: Grant[]
-  delegate_to?: string[]
-  max_children?: number
-  max_depth?: number
 }
 
 export interface HarnessSpec {
@@ -22,16 +19,43 @@ export interface HarnessSpec {
   credential: string
   model: string
   options?: Record<string, string>
+  /** What the instance does, for the instances it works with. */
+  description?: string
   prompt?: string[]
   /** The instance's own warehouse, where its agent keeps what it builds up across runs. */
   warehouse?: string
   policy: Policy
 }
 
+export type CollaborationType = "solo" | "supervisor" | "hierarchy" | "swarm" | "group_chat" | "bus" | "custom"
+
+/** A topic of a bus: who may publish to it, and who is woken by what is published. */
+export interface TopicSpec {
+  publishers: string[]
+  subscribers: string[]
+}
+
+/** How the instances work together: a type, and the structure it is built from. */
+export interface CollaborationSpec {
+  /** Empty while the assembly has none yet. */
+  type: CollaborationType | ""
+  /** The instance the user's input goes to; optional for custom. */
+  entry?: string
+  /** For hierarchy: every instance's superior, but the root's. */
+  parents?: Record<string, string>
+  /** For swarm and custom: whom each instance may hand over to (swarm) or contact (custom). */
+  links?: Record<string, string[]>
+  /** For bus, by name. */
+  topics?: Record<string, TopicSpec>
+}
+
 export interface Spec {
   workspace: string
   concurrency?: number
   max_attempts?: number
+  /** How many times the agents of one collaboration may run in all. */
+  max_rounds?: number
+  collaboration: CollaborationSpec
   harnesses: Record<string, HarnessSpec>
 }
 
@@ -76,6 +100,7 @@ export interface Change {
 export interface TestRun {
   id: string
   assembly: string
+  /** The instance the input went to. */
   harness: string
   input: string
   state: TaskState
@@ -93,6 +118,21 @@ export interface RunEvent {
   kind: string
   data?: string
   time: string
+}
+
+/** The kind of event a collaboration emits whenever one of its A2A tasks changes state. */
+export const a2aEventKind = "a2a.status"
+
+/** The data of an a2a.status event: an A2A TaskStatusUpdateEvent. */
+export interface A2AStatusUpdate {
+  taskId: string
+  contextId: string
+  status: {
+    state: string
+    message?: { messageId: string; parts: { text?: string }[] }
+  }
+  /** The sender and the recipient of the status message, "" being the user, and on a bus its topic. */
+  metadata: { from: string; to: string; topic?: string }
 }
 
 export interface Fragment {

@@ -34,6 +34,14 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "relay": // pass the input on to the instance "worker", then report its answer
+		input, _ := io.ReadAll(os.Stdin)
+		if strings.Contains(string(input), "<reply") {
+			fmt.Printf("<done>relayed %s</done>", input)
+		} else {
+			fmt.Printf(`<send to="worker">%s</send>`, input)
+		}
+		os.Exit(0)
 	case "stash": // count what is in the warehouse, then store the input there
 		dir := os.Getenv("WAREHOUSE")
 		found, _ := os.ReadDir(dir)
@@ -47,7 +55,8 @@ func TestMain(m *testing.M) {
 
 // helperAgent runs the test binary as its agent process, telling it where its
 // first writable warehouse is, and replies with the agent's output followed
-// by the system prompt it was given.
+// by the system prompt it was given, up to the collaboration guide: the guide
+// shows the tags that end a reply, which the agent does not mean to use.
 type helperAgent struct{ mode string }
 
 func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
@@ -62,11 +71,16 @@ func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Resp
 	if err != nil {
 		return harness.Response{}, err
 	}
-	return harness.Response{Output: []byte(string(out) + "|" + req.SystemPrompt)}, nil
+	prompt, _, _ := strings.Cut(req.SystemPrompt, collaborationGuide)
+	return harness.Response{Output: []byte(string(out) + "|" + strings.TrimSpace(prompt))}, nil
 }
+
+// collaborationGuide starts the guide every round of a collaboration gets.
+const collaborationGuide = "# Collaboration"
 
 var testKinds = map[string]kind{
 	"editor":  {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
+	"relay":   {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"relay"} }},
 	"sleeper": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"sleep"} }},
 	"stasher": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"stash"} }},
 	"tuned":   {Options: []string{"level"}, build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
@@ -159,9 +173,11 @@ func (f *fixture) expect(want int, method, path string, body, out any) {
 	}
 }
 
+// spec has one instance, "worker", of the given kind, alone.
 func (f *fixture) spec(kind string, prompt ...string) spec {
 	return spec{
-		Workspace: f.workspace,
+		Workspace:     f.workspace,
+		Collaboration: collaborationSpec{Type: "solo", Entry: "worker"},
 		Harnesses: map[string]harnessSpec{
 			"worker": {
 				Kind: kind, Credential: "local", Model: "m", Prompt: prompt,
@@ -274,6 +290,7 @@ func TestWarehousesStartEmptyInEveryTestRun(t *testing.T) {
 	worker.Policy.Warehouses = []grantSpec{{Path: "theirs", Access: "read"}}
 	sp.Harnesses["worker"] = worker
 	sp.Harnesses["other"] = harnessSpec{Kind: "editor", Credential: "local", Model: "m", Warehouse: "theirs"}
+	sp.Collaboration = collaborationSpec{Type: "custom", Entry: "worker"}
 	a := f.createAssembly(sp)
 	for range 2 {
 		run := f.testRunToEnd(a.ID, "remember this")
@@ -301,14 +318,13 @@ func TestNotReadyIsRefused(t *testing.T) {
 	sp := spec{
 		Workspace:   "relative/dir",
 		Concurrency: -1,
+		MaxRounds:   -1,
 		Harnesses: map[string]harnessSpec{
 			"a": {
 				Kind: "nope", Credential: "missing", Options: map[string]string{"x": "1"},
-				Policy: policySpec{
-					Files:      []grantSpec{{Path: "../out", Access: "all"}},
-					DelegateTo: []string{"ghost"},
-				},
+				Policy: policySpec{Files: []grantSpec{{Path: "../out", Access: "all"}}},
 			},
+			`say "hi"`: {Kind: "editor", Credential: "local", Model: "m"},
 			"b": {
 				Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"bogus": "1", "level": "2"},
 				Warehouse: "Shared",
@@ -331,11 +347,13 @@ func TestNotReadyIsRefused(t *testing.T) {
 	want := []string{
 		"workspace: must be an absolute path",
 		"concurrency: must not be negative",
+		"max_rounds: must not be negative",
+		"collaboration.type: required",
+		`harnesses: "say \"hi\"": names must not contain ", < or >`,
 		`harnesses.a.kind: unknown kind "nope"`,
 		`harnesses.a.credential: unknown credential "missing"`,
 		"harnesses.a.model: required",
 		`harnesses.a.policy.files[0].access: must be "read" or "write"`,
-		`harnesses.a.policy.delegate_to: unknown instance "ghost"`,
 		`harnesses.b.options: "bogus" is not an option of tuned`,
 		`harnesses.b.warehouse: "Shared" must consist of a-z, 0-9, _ and -`,
 		`harnesses.b.policy.warehouses[0].path: "c-wh/notes" must name a whole warehouse: a-z, 0-9, _ and -`,
@@ -451,7 +469,7 @@ func TestTestRunEvents(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("content type %q", ct)
 	}
-	var kinds []string
+	var own, round []string // the kinds of the run's own events, and of its round's
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		line := sc.Text()
@@ -463,11 +481,51 @@ func TestTestRunEvents(t *testing.T) {
 			if err := json.Unmarshal([]byte(data), &ev); err != nil {
 				t.Fatal(err)
 			}
-			kinds = append(kinds, ev.Kind)
+			if ev.Task == run.ID {
+				own = append(own, ev.Kind)
+			} else {
+				round = append(round, ev.Kind)
+			}
 		}
 	}
-	if want := []string{"state.queued", "state.running", "state.succeeded"}; !slices.Equal(kinds, want) {
-		t.Fatalf("events %v, want %v", kinds, want)
+	if want := []string{"state.queued", "state.running", "a2a.status", "a2a.status", "state.succeeded"}; !slices.Equal(own, want) {
+		t.Errorf("the run's events %v, want %v", own, want)
+	}
+	if want := []string{"state.queued", "state.running", "state.succeeded"}; !slices.Equal(round, want) {
+		t.Errorf("its round's events %v, want %v", round, want)
+	}
+}
+
+// TestTestRunCollaborates gives the input to a lead that passes it on to a
+// worker and reports the worker's answer.
+func TestTestRunCollaborates(t *testing.T) {
+	f := newFixture(t)
+	sp := f.spec("editor")
+	sp.Harnesses["lead"] = harnessSpec{Kind: "relay", Credential: "local", Model: "m"}
+	sp.Collaboration = collaborationSpec{Type: "supervisor", Entry: "lead"}
+	a := f.createAssembly(sp)
+	var run testRun // with no instance named, the input goes to the entry
+	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"input": "hello"}, &run)
+	run = f.awaitEnd(run.ID)
+	if run.State != "succeeded" || !strings.HasPrefix(run.Output, "relayed <reply from=\"worker\" status=\"completed\">\ndone") {
+		t.Fatalf("state %s output %q error %q: want the lead to report the worker's answer", run.State, run.Output, run.Error)
+	}
+	if len(run.Changes) != 2 || run.Changes[0].Path != "note.txt" || *run.Changes[0].After != "<message from=\"lead\">\nhello\n</message>" {
+		t.Fatalf("changes %+v: want the worker's note of the lead's message", run.Changes)
+	}
+	if run.Harness != "lead" {
+		t.Fatalf("the run went to %q, want the entry", run.Harness)
+	}
+}
+
+func TestTestRunWithoutEntryNeedsAnInstance(t *testing.T) {
+	f := newFixture(t)
+	sp := f.spec("editor")
+	sp.Collaboration = collaborationSpec{Type: "custom"}
+	a := f.createAssembly(sp)
+	f.expect(http.StatusBadRequest, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"input": "x"}, nil)
+	if run := f.testRunToEnd(a.ID, "x"); run.State != "succeeded" {
+		t.Fatalf("naming the instance: state %s, error %q", run.State, run.Error)
 	}
 }
 

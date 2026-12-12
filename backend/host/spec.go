@@ -13,16 +13,19 @@ import (
 	"prompt"
 )
 
-// spec describes an orchestration: the workspace its agents share and the
-// agent instances, each with its model, system prompt, warehouse and
-// permissions.
+// spec describes an orchestration: the workspace its agents share, the agent
+// instances, each with its model, system prompt, warehouse and permissions,
+// and how they collaborate.
 type spec struct {
 	// Workspace is the absolute path of the directory the agents work in.
 	Workspace string `json:"workspace"`
-	// Concurrency and MaxAttempts are the engine's; 0 keeps its default.
-	Concurrency int                    `json:"concurrency,omitempty"`
-	MaxAttempts int                    `json:"max_attempts,omitempty"`
-	Harnesses   map[string]harnessSpec `json:"harnesses"`
+	// Concurrency and MaxAttempts are the engine's, MaxRounds the
+	// assembly's; 0 keeps the default.
+	Concurrency   int                    `json:"concurrency,omitempty"`
+	MaxAttempts   int                    `json:"max_attempts,omitempty"`
+	MaxRounds     int                    `json:"max_rounds,omitempty"`
+	Collaboration collaborationSpec      `json:"collaboration"`
+	Harnesses     map[string]harnessSpec `json:"harnesses"`
 }
 
 // harnessSpec is one agent instance.
@@ -31,6 +34,9 @@ type harnessSpec struct {
 	Credential string            `json:"credential"`
 	Model      string            `json:"model"`
 	Options    map[string]string `json:"options,omitempty"`
+	// Description says what the instance does, for the agents it works
+	// with.
+	Description string `json:"description,omitempty"`
 	// Prompt lists the fragments composing the system prompt, in order.
 	Prompt []string `json:"prompt,omitempty"`
 	// Warehouse names the instance's own warehouse; empty for none.
@@ -42,10 +48,7 @@ type policySpec struct {
 	Files []grantSpec `json:"files,omitempty"`
 	// Warehouses grants access to other instances' warehouses, each path
 	// naming a whole warehouse.
-	Warehouses  []grantSpec `json:"warehouses,omitempty"`
-	DelegateTo  []string    `json:"delegate_to,omitempty"`
-	MaxChildren int         `json:"max_children,omitempty"`
-	MaxDepth    int         `json:"max_depth,omitempty"`
+	Warehouses []grantSpec `json:"warehouses,omitempty"`
 }
 
 type grantSpec struct {
@@ -59,14 +62,13 @@ var accesses = map[string]permission.Access{"read": permission.Read, "write": pe
 // and lower case keeps names distinct on case-insensitive file systems.
 var warehouseName = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
-// policy converts p to a permission policy. p must be valid.
-func (p policySpec) policy() permission.Policy {
+// policy converts p to a permission policy, letting the instance contact
+// contacts. p must be valid.
+func (p policySpec) policy(contacts []string) permission.Policy {
 	return permission.Policy{
-		Files:       grants(p.Files),
-		Warehouses:  grants(p.Warehouses),
-		DelegateTo:  p.DelegateTo,
-		MaxChildren: p.MaxChildren,
-		MaxDepth:    p.MaxDepth,
+		Files:      grants(p.Files),
+		Warehouses: grants(p.Warehouses),
+		Contacts:   contacts,
 	}
 }
 
@@ -116,6 +118,9 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 	if s.MaxAttempts < 0 {
 		add("max_attempts", "must not be negative")
 	}
+	if s.MaxRounds < 0 {
+		add("max_rounds", "must not be negative")
+	}
 	if len(s.Harnesses) == 0 {
 		add("harnesses", "at least one is required")
 	}
@@ -132,8 +137,13 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Harnesses)) {
 		h, at := s.Harnesses[name], "harnesses."+name
-		if strings.TrimSpace(name) == "" {
+		switch {
+		case strings.TrimSpace(name) == "":
 			add("harnesses", "an instance has an empty name")
+		case strings.ContainsAny(name, `"<>`):
+			// Agents address each other by name in tags such as <send to="NAME">;
+			// the collaboration guides list names too.
+			add("harnesses", "%q: names must not contain \", < or >", name)
 		}
 		k, ok := kinds[h.Kind]
 		if !ok {
@@ -179,17 +189,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 				add(where+".path", "no instance here has the warehouse %q", g.Path)
 			}
 		}
-		for _, to := range h.Policy.DelegateTo {
-			if _, ok := s.Harnesses[to]; !ok {
-				add(at+".policy.delegate_to", "unknown instance %q", to)
-			}
-		}
-		if h.Policy.MaxChildren < 0 {
-			add(at+".policy.max_children", "must not be negative")
-		}
-		if h.Policy.MaxDepth < 0 {
-			add(at+".policy.max_depth", "must not be negative")
-		}
 	}
-	return out
+	return append(out, s.Collaboration.problems(s)...)
 }

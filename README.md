@@ -10,6 +10,7 @@ backend/
 ├── host/               后端服务
 ├── factory/            组装层
 └── components/
+    ├── collaboration/
     ├── orchestrator/
     ├── harness/
     ├── prompt/
@@ -21,10 +22,11 @@ backend/
 |---|---|---|
 | [host](backend/host/) | 后端服务：组装的草稿、测试运行、发布，HTTP 接口 | factory、全部 components |
 | [factory](backend/factory/) | 组装：把各个 component 组装成一套能跑的编排 | 全部 components |
+| [components/collaboration](backend/components/collaboration/) | 协作：agent 之间按协作风格（消息、接力、群聊、总线）一轮轮配合，直到回答用户；A2A 消息模型 | A2A 官方 Go SDK |
 | [components/orchestrator](backend/components/orchestrator/) | 编排：并发、准入排队、重试、暂停、超时、触发器、跨任务、持久化 | 仅标准库 |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
 | [components/prompt](backend/components/prompt/) | system prompt 管理：片段加载与按序拼接 | 仅标准库 |
-| [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能委派给谁（能力模型） | 仅标准库 |
+| [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能联系谁（能力模型） | 仅标准库 |
 | [components/workspace](backend/components/workspace/) | 工作空间：agent 运行的执行环境 | 仅标准库 |
 
 components 之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。
@@ -34,7 +36,7 @@ components 之间互不依赖，只在 factory 里组装到一起。host 是唯�
 ## 新增一个 component
 
 1. 建目录 `backend/components/<名字>/`，在里面执行 `go mod init <名字>`；
-2. 在 `backend/go.work` 的 `use` 里加上 `./components/<名字>`；
+2. 在 `backend/go.work` 的 `use` 里加上 `./components/<名字>`，并在 `replace` 里加上 `<名字> v0.0.0 => ./components/<名字>`；
 3. 在 `backend/factory/go.mod` 里 `require <名字> v0.0.0`，由 factory 组装。component 之间不要互相依赖。
 
 ## 测试
@@ -43,6 +45,7 @@ components 之间互不依赖，只在 factory 里组装到一起。host 是唯�
 
 ```sh
 cd backend/components/orchestrator && go test ./...
+cd backend/components/collaboration && go test ./...
 cd backend/factory && go test -skip E2E ./...
 cd backend/host && go test -skip E2E ./...
 ```

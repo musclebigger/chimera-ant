@@ -9,7 +9,6 @@ import (
 	"factory"
 	"harness"
 	"orchestrator"
-	"permission"
 	"prompt"
 )
 
@@ -56,25 +55,6 @@ func TestSystemPromptBoundToInstance(t *testing.T) {
 		if got := string(runOn(t, e, name, orchestrator.Task{}).Output); got != want {
 			t.Errorf("%s got system prompt %q, want %q", name, got, want)
 		}
-	}
-}
-
-func TestDelegatedWorkGetsItsInstancePrompt(t *testing.T) {
-	reg := harness.NewRegistry()
-	register(t, reg, "worker", showPrompt)
-	register(t, reg, "boss", supervisor("worker"))
-	e := assemble(t, factory.Assembly{
-		Workspace: fakeWorkspace{},
-		Harnesses: reg,
-		Policies:  map[string]permission.Policy{"boss": {DelegateTo: []string{"worker"}}},
-		Prompts: library(t, map[string]string{
-			"boss.md":   "You delegate.",
-			"worker.md": "You do the work.",
-		}),
-		Bind: map[string][]string{"boss": {"boss"}, "worker": {"worker"}},
-	})
-	if got := string(runOn(t, e, "boss", orchestrator.Task{}).Output); got != "You do the work." {
-		t.Fatalf("delegated work saw system prompt %q, want the worker's", got)
 	}
 }
 

@@ -26,6 +26,32 @@ func TestDirsAreAdded(t *testing.T) {
 	}
 }
 
+func TestConversation(t *testing.T) {
+	for _, tc := range []struct {
+		conv      harness.Conversation
+		flag      string // the session flag expected, "" for none
+		configDir bool   // whether the conversation has a configuration directory of its own
+	}{
+		{harness.Discard, "--no-session-persistence", false},
+		{harness.Keep, "", true},
+		{harness.Continue, "--continue", true},
+	} {
+		env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+		if _, err := (Harness{Model: "m"}).Run(context.Background(), harness.Request{Env: env, Conversation: tc.conv}); err != nil {
+			t.Fatal(err)
+		}
+		call := env.Calls[0]
+		for _, flag := range []string{"--no-session-persistence", "--continue"} {
+			if got := slices.Contains(call.Args, flag); got != (flag == tc.flag) {
+				t.Errorf("conversation %d: %s present = %v", tc.conv, flag, got)
+			}
+		}
+		if dir, ok := call.Vars["CLAUDE_CONFIG_DIR"]; ok != tc.configDir || ok && dir != env.Path("claude") {
+			t.Errorf("conversation %d: CLAUDE_CONFIG_DIR = %q (set: %v)", tc.conv, dir, ok)
+		}
+	}
+}
+
 func TestFinalResult(t *testing.T) {
 	stream := `{"type":"system","subtype":"init","session_id":"s1"}
 {"type":"assistant","message":{"role":"assistant"}}
@@ -70,5 +96,19 @@ func TestFinalResultMissing(t *testing.T) {
 `
 	if _, err := finalResult([]byte(stream)); err == nil {
 		t.Fatal("want an error when no result event is present")
+	}
+}
+
+func TestDirectBypassesTheProxy(t *testing.T) {
+	t.Setenv("NO_PROXY", "")
+	for _, direct := range []bool{false, true} {
+		env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+		if _, err := (Harness{Model: "m", BaseURL: "https://ark.example.com/api", Direct: direct}).Run(context.Background(), harness.Request{Env: env}); err != nil {
+			t.Fatal(err)
+		}
+		got, set := env.Calls[0].Vars["NO_PROXY"]
+		if direct != set || direct && got != "ark.example.com" {
+			t.Errorf("direct %v: NO_PROXY %q (set: %v)", direct, got, set)
+		}
 	}
 }

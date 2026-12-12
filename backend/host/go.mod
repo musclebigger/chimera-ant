@@ -3,6 +3,7 @@ module host
 go 1.26
 
 require (
+	collaboration v0.0.0
 	factory v0.0.0
 	harness v0.0.0
 	orchestrator v0.0.0

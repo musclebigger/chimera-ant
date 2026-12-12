@@ -85,7 +85,8 @@ function StartForm({
   onStarted: (runID: string) => void
 }) {
   const instances = Object.keys(assembly.spec.harnesses ?? {})
-  const [instance, setInstance] = useState(instances[0] ?? "")
+  const entry = assembly.spec.collaboration?.entry
+  const [instance, setInstance] = useState(entry ?? "")
   const [input, setInput] = useState("")
   const [timeout, setTimeout] = useState(600)
   const start = useStartTestRun(assembly.id)
@@ -118,15 +119,16 @@ function StartForm({
               {blocked}
             </div>
           )}
-          <Field label="交给哪个实例">
+          <Field label="交给哪个实例" hint={entry ? "默认交给协作的入口；交给别的实例，就是从它开始单独测试。" : "这个组装没有默认入口，选一个实例开始。"}>
             <Select value={instance} onValueChange={setInstance}>
               <SelectTrigger className="w-full font-mono">
-                <SelectValue placeholder="组装里还没有实例" />
+                <SelectValue placeholder={instances.length === 0 ? "组装里还没有实例" : "选择实例"} />
               </SelectTrigger>
               <SelectContent>
                 {instances.map((name) => (
                   <SelectItem key={name} value={name} className="font-mono">
                     {name}
+                    {name === entry && <span className="font-sans text-muted-foreground">（入口）</span>}
                   </SelectItem>
                 ))}
               </SelectContent>

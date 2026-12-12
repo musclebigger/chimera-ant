@@ -22,25 +22,25 @@ import (
 const testTimeout = 5 * time.Second
 
 // build assembles reg on a fake workspace, letting every registered harness
-// delegate to every other one and access no files.
+// contact every other one and access no files.
 func build(t *testing.T, reg *harness.Registry, opts ...orchestrator.Option) *orchestrator.Engine {
 	t.Helper()
 	policies := map[string]permission.Policy{}
 	for _, name := range reg.Names() {
-		policies[name] = permission.Policy{DelegateTo: reg.Names()}
+		policies[name] = permission.Policy{Contacts: reg.Names()}
 	}
 	return assemble(t, factory.Assembly{Workspace: fakeWorkspace{}, Harnesses: reg, Policies: policies}, opts...)
 }
 
-// fakeWorkspace opens environments that execute nothing and remember the
-// mounts they were opened with.
+// fakeWorkspace opens environments that execute nothing and remember what
+// they were opened with.
 type fakeWorkspace struct{}
 
-func (fakeWorkspace) Open(_ context.Context, mounts []workspace.Mount) (workspace.Env, error) {
-	return &fakeEnv{mounts: mounts}, nil
+func (fakeWorkspace) Open(_ context.Context, setup workspace.Setup) (workspace.Env, error) {
+	return &fakeEnv{setup: setup}, nil
 }
 
-type fakeEnv struct{ mounts []workspace.Mount }
+type fakeEnv struct{ setup workspace.Setup }
 
 func (*fakeEnv) Run(context.Context, string, []string, map[string]string, []byte, func([]byte)) ([]byte, error) {
 	return nil, errors.New("the fake environment runs nothing")

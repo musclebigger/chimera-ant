@@ -13,24 +13,29 @@ type Harness interface {
 - `req.Input`：输入，比如 prompt。
 - `req.SystemPrompt`：追加到 agent 内置 system prompt 后面的内容，内置的那部分保留。为空表示不追加。
 - `req.Env`：这次运行的执行环境，必填。harness 只能通过它启动进程（`Run`）、读写自己的私有文件（`WriteFile` / `ReadFile` / `Path`），不直接碰宿主机。没有它时返回 `ErrNoEnv`，属于永久失败。
-- `req.Dirs`：工作目录之外、这次运行可以使用的目录（比如数仓），路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只给可写目录加 `--add-dir`，因为它的沙箱本来就能读任何地方；pi 没有自己的沙箱，不需要处理。
+- `req.Dirs`：工作目录之外、这次运行可以使用的目录（比如数仓），路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只把可写目录写进配置的 `sandbox_workspace_write.writable_roots`，因为它的沙箱本来就能读任何地方（`codex exec resume` 不接受 `--add-dir`，所以统一写在配置里）；pi 没有自己的沙箱，不需要处理。
+- `req.Conversation`：会话是丢弃、保留还是接着上次的继续，见下文。
+
+三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。
 - `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器把模型写出的文字（每条 assistant 消息）以 `harness.EventText`（`"text"`）事件实时上报，不上报 CLI 的原始输出。
 - 返回 `error` 表示这次运行失败；用 `%w` 包上 `ErrPermanent`，表示重试也没用。
 - `ctx` 结束后必须尽快返回。
 
-## 委派
+## 会话
 
-`req.Delegator` 让一个 harness 把活交给其他已注册的 harness，这是"一个 agent 指挥其他 agent"的基础：
+`req.Conversation` 决定这次运行的会话怎么处理，让 agent 能在多次运行之间接着聊：
 
-```go
-id, err := req.Delegator.Delegate("codex", input)  // 交出去，立即返回；带上自己的全部文件权限
-id, err := req.Delegator.Delegate("codex", input,  // 只交出一部分权限
-    harness.FileAccess{Path: "src/auth", Write: true})
-resp, err := req.Delegator.Await(ctx, id)           // 等结果
-req.Delegator.Cancel(id)                            // 不要了
-```
+| 取值 | 含义 |
+|---|---|
+| `harness.Discard`（默认） | 会话随运行结束丢弃 |
+| `harness.Keep` | 开始一段新会话，并保留下来 |
+| `harness.Continue` | 接着保留下来的会话继续，继续保留 |
 
-harness 只知道"交给名叫 X 的 harness"，不知道委派出去的活怎么执行、允不允许，那是调用方的事；不允许时 `Delegate` 返回错误。只能等待和取消自己委派出去的活。单独调用 harness 时 `Delegator` 是 nil，表示不支持委派。
+会话保存在这次运行的私有空间里。要接着聊，执行环境的私有空间必须是上次保留会话的那一块，工作目录也要相同；这由调用方负责（见 workspace 的 `Setup.Home`）。私有空间里只有这一段会话，所以各适配器都取"最近的一段"来续：
+
+- Claude Code：`CLAUDE_CONFIG_DIR` 指向私有空间，续聊加 `--continue`；丢弃时加 `--no-session-persistence`。
+- Codex：会话本来就在私有的 `CODEX_HOME` 里，续聊用 `codex exec resume --last`；丢弃时加 `--ephemeral`。
+- pi：`--session-dir` 指向私有空间，续聊加 `--continue`；丢弃时加 `--no-session`。
 
 ## 注册表
 
@@ -50,7 +55,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 | 包 | 说明 |
 |---|---|
 | `harness/claudecode` | Claude Code CLI（`claude -p`），对接 Anthropic 兼容的接口；system prompt 通过 `--append-system-prompt-file` 追加 |
-| `harness/codex` | Codex CLI（`codex exec`），对接 OpenAI 兼容的接口；`CODEX_HOME` 放在执行环境的私有空间里，不读写用户自己的 Codex 配置；system prompt 作为 `developer_instructions` 追加；`Sandbox` 字段选 Codex 自带沙箱的模式，默认只读，要让它写文件需改成 `workspace-write` |
+| `harness/codex` | Codex CLI（`codex exec`），对接 OpenAI 兼容的接口；`CODEX_HOME` 放在执行环境的私有空间里，不读写用户自己的 Codex 配置；system prompt 作为 `developer_instructions` 追加；`Sandbox` 字段选 Codex 自带沙箱的模式（写进配置的 `sandbox_mode`），默认只读，要让它写文件需改成 `workspace-write` |
 | `harness/pi` | pi coding agent（`pi -p --mode json`），`API` 字段选接口协议（OpenAI / Anthropic / Google）；配置目录放在执行环境的私有空间里，不读写用户自己的 pi 配置，key 只通过环境变量传入、不落盘；system prompt 通过 `--append-system-prompt` 追加 |
 
 这些适配器都通过 stdin 传 prompt，system prompt 则写进执行环境的私有文件再交给 CLI，多行文本不会被 Windows 的 `.cmd` shim 转义坏。`ctx` 取消时会杀掉整个进程树，包括 Windows 上 npm shim 拉起的 node 子进程。

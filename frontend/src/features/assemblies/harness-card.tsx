@@ -2,22 +2,24 @@ import { Trash2 } from "lucide-react"
 import { useId, useState } from "react"
 
 import type { HarnessSpec, Kind } from "@/api/types"
-import { CountInput, Field } from "@/components/field"
+import { Field } from "@/components/field"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
+import { Textarea } from "@/components/ui/textarea"
 import { GrantsEditor } from "@/features/assemblies/grants-editor"
 import { PromptPicker } from "@/features/assemblies/prompt-picker"
-import { changeKind, setWarehouse } from "@/features/assemblies/spec"
+import { changeKind, setDescription, setWarehouse } from "@/features/assemblies/spec"
 
 /** Edits one agent instance of an assembly. */
 export function HarnessCard({
   name,
   harness,
-  others,
+  role,
+  contacts,
   kinds,
   credentials,
   fragments,
@@ -28,8 +30,10 @@ export function HarnessCard({
 }: {
   name: string
   harness: HarnessSpec
-  /** The other instances, which this one may delegate to. */
-  others: string[]
+  /** The part it plays in the collaboration, if it has one of its own. */
+  role?: string
+  /** Whom it may contact, as the collaboration says. */
+  contacts: string[]
   kinds: Record<string, Kind>
   credentials: string[]
   fragments: string[]
@@ -48,12 +52,14 @@ export function HarnessCard({
   const policy = harness.policy
   const setPolicy = (patch: Partial<HarnessSpec["policy"]>) => onChange({ ...harness, policy: { ...policy, ...patch } })
   const kindOptions = kinds[harness.kind]?.options ?? []
-  const delegates = policy.delegate_to ?? []
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="font-mono">{name}</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <span className="font-mono">{name}</span>
+          {role && <Badge variant="secondary">{role}</Badge>}
+        </CardTitle>
         <CardAction>
           <Button type="button" variant="ghost" size="icon" onClick={onRemove} aria-label={`删除实例 ${name}`}>
             <Trash2 />
@@ -180,40 +186,24 @@ export function HarnessCard({
         </div>
 
         <Separator />
-        <div className="space-y-3">
-          <Field label="可委派给" hint="运行时可以把子任务交给哪些实例。">
-            {others.length === 0 ? (
-              <p className="text-sm text-muted-foreground">组装里没有其他实例。</p>
-            ) : (
-              <div className="flex flex-wrap gap-x-5 gap-y-2">
-                {others.map((other) => (
-                  <label key={other} className="flex items-center gap-2 font-mono text-sm">
-                    <Checkbox
-                      checked={delegates.includes(other)}
-                      onCheckedChange={(checked) =>
-                        setPolicy({
-                          delegate_to: checked ? [...delegates, other] : delegates.filter((d) => d !== other),
-                        })
-                      }
-                    />
-                    {other}
-                  </label>
-                ))}
-              </div>
-            )}
+        <div className="space-y-4">
+          <Field
+            label="职责说明"
+            htmlFor={`${id}-description`}
+            hint="和它协作的 agent 看到的介绍，说明它能做什么。"
+          >
+            <Textarea
+              id={`${id}-description`}
+              rows={2}
+              value={harness.description ?? ""}
+              onChange={(e) => onChange(setDescription(harness, e.target.value))}
+            />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="最多委派子任务数" htmlFor={`${id}-children`} hint="0 表示不限">
-              <CountInput
-                id={`${id}-children`}
-                value={policy.max_children}
-                onChange={(max_children) => setPolicy({ max_children })}
-              />
-            </Field>
-            <Field label="委派链最大深度" htmlFor={`${id}-depth`} hint="0 表示不限">
-              <CountInput id={`${id}-depth`} value={policy.max_depth} onChange={(max_depth) => setPolicy({ max_depth })} />
-            </Field>
-          </div>
+          <Field label="可联系" hint="由上面的协作方式决定，在那里修改。">
+            <p className="font-mono text-sm">
+              {contacts.length > 0 ? contacts.join("、") : <span className="font-sans text-muted-foreground">不联系其他实例</span>}
+            </p>
+          </Field>
         </div>
       </CardContent>
     </Card>

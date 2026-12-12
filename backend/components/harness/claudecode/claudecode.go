@@ -1,6 +1,8 @@
 // Package claudecode is a harness that runs each request as one
 // non-interactive Claude Code session (`claude -p`) against an
-// Anthropic-compatible endpoint.
+// Anthropic-compatible endpoint. A kept conversation lives in a Claude Code
+// configuration directory of its own in the run's scratch space, so the
+// user's own configuration and sessions are never read or written.
 package claudecode
 
 import (
@@ -23,6 +25,9 @@ type Harness struct {
 	BaseURL string // ANTHROPIC_BASE_URL
 	Model   string
 	APIKey  string // ANTHROPIC_API_KEY
+	// Direct reaches BaseURL without the HTTP(S) proxy of the environment
+	// (see harness.BypassProxy).
+	Direct bool
 }
 
 var _ harness.Harness = Harness{}
@@ -48,12 +53,25 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	args := []string{
 		"-p",
 		"--bare",
-		"--no-session-persistence",
 		// stream-json emits one JSON event per line as the session runs, so the
 		// run is observable live; --verbose is required with it under --print.
 		"--output-format", "stream-json",
 		"--verbose",
 		"--model", h.Model,
+	}
+	vars := map[string]string{
+		"ANTHROPIC_BASE_URL": h.BaseURL,
+		"ANTHROPIC_API_KEY":  h.APIKey,
+	}
+	if req.Conversation == harness.Discard {
+		args = append(args, "--no-session-persistence")
+	} else {
+		// The directory holds this conversation alone, so the most recent
+		// conversation in it is the one --continue picks up.
+		vars["CLAUDE_CONFIG_DIR"] = req.Env.Path("claude")
+		if req.Conversation == harness.Continue {
+			args = append(args, "--continue")
+		}
 	}
 	for _, d := range req.Dirs {
 		// Claude Code's file tools stay inside the working directory and the
@@ -68,10 +86,12 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		}
 		args = append(args, "--append-system-prompt-file", req.Env.Path("system-prompt.md"))
 	}
-	stdout, err := req.Env.Run(ctx, bin, args, map[string]string{
-		"ANTHROPIC_BASE_URL": h.BaseURL,
-		"ANTHROPIC_API_KEY":  h.APIKey,
-	}, req.Input, func(line []byte) {
+	if h.Direct {
+		if err := harness.BypassProxy(vars, h.BaseURL); err != nil {
+			return harness.Response{}, err
+		}
+	}
+	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) {
 		if text := assistantText(line); text != "" {
 			req.Emit(harness.EventText, []byte(text))
 		}

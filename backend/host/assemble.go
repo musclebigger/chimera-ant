@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"factory"
 	"harness"
@@ -65,10 +67,16 @@ func (s *server) libraryFor(a assembly) (*prompt.Library, error) {
 	return s.fragments.library()
 }
 
-// engine assembles the orchestration a describes, working in the workspace at
-// root with the warehouses under warehouses, and sending its events to sink.
-// a must be ready.
-func (s *server) engine(a assembly, root, warehouses string, sink func(orchestrator.Event)) (*orchestrator.Engine, error) {
+// places are the directories an orchestration keeps its data in.
+type places struct {
+	workspace     string // the agents work here
+	warehouses    string // one directory per warehouse
+	conversations string // the agents' conversations, kept between their rounds
+}
+
+// engine assembles the orchestration a describes, keeping its data in the
+// given places and sending its events to sink. a must be ready.
+func (s *server) engine(a assembly, at places, sink func(orchestrator.Event)) (*orchestrator.Engine, error) {
 	creds, err := loadCredentials(s.credentialsPath())
 	if err != nil {
 		return nil, err
@@ -79,8 +87,11 @@ func (s *server) engine(a assembly, root, warehouses string, sink func(orchestra
 	}
 	reg := harness.NewRegistry()
 	bind := map[string][]string{}
+	descriptions := map[string]string{}
 	owned := map[string]string{}
 	policies := map[string]permission.Policy{}
+	contacts := a.Spec.Collaboration.contacts(slices.Collect(maps.Keys(a.Spec.Harnesses)))
+	style, topics := a.Spec.Collaboration.style()
 	for name, h := range a.Spec.Harnesses {
 		k, ok := s.kinds[h.Kind]
 		if !ok {
@@ -92,10 +103,13 @@ func (s *server) engine(a assembly, root, warehouses string, sink func(orchestra
 		if len(h.Prompt) > 0 {
 			bind[name] = h.Prompt
 		}
+		if h.Description != "" {
+			descriptions[name] = h.Description
+		}
 		if h.Warehouse != "" {
 			owned[name] = h.Warehouse
 		}
-		policies[name] = h.Policy.policy()
+		policies[name] = h.Policy.policy(contacts[name])
 	}
 	opts := []orchestrator.Option{orchestrator.WithEventSink(sink)}
 	if a.Spec.Concurrency > 0 {
@@ -105,11 +119,19 @@ func (s *server) engine(a assembly, root, warehouses string, sink func(orchestra
 		opts = append(opts, orchestrator.WithMaxAttempts(a.Spec.MaxAttempts))
 	}
 	return factory.New(factory.Assembly{
-		Workspace:  local.Workspace{Root: root, Trees: map[string]string{factory.WarehouseTree: warehouses}},
-		Harnesses:  reg,
-		Prompts:    lib,
-		Bind:       bind,
-		Warehouses: owned,
-		Policies:   policies,
+		Workspace: local.Workspace{
+			Root:  at.workspace,
+			Trees: map[string]string{factory.WarehouseTree: at.warehouses},
+			Homes: at.conversations,
+		},
+		Harnesses:    reg,
+		Prompts:      lib,
+		Bind:         bind,
+		Descriptions: descriptions,
+		Warehouses:   owned,
+		Policies:     policies,
+		Style:        style,
+		Topics:       topics,
+		MaxRounds:    a.Spec.MaxRounds,
 	}, opts...)
 }

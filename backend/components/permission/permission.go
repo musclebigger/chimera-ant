@@ -1,11 +1,10 @@
 // Package permission decides what agents may do at run time: which paths of
-// the workspace and of other agents' warehouses they may read or write, whom
-// they may delegate to and how far. It only describes and decides; enforcing
-// the decisions is up to the caller. It knows nothing about agents,
+// the workspace and of other agents' warehouses they may read or write, and
+// which agents they may send messages to. It only describes and decides;
+// enforcing the decisions is up to the caller. It knows nothing about agents,
 // workspaces, warehouses or scheduling.
 //
-// Access is denied unless granted, and authority only flows downward: a
-// delegated task never gets more than its delegator holds.
+// Access is denied unless granted.
 package permission
 
 import (
@@ -70,49 +69,6 @@ func (g Grants) Normalize() (Grants, error) {
 		}
 	}
 	return out, nil
-}
-
-// AccessTo returns the access g gives to path p, which must be clean.
-func (g Grants) AccessTo(p string) Access {
-	best := None
-	for _, gr := range g {
-		if within(p, gr.Path) {
-			best = max(best, gr.Access)
-		}
-	}
-	return best
-}
-
-// Covers reports whether g gives at least the access of every grant in sub, to
-// the grant's whole subtree. Both must be normalized.
-func (g Grants) Covers(sub Grants) bool {
-	for _, s := range sub {
-		if g.AccessTo(s.Path) < s.Access {
-			return false
-		}
-	}
-	return true
-}
-
-// Intersect returns the access that both a and b give: for every pair of
-// overlapping grants, the deeper path at the weaker access.
-func Intersect(a, b Grants) Grants {
-	var out Grants
-	for _, x := range a {
-		for _, y := range b {
-			deeper := ""
-			switch {
-			case within(x.Path, y.Path):
-				deeper = x.Path
-			case within(y.Path, x.Path):
-				deeper = y.Path
-			default:
-				continue
-			}
-			out = append(out, Grant{Path: deeper, Access: min(x.Access, y.Access)})
-		}
-	}
-	return out
 }
 
 // Conflicts reports whether a and b both give write access to overlapping

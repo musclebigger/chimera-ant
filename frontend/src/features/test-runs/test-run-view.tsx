@@ -3,16 +3,22 @@ import { toast } from "sonner"
 
 import { useCancelTestRun, useTestRun } from "@/api/queries"
 import { LoadError, Loading } from "@/components/query-state"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ChangesView } from "@/features/test-runs/changes-view"
+import { answerState, conversation } from "@/features/test-runs/conversation"
+import { ConversationView } from "@/features/test-runs/conversation-view"
 import { EventsView } from "@/features/test-runs/events-view"
 import { StateBadge } from "@/features/test-runs/state-badge"
 import { useRunEvents } from "@/features/test-runs/use-run-events"
 import { formatDuration, formatTime } from "@/lib/format"
 
-/** One test run: its result, the files it changed, what it put in the warehouses, and what happened. */
+/**
+ * One test run: the answer, the messages the agents exchanged, the files they
+ * changed, what they put in the warehouses, and what happened.
+ */
 export function TestRunView({ runID }: { runID: string }) {
   const run = useTestRun(runID)
   const { events } = useRunEvents(runID)
@@ -22,9 +28,10 @@ export function TestRunView({ runID }: { runID: string }) {
   if (run.isError) return <LoadError error={run.error} />
   const r = run.data
   const ended = !!r.ended_at
-  // While running, show what the model has written so far.
+  const messages = conversation(r.id, events)
+  // While running, show what the agents have written so far.
   const liveText = events
-    .filter((e) => e.task === r.id && e.kind === "text" && e.data)
+    .filter((e) => e.kind === "text" && e.data)
     .map((e) => e.data)
     .join("\n\n")
 
@@ -61,7 +68,14 @@ export function TestRunView({ runID }: { runID: string }) {
         <Section title="任务">
           <Text>{r.input || "（空）"}</Text>
         </Section>
-        <Section title="回复">
+        <Section
+          title={
+            <>
+              回复
+              {ended && answerState(messages) === "input-required" && <Badge variant="secondary">在等你回答</Badge>}
+            </>
+          }
+        >
           {ended ? (
             <Text>{r.output || "（空）"}</Text>
           ) : liveText ? (
@@ -75,12 +89,16 @@ export function TestRunView({ runID }: { runID: string }) {
             <Text className="bg-destructive/5 text-destructive">{r.error}</Text>
           </Section>
         )}
-        <Tabs defaultValue="changes">
+        <Tabs defaultValue="conversation">
           <TabsList>
+            <TabsTrigger value="conversation">对话（{messages.length}）</TabsTrigger>
             <TabsTrigger value="changes">文件改动{ended && `（${r.changes.length}）`}</TabsTrigger>
             <TabsTrigger value="warehouses">数仓{ended && `（${r.warehouse_changes.length}）`}</TabsTrigger>
             <TabsTrigger value="events">运行过程（{events.length}）</TabsTrigger>
           </TabsList>
+          <TabsContent value="conversation" className="mt-3">
+            <ConversationView messages={messages} />
+          </TabsContent>
           <TabsContent value="changes" className="mt-3">
             {ended ? (
               <ChangesView changes={r.changes} />
@@ -106,10 +124,10 @@ export function TestRunView({ runID }: { runID: string }) {
   )
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <div className="text-sm font-medium">{title}</div>
+      <div className="flex items-center gap-2 text-sm font-medium">{title}</div>
       {children}
     </div>
   )

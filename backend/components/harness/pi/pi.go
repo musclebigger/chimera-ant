@@ -1,7 +1,8 @@
 // Package pi is a harness that runs each request as one non-interactive pi
 // coding-agent session (`pi -p --mode json`). Each run gets a private config
 // directory in its environment's scratch space, so the user's own pi
-// configuration is never read or written.
+// configuration is never read or written; a kept conversation lives there
+// too.
 package pi
 
 import (
@@ -28,6 +29,9 @@ type Harness struct {
 	// (default), "openai-responses", "anthropic-messages" or
 	// "google-generative-ai".
 	API string
+	// Direct reaches BaseURL without the HTTP(S) proxy of the environment
+	// (see harness.BypassProxy).
+	Direct bool
 }
 
 var _ harness.Harness = Harness{}
@@ -58,13 +62,22 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		"--mode", "json",
 		"--provider", provider,
 		"--model", h.Model,
-		"--no-session",
 		"--offline",
 		"--no-extensions",
 		"--no-skills",
 		"--no-prompt-templates",
 		"--no-themes",
 		"--no-context-files",
+	}
+	switch req.Conversation {
+	case harness.Discard:
+		args = append(args, "--no-session")
+	case harness.Keep:
+		args = append(args, "--session-dir", req.Env.Path("pi/sessions"))
+	case harness.Continue:
+		// The directory holds this conversation alone, so the most recent
+		// session in it is the one --continue picks up.
+		args = append(args, "--session-dir", req.Env.Path("pi/sessions"), "--continue")
 	}
 	if req.SystemPrompt != "" {
 		// pi reads the contents when the argument is a file path; a file keeps
@@ -75,11 +88,17 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		args = append(args, "--append-system-prompt", req.Env.Path("pi/system-prompt.md"))
 	}
 
-	stdout, err := req.Env.Run(ctx, bin, args, map[string]string{
+	vars := map[string]string{
 		"PI_CODING_AGENT_DIR": req.Env.Path("pi"),
 		"PI_TELEMETRY":        "0",
 		keyEnv:                h.APIKey,
-	}, req.Input, func(line []byte) {
+	}
+	if h.Direct {
+		if err := harness.BypassProxy(vars, h.BaseURL); err != nil {
+			return harness.Response{}, err
+		}
+	}
+	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) {
 		var ev event
 		if json.Unmarshal(line, &ev) == nil && ev.Type == "message_end" && ev.Message.Role == "assistant" {
 			if text := ev.text(); text != "" {

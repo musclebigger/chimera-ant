@@ -1,21 +1,22 @@
 // Package factory assembles the layers into a runnable orchestration: tasks
 // from the orchestrator run on harness instances from a registry, each run in
 // its own environment on the shared workspace, with the system prompt, the
-// warehouse and the permissions bound to its instance. It is the only place
-// that knows every layer, and it knows each harness only through the unified
+// warehouse and the permissions bound to its instance. Instances collaborate
+// by messaging each other (see Collaborate). It is the only place that knows
+// every layer, and it knows each harness only through the unified
 // harness.Harness interface.
 package factory
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"collaboration"
 	"harness"
 	"orchestrator"
 	"permission"
@@ -31,15 +32,7 @@ const HarnessKey = "harness"
 // access a warehouse.
 const WarehouseTree = "warehouses"
 
-// Meta keys carrying a delegated task's authority. They are set by the
-// delegator and persisted with the task.
-const (
-	scopeKey          = "factory.scope"      // JSON permission.Grants: workspace access handed down
-	warehouseScopeKey = "factory.warehouses" // JSON permission.Grants: warehouse access handed down
-	lineageKey        = "factory.lineage"    // JSON []string of ancestor task IDs, root first
-)
-
-// Assign returns a copy of t that runs on the harness registered as name.
+// Assign returns a copy of t that runs once on the harness registered as name.
 func Assign(t orchestrator.Task, name string) orchestrator.Task {
 	t.Meta = maps.Clone(t.Meta)
 	if t.Meta == nil {
@@ -52,6 +45,8 @@ func Assign(t orchestrator.Task, name string) orchestrator.Task {
 // Assembly lists the parts New puts together.
 type Assembly struct {
 	// Workspace is where every agent of the orchestration works. Required.
+	// Collaborations need it to keep scratch space (workspace.Setup.Home):
+	// each agent's conversation is kept there between its rounds.
 	Workspace workspace.Workspace
 	// Harnesses holds the harness instances tasks run on. Required.
 	Harnesses *harness.Registry
@@ -61,27 +56,39 @@ type Assembly struct {
 	// Bind gives a harness instance, by registered name, a system prompt:
 	// the listed fragments composed in order. Instances not listed get none.
 	Bind map[string][]string
+	// Descriptions say, by registered name, what an instance does, as the
+	// agents it works with see it: its Agent Card, in A2A terms.
+	Descriptions map[string]string
 	// Warehouses gives a harness instance, by registered name, its own
 	// warehouse: a directory in the workspace's WarehouseTree, named by a
 	// single path element, where its agent keeps what it builds up across
-	// runs. The instance has full access to it, whoever delegated its task.
-	// Instances not listed have none.
+	// runs. The instance has full access to it. Instances not listed have
+	// none.
 	Warehouses map[string]string
 	// Policies gives a harness instance, by registered name, what its tasks
-	// may do at run time. An instance without a policy can access no part of
-	// the workspace, no other warehouse, and delegate to no one.
+	// may do at run time, whom it may contact in a collaboration included. An
+	// instance without a policy can access no part of the workspace, no other
+	// warehouse, and contact no one.
 	Policies map[string]permission.Policy
+	// Style is how the instances work together in a collaboration (see
+	// Collaborate), and Topics are the topics of a collaboration.Bus.
+	Style  collaboration.Style
+	Topics map[string]collaboration.Topic
+	// MaxRounds caps how many rounds the agents of one collaboration take in
+	// all, so that they cannot go on forever. 0 means 50.
+	MaxRounds int
 }
 
 // New returns an orchestrator engine whose tasks run on the assembled
 // harnesses.
 //
-// Each task must name its harness (see Assign); the name is resolved when the
-// task runs, so harnesses may be registered after the engine is built. A task
-// naming an unregistered harness fails without retry. System prompts are
-// composed and warehouses and policies validated here, once, so a binding to
-// a missing fragment, a malformed warehouse name or a malformed policy fails
-// New.
+// Each task either names its harness (see Assign) or starts a collaboration
+// (see Collaborate); names are resolved when the task runs, so harnesses may
+// be registered after the engine is built. A task naming an unregistered
+// harness fails without retry. System prompts are composed and warehouses and
+// policies and the team validated here, once, so a binding to a missing
+// fragment, a malformed warehouse name, a malformed policy or a malformed
+// team fails New.
 //
 // A task whose workspace write access overlaps a running task's waits in the
 // queue until that task's run ends (see admission). Warehouse access never
@@ -111,6 +118,7 @@ func New(a Assembly, opts ...orchestrator.Option) (*orchestrator.Engine, error) 
 		}
 	}
 	policies := make(map[string]permission.Policy, len(a.Policies))
+	contacts := make(map[string][]string, len(a.Policies))
 	for name, p := range a.Policies {
 		files, err := p.Files.Normalize()
 		if err != nil {
@@ -125,11 +133,23 @@ func New(a Assembly, opts ...orchestrator.Option) (*orchestrator.Engine, error) 
 		}
 		p.Files, p.Warehouses = files, warehouses
 		policies[name] = p
+		contacts[name] = p.Contacts
+	}
+	team := collaboration.Team{
+		Style:        a.Style,
+		Contacts:     contacts,
+		Descriptions: maps.Clone(a.Descriptions),
+		Topics:       maps.Clone(a.Topics),
+		MaxRounds:    a.MaxRounds,
+	}
+	if err := team.Validate(); err != nil {
+		return nil, fmt.Errorf("factory: %w", err)
 	}
 	b := &bridge{
 		ws:         a.Workspace,
 		reg:        a.Harnesses,
 		prompts:    prompts,
+		team:       team,
 		warehouses: maps.Clone(a.Warehouses),
 		policies:   policies,
 		leases:     permission.NewLeases(),
@@ -147,54 +167,58 @@ type bridge struct {
 	ws         workspace.Workspace
 	reg        *harness.Registry
 	prompts    map[string]string // harness name -> composed system prompt
+	team       collaboration.Team
 	warehouses map[string]string // harness name -> its own warehouse
 	policies   map[string]permission.Policy
 	leases     *permission.Leases
 }
 
-// authority is what a task may do: its place in the delegation tree and its
-// access to the workspace and to warehouses.
-type authority struct {
-	lineage    []string          // ancestor task IDs, root first
-	files      permission.Grants // workspace access
-	warehouses permission.Grants // warehouse access, its own warehouse included
+func (b *bridge) Run(ctx context.Context, run orchestrator.Run) (orchestrator.Outcome, error) {
+	if entry, ok := run.Meta[collaborationKey]; ok {
+		return b.collaborate(ctx, run, entry)
+	}
+	return b.runAgent(ctx, run)
 }
 
-func (b *bridge) Run(ctx context.Context, run orchestrator.Run) (orchestrator.Outcome, error) {
+// runAgent runs a task once on the harness it names, in an environment
+// exposing what the harness's instance may access.
+func (b *bridge) runAgent(ctx context.Context, run orchestrator.Run) (orchestrator.Outcome, error) {
 	name := run.Meta[HarnessKey]
 	h, ok := b.reg.Get(name)
 	if !ok {
 		return orchestrator.Outcome{}, permanent{fmt.Errorf("factory: %w: %q", harness.ErrNotFound, name)}
 	}
-	auth, err := b.authorityOf(run.Meta)
-	if err != nil {
-		return orchestrator.Outcome{}, permanent{err}
-	}
-	warehouses := mounts(WarehouseTree, auth.warehouses)
-	env, err := b.ws.Open(ctx, append(mounts("", auth.files), warehouses...))
+	files, warehouses := b.access(name)
+	warehouseMounts := mounts(WarehouseTree, warehouses)
+	home, isRound := run.Meta[homeKey]
+	env, err := b.ws.Open(ctx, workspace.Setup{
+		Mounts: append(mounts("", files), warehouseMounts...),
+		Home:   home,
+	})
 	if err != nil {
 		return orchestrator.Outcome{}, fmt.Errorf("factory: open workspace: %w", err)
 	}
 	defer env.Close()
 
-	dirs := make([]harness.Dir, len(warehouses))
-	for i, m := range warehouses {
+	dirs := make([]harness.Dir, len(warehouseMounts))
+	for i, m := range warehouseMounts {
 		dirs[i] = harness.Dir{Path: env.Locate(m.Tree, m.Path), Write: !m.ReadOnly}
 	}
-	resp, err := h.Run(ctx, harness.Request{
+	req := harness.Request{
 		Input:        run.Input,
-		SystemPrompt: joinPrompts(b.prompts[name], warehouseGuide(b.warehouses[name], warehouses, dirs)),
+		SystemPrompt: joinPrompts(b.prompts[name], warehouseGuide(b.warehouses[name], warehouseMounts, dirs)),
 		Env:          env,
 		Dirs:         dirs,
 		Events:       func(ev harness.Event) { run.Emit(ev.Kind, ev.Data) },
-		Delegator: delegator{
-			b:    b,
-			orch: run.Orchestrator,
-			self: name,
-			task: run.TaskID,
-			auth: auth,
-		},
-	})
+	}
+	if isRound {
+		req.SystemPrompt = joinPrompts(req.SystemPrompt, b.team.Guide(name, run.Meta[entryKey]))
+		req.Conversation = harness.Keep
+		if _, ok := run.Meta[continueKey]; ok {
+			req.Conversation = harness.Continue
+		}
+	}
+	resp, err := h.Run(ctx, req)
 	if err != nil {
 		if errors.Is(err, harness.ErrPermanent) {
 			return orchestrator.Outcome{}, permanent{err}
@@ -204,58 +228,26 @@ func (b *bridge) Run(ctx context.Context, run orchestrator.Run) (orchestrator.Ou
 	return orchestrator.Succeeded(resp.Output), nil
 }
 
-// authorityOf returns a task's authority: its lineage from what its delegator,
-// if any, stored on it; its workspace access, its policy narrowed to what was
-// handed down; and its warehouse access, the same way, plus its own warehouse,
-// which is never narrowed.
-func (b *bridge) authorityOf(meta map[string]string) (authority, error) {
-	var (
-		auth   authority
-		name   = meta[HarnessKey]
-		policy = b.policies[name]
-	)
-	if s, ok := meta[lineageKey]; ok {
-		if err := json.Unmarshal([]byte(s), &auth.lineage); err != nil {
-			return authority{}, fmt.Errorf("factory: task lineage: %w", err)
+// joinPrompts joins the non-empty parts of a system prompt with blank lines.
+func joinPrompts(parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
 		}
 	}
-	// A delegated task gets no more than was handed down; a delegator that
-	// stored nothing for a tree handed down nothing of it.
-	delegated := auth.lineage != nil
-	files, err := handedDown(meta, scopeKey, delegated, policy.Files)
-	if err != nil {
-		return authority{}, err
-	}
-	warehouses, err := handedDown(meta, warehouseScopeKey, delegated, policy.Warehouses)
-	if err != nil {
-		return authority{}, err
-	}
+	return strings.Join(kept, "\n\n")
+}
+
+// access returns what the instance registered as name may access: its policy's
+// workspace access, and its policy's warehouse access plus its own warehouse.
+func (b *bridge) access(name string) (files, warehouses permission.Grants) {
+	policy := b.policies[name]
+	warehouses = slices.Clone(policy.Warehouses)
 	if own, ok := b.warehouses[name]; ok {
 		warehouses = append(warehouses, permission.Grant{Path: own, Access: permission.Write})
 	}
-	auth.files, auth.warehouses = files, warehouses
-	return auth, nil
-}
-
-// handedDown returns the part of granted within the scope a delegator stored
-// on a task under key: all of granted for a task nobody delegated.
-func handedDown(meta map[string]string, key string, delegated bool, granted permission.Grants) (permission.Grants, error) {
-	s, ok := meta[key]
-	switch {
-	case !ok && !delegated:
-		return slices.Clone(granted), nil
-	case !ok:
-		return nil, nil
-	}
-	var scope permission.Grants
-	if err := json.Unmarshal([]byte(s), &scope); err != nil {
-		return nil, fmt.Errorf("factory: task scope %s: %w", key, err)
-	}
-	scope, err := scope.Normalize()
-	if err != nil {
-		return nil, fmt.Errorf("factory: task scope %s: %w", key, err)
-	}
-	return permission.Intersect(granted, scope), nil
+	return policy.Files, warehouses
 }
 
 // mounts turns grants in a tree into workspace mounts: one per path at its

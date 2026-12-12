@@ -7,21 +7,11 @@ import (
 )
 
 // Leases tracks the access held by running tasks and keeps write access
-// exclusive: two running tasks may not both write overlapping paths, unless
-// they are Related — a delegate writes with authority its ancestor handed
-// down, and the ancestor is responsible for not touching what it delegated.
-// Reading never conflicts.
-//
-// A task is identified by an ID and its lineage: the IDs of its ancestors,
-// root first. Leases is safe for concurrent use.
+// exclusive: two running tasks may not both write overlapping paths. Reading
+// never conflicts. Leases is safe for concurrent use.
 type Leases struct {
 	mu   sync.Mutex
-	held map[string]lease
-}
-
-type lease struct {
-	lineage []string
-	grants  Grants
+	held map[string]Grants // by task ID
 }
 
 // ConflictError is returned by Acquire when the access overlaps the write
@@ -36,25 +26,19 @@ func (e *ConflictError) Error() string {
 
 func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
 
-// Related reports whether two tasks are on one delegation chain, that is, one
-// is an ancestor of the other.
-func Related(a string, aLineage []string, b string, bLineage []string) bool {
-	return slices.Contains(aLineage, b) || slices.Contains(bLineage, a)
-}
-
 // NewLeases returns an empty Leases.
 func NewLeases() *Leases {
-	return &Leases{held: map[string]lease{}}
+	return &Leases{held: map[string]Grants{}}
 }
 
 // Acquire records that task holds g, or fails with a *ConflictError naming
 // every running task whose write access g overlaps.
-func (l *Leases) Acquire(task string, lineage []string, g Grants) error {
+func (l *Leases) Acquire(task string, g Grants) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var holders []string
 	for holder, h := range l.held {
-		if holder != task && !Related(task, lineage, holder, h.lineage) && Conflicts(g, h.grants) {
+		if holder != task && Conflicts(g, h) {
 			holders = append(holders, holder)
 		}
 	}
@@ -62,7 +46,7 @@ func (l *Leases) Acquire(task string, lineage []string, g Grants) error {
 		slices.Sort(holders)
 		return &ConflictError{Holders: holders}
 	}
-	l.held[task] = lease{lineage: slices.Clone(lineage), grants: slices.Clone(g)}
+	l.held[task] = slices.Clone(g)
 	return nil
 }
 

@@ -9,6 +9,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,20 +30,23 @@ type Workspace struct {
 	Root string
 	// Trees maps the name of each further tree to its host directory.
 	Trees map[string]string
+	// Homes is the host directory kept scratch spaces are in, one directory
+	// per Home. Required to open an environment with a Home.
+	Homes string
 }
 
 var _ workspace.Workspace = Workspace{}
 
 // Open implements workspace.Workspace.
-func (w Workspace) Open(_ context.Context, mounts []workspace.Mount) (workspace.Env, error) {
-	roots, err := w.roots(mounts)
+func (w Workspace) Open(_ context.Context, setup workspace.Setup) (workspace.Env, error) {
+	roots, err := w.roots(setup.Mounts)
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range mounts {
+	for _, m := range setup.Mounts {
 		rel, err := relPath(m.Path)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("local: mount path %q is not inside its tree", m.Path)
 		}
 		if !m.ReadOnly {
 			if err := os.MkdirAll(filepath.Join(roots[m.Tree], rel), 0o755); err != nil {
@@ -50,11 +54,34 @@ func (w Workspace) Open(_ context.Context, mounts []workspace.Mount) (workspace.
 			}
 		}
 	}
+	if setup.Home != "" {
+		home, err := w.home(setup.Home)
+		if err != nil {
+			return nil, err
+		}
+		return &env{roots: roots, scratch: home, kept: true}, nil
+	}
 	scratch, err := os.MkdirTemp("", "workspace-")
 	if err != nil {
 		return nil, err
 	}
 	return &env{roots: roots, scratch: scratch}, nil
+}
+
+// home returns the host directory of a kept scratch space, creating it.
+func (w Workspace) home(name string) (string, error) {
+	if w.Homes == "" {
+		return "", fmt.Errorf("local: home %q, but no Homes directory is configured", name)
+	}
+	rel, err := relPath(name)
+	if err != nil || rel == "." {
+		return "", fmt.Errorf("local: home %q is not a directory inside Homes", name)
+	}
+	dir, err := filepath.Abs(filepath.Join(w.Homes, rel))
+	if err != nil {
+		return "", err
+	}
+	return dir, os.MkdirAll(dir, 0o700)
 }
 
 // roots resolves the host directory of the workspace and of every tree the
@@ -96,6 +123,7 @@ func (w Workspace) roots(mounts []workspace.Mount) (map[string]string, error) {
 type env struct {
 	roots   map[string]string // host directory by tree name; "" is the workspace
 	scratch string
+	kept    bool // scratch is a Home, which Close keeps
 }
 
 func (e *env) Run(ctx context.Context, bin string, args []string, vars map[string]string, stdin []byte, onLine func(line []byte)) ([]byte, error) {
@@ -145,6 +173,9 @@ func (e *env) Locate(tree, p string) string {
 }
 
 func (e *env) Close() error {
+	if e.kept {
+		return nil
+	}
 	return os.RemoveAll(e.scratch)
 }
 
@@ -191,12 +222,12 @@ func (s *lineSplitter) report(line []byte) {
 	s.onLine(bytes.Clone(line))
 }
 
-// relPath turns a mount path into a clean host-relative path inside the root
-// of its tree.
+// relPath turns a slash-separated relative path into a clean host-relative
+// one, failing for a path that leaves the directory it is relative to.
 func relPath(p string) (string, error) {
 	c := path.Clean(p)
 	if strings.Contains(p, `\`) || path.IsAbs(c) || c == ".." || strings.HasPrefix(c, "../") {
-		return "", fmt.Errorf("local: mount path %q is not inside its tree", p)
+		return "", errors.New("not a relative path inside its root")
 	}
 	return filepath.FromSlash(c), nil
 }

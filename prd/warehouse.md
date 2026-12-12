@@ -23,7 +23,7 @@
 | 9 | 本地存储用 SQLite。Go 这边需要读库内容时，驱动用 `modernc.org/sqlite`（纯 Go 实现，Windows 上不需要 gcc）。 |
 | 10 | **agent 直接操作数仓**，用 SQL 或者任何它会用的工具。系统不把操作封装成固定的工具，只负责决定它能看到哪些命名空间、能不能写。 |
 | 11 | **纯能力模型**：只在访问方的 policy 里授权，所有者那一侧不写任何东西，没有 `share`。 |
-| 12 | **自己的命名空间委派时不衰减，别人授权的部分衰减**（见 3.4）。 |
+| 12 | ~~自己的命名空间委派时不衰减，别人授权的部分衰减~~。委派已经被 A2A 协作取代（2026-12-12），协作中每个实例都用自己的策略运行，没有衰减（见 3.4）。 |
 | 13 | **数仓不参与写权限互斥**，并发交给 SQLite 处理（见 3.6）。 |
 | 14 | **草稿的测试运行一律从空的开始**，包括绑定的命名空间和被授权访问的命名空间（见 3.8）。 |
 | 15 | **workspace 用方案 (a) 扩展**：`Mount` 标明挂的是哪一棵树（见 3.9）。 |
@@ -89,7 +89,7 @@ data/warehouses/<命名空间>/
 
 结论 6（有写权限就能建库）不需要新增任何权限级别，现有的 `Write` 本来就包含 create 和 delete。
 
-将来如果要做命名空间内部的细粒度授权，授权更深一层的路径就行了，`AccessTo`、`Intersect`、`Covers` 都已经支持。v1 在 host 的就绪检查里限制只能写一层路径。
+将来如果要做命名空间内部的细粒度授权，授权更深一层的路径就行了，`Grants` 本来就按路径继承。v1 在 host 的就绪检查里限制只能写一层路径。
 
 **permission 包需要的改动：**
 
@@ -99,6 +99,8 @@ data/warehouses/<命名空间>/
 - 对数仓**禁止 `.`**（否则等于授权了所有命名空间），这个检查由调用方负责。
 
 ### 3.4 所有权和授权：委派时是否衰减
+
+> 2026-12-12 更新：委派（`harness.Delegator`）已经被 A2A 协作取代。协作中每个实例都用**自己的**策略运行，能访问的数仓 = 自己的数仓 + 策略授权的别人的数仓，不管是谁派的活，所以下面的衰减规则不再适用。"自己的数仓属于实例的身份、绑定在 factory 的 `Assembly` 里"这一点不变。以下是当时的讨论。
 
 现有规则是：子任务的实际权限 = 它自己实例的策略 ∩ 委派方交下来的范围。如果数仓也照这条规则衰减，会出现问题：lead 调用 writer，而 lead 对 `writer-wh` 没有权限，那么取交集之后，writer 连自己的数仓都访问不了，这就违背了"数仓是 agent 自己的空间"。
 
@@ -123,7 +125,7 @@ data/warehouses/<命名空间>/
 | 没有授权的命名空间 | 不挂载，看不到 |
 
 - factory 在 system prompt 末尾追加一段说明，告诉 agent 每个命名空间挂在哪个路径（绝对路径）、是只读还是可写、哪个是自己的，以及 3.7 节的约定。没有再另设环境变量，prompt 里的说明已经足够。
-- 同时通过 `harness.Request.Dirs` 把这些目录告诉 harness。claude 和 codex 会把自己的访问范围限制在工作目录里，需要用 `--add-dir` 把数仓目录登记给它们（见 3.10 节）。
+- 同时通过 `harness.Request.Dirs` 把这些目录告诉 harness。claude 和 codex 会把自己的访问范围限制在工作目录里，需要把数仓目录登记给它们（claude 用 `--add-dir`，codex 写进配置的 `writable_roots`，见 3.10 节）。
 - 用什么方式操作由 agent 自己决定：`sqlite3` 命令、Python 的 `sqlite3` 模块，或者别的工具都可以。建库、建表、改表结构、复杂查询都不受限制。
 - 权限**只靠挂载来体现**，系统不解析、也不拦截 SQL。没有挂载的文件看不到，所以 `ATTACH` 也打不开别的命名空间里的库。
 
@@ -158,9 +160,9 @@ data/warehouses/<命名空间>/
 ### 3.9 分层
 
 ```
-permission    只做判断：Policy.Warehouses + 现有的 AccessTo / Intersect / Covers
+permission    只做判断：Policy.Warehouses
 workspace     扩展：除了 workspace 根目录，还能挂载别的目录树（见下文）
-factory       Assembly 增加命名空间绑定；为每个任务算出数仓权限（自己的 Write + 衰减后的授权），
+factory       Assembly 增加命名空间绑定；为每个任务算出数仓权限（自己的 Write + 策略授权的），
               转成挂载交给 workspace；把挂载位置告诉 agent
 host          管理命名空间的生命周期（data/warehouses/）；spec 增加 warehouse 和 policy.warehouses；
               就绪检查；测试运行时复制副本、列出改动
@@ -180,22 +182,21 @@ harness 也有改动：`Request` 增加 `Dirs`（见 3.10 节）。
 
 备选方案 (b) 是让 `Open` 多接收一组"额外卷"，和 workspace 自己的挂载分开处理。已放弃，因为它要维护两套挂载逻辑。
 
-数仓同样不依赖 A2A 的工具通道，可以先于 A2A 独立实现。
+数仓不依赖 A2A，可以先于 A2A 独立实现。
 
 ### 3.10 实现中的发现和调整
 
-- **CLI 自带的沙箱**：设计阶段没有考虑到。claude 和 codex 都会把访问范围限制在工作目录里，而数仓在 workspace 之外。因此 `harness.Request` 增加了 `Dirs`，适配器负责登记：Claude Code 每个目录都加 `--add-dir`（它的文件工具要靠这个才能访问工作目录以外的地方）；Codex 只给可写目录加 `--add-dir`（它的沙箱本来就能读任何地方）；pi 没有自己的沙箱，不需要处理。
+- **CLI 自带的沙箱**：设计阶段没有考虑到。claude 和 codex 都会把访问范围限制在工作目录里，而数仓在 workspace 之外。因此 `harness.Request` 增加了 `Dirs`，适配器负责登记：Claude Code 每个目录都加 `--add-dir`（它的文件工具要靠这个才能访问工作目录以外的地方）；Codex 只登记可写目录（它的沙箱本来就能读任何地方），起初用 `--add-dir`，为了续接会话（`codex exec resume` 不接受这个参数）改为写进配置的 `sandbox_workspace_write.writable_roots`，实测效果相同；pi 没有自己的沙箱，不需要处理。
 - **一个数仓只能绑定给一个实例**：就绪检查会拒绝两个实例绑定同一个数仓。多个 agent 共用一个数仓，应该通过授权来表达。
-- **只能授权同一组装里的数仓**：授权访问的数仓必须是同一组装里某个实例的数仓，和 `delegate_to` 只能写同一组装里的实例保持一致，也能防止名字写错时悄悄得到一个空目录。跨组装共享还没有定，以后需要时放开这条检查即可。
-- **委派时整体交出**：委派方把自己能访问的数仓（包括它自己的）作为范围整个交下去，子任务对别人数仓的权限和这个范围取交集。`Delegate` 目前只能缩小文件权限，不能缩小数仓权限；有需要时再加。
+- **只能授权同一组装里的数仓**：授权访问的数仓必须是同一组装里某个实例的数仓，和联系人只能写同一组装里的实例保持一致，也能防止名字写错时悄悄得到一个空目录。跨组装共享还没有定，以后需要时放开这条检查即可。
 - **授权的校验分两层**：factory 拒绝 `.`（等于所有数仓）和越界路径；host 的就绪检查进一步要求授权的必须是完整的数仓名，也就是 v1 只按整个数仓授权。
-- **Codex 在 Windows 上会悄悄降级成只读**（2026-12-11 用真实 CLI 验证，codex-cli 0.172.0）：配置里没有 `[windows] sandbox = "unelevated"` 时，`--sandbox workspace-write` 会被降级，启动信息显示 `sandbox: read-only`，连 workspace 都写不进去。这是 codex 适配器原来就有的 bug。加上这项配置后：能写 workspace；加了 `--add-dir` 能写数仓，用 Python 建 SQLite 库也成功；不加 `--add-dir` 时写数仓会被沙箱拒绝。所以 `--add-dir` 是必需的。适配器还没有修，需要你决定。
+- **Codex 在 Windows 上会悄悄降级成只读**（2026-12-11 用真实 CLI 验证，codex-cli 0.172.0）：配置里没有 `[windows] sandbox = "unelevated"` 时，`--sandbox workspace-write` 会被降级，启动信息显示 `sandbox: read-only`，连 workspace 都写不进去。这是 codex 适配器原来就有的 bug。加上这项配置后：能写 workspace；加了 `--add-dir` 能写数仓，用 Python 建 SQLite 库也成功；不加 `--add-dir` 时写数仓会被沙箱拒绝。所以登记目录是必需的。2026-12-12 改用配置里的 `writable_roots` 后又实测了一次：首轮和 `exec resume` 续接时启动信息都列出了数仓目录，也确实写进去了。`[windows] sandbox = "unelevated"` 适配器还没有加，需要你决定。
 - **Claude Code 要有权限模式才能写**（同日验证，Claude Code 2.1.332）：现在的适配器没有配置权限模式，`claude -p` 什么都写不了。加上 `--permission-mode acceptEdits` 后，加了 `--add-dir` 时文件工具能写进数仓，不加时会被拒绝。另外两点：Windows 上 `--bare` 模式只有 Edit、PowerShell、Read 三个工具；`--add-dir` 只限制文件工具，不限制 shell 命令，允许 PowerShell 后不加 `--add-dir` 也能在数仓里建库。要让 claude 使用数仓，适配器需要加上权限模式并允许 shell 工具，这是一个权限上的决定，还没有做。
 - 因此，端到端测试 `TestE2EAgentsShareWhatTheyBuildUp` 用的是 pi；codex 和 claude 的写入只做了上面这些手工验证，以及适配器参数的单元测试。
 
 ### 3.11 验证
 
-- 单元测试：permission、workspace（树和 `Locate`）、harness（`--add-dir` 参数）、factory（挂载、prompt 说明、委派时自己的数仓不衰减而别人的会衰减、数仓不参与写权限互斥、不合法的配置会让 `New` 报错）、host（就绪检查；每次测试运行数仓都从空的开始，`warehouse_changes` 列出 agent 放进去的东西）、前端。
+- 单元测试：permission、workspace（树和 `Locate`）、harness（登记目录的参数和配置）、factory（挂载、prompt 说明、数仓不参与写权限互斥、不合法的配置会让 `New` 报错）、host（就绪检查；每次测试运行数仓都从空的开始，`warehouse_changes` 列出 agent 放进去的东西）、前端。
 - 端到端测试 `TestE2EAgentsShareWhatTheyBuildUp`，用真实的 pi：writer 在自己的数仓里建了 SQLite 库和 README；之后另一个只有只读权限的 reader 在新的一次运行里查到了这条数据，并且只读数仓的内容没有被改动。
 
 ## 4. 待确认

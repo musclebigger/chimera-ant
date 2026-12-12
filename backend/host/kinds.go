@@ -19,19 +19,22 @@ func builtinKinds() map[string]kind {
 	return map[string]kind{
 		"claude-code": {
 			build: func(c credential, model string, _ map[string]string) harness.Harness {
-				return claudecode.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey}
+				return claudecode.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, Direct: c.Direct}
 			},
 		},
 		"codex": {
 			Options: []string{"sandbox", "wire_api"},
 			build: func(c credential, model string, o map[string]string) harness.Harness {
-				return codex.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, WireAPI: o["wire_api"], Sandbox: o["sandbox"]}
+				return codex.Harness{
+					BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, Direct: c.Direct,
+					WireAPI: o["wire_api"], Sandbox: o["sandbox"],
+				}
 			},
 		},
 		"pi": {
 			Options: []string{"api"},
 			build: func(c credential, model string, o map[string]string) harness.Harness {
-				return pi.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, API: o["api"]}
+				return pi.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, Direct: c.Direct, API: o["api"]}
 			},
 		},
 	}

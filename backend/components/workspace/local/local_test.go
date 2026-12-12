@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 func open(t *testing.T, mounts ...workspace.Mount) (string, workspace.Env) {
 	t.Helper()
 	root := t.TempDir()
-	env, err := Workspace{Root: root}.Open(context.Background(), mounts)
+	env, err := Workspace{Root: root}.Open(context.Background(), workspace.Setup{Mounts: mounts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,23 +140,23 @@ func TestWritableMountIsCreated(t *testing.T) {
 
 func TestOpenRejectsEscapingMounts(t *testing.T) {
 	for _, p := range []string{"../x", "/etc", `src\auth`} {
-		_, err := Workspace{Root: t.TempDir()}.Open(context.Background(), []workspace.Mount{{Path: p}})
+		_, err := Workspace{Root: t.TempDir()}.Open(context.Background(), workspace.Setup{Mounts: []workspace.Mount{{Path: p}}})
 		if err == nil {
 			t.Errorf("mount %q accepted", p)
 		}
 	}
-	if _, err := (Workspace{Root: filepath.Join(t.TempDir(), "missing")}).Open(context.Background(), nil); err == nil {
+	if _, err := (Workspace{Root: filepath.Join(t.TempDir(), "missing")}).Open(context.Background(), workspace.Setup{}); err == nil {
 		t.Error("missing root accepted")
 	}
 }
 
 func TestMountsInOtherTrees(t *testing.T) {
 	root, data := t.TempDir(), t.TempDir()
-	env, err := Workspace{Root: root, Trees: map[string]string{"data": data}}.Open(context.Background(), []workspace.Mount{
+	env, err := Workspace{Root: root, Trees: map[string]string{"data": data}}.Open(context.Background(), workspace.Setup{Mounts: []workspace.Mount{
 		{Tree: "data", Path: "mine"},
 		{Tree: "data", Path: "theirs", ReadOnly: true},
 		{Path: "src"},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,16 +185,66 @@ func TestMountsInOtherTrees(t *testing.T) {
 func TestOpenRejectsBadTrees(t *testing.T) {
 	ws := Workspace{Root: t.TempDir(), Trees: map[string]string{"gone": filepath.Join(t.TempDir(), "missing")}}
 	for _, m := range []workspace.Mount{{Tree: "unknown", Path: "x"}, {Tree: "gone", Path: "x"}} {
-		if _, err := ws.Open(context.Background(), []workspace.Mount{m}); err == nil {
+		if _, err := ws.Open(context.Background(), workspace.Setup{Mounts: []workspace.Mount{m}}); err == nil {
 			t.Errorf("mount in tree %q accepted", m.Tree)
 		}
 	}
 	// A tree no mount uses is not looked at.
-	env, err := ws.Open(context.Background(), []workspace.Mount{{Path: "src"}})
+	env, err := ws.Open(context.Background(), workspace.Setup{Mounts: []workspace.Mount{{Path: "src"}}})
 	if err != nil {
 		t.Fatalf("an unused missing tree failed Open: %v", err)
 	}
 	env.Close()
+}
+
+func TestHomeOutlastsTheRun(t *testing.T) {
+	ws := Workspace{Root: t.TempDir(), Homes: t.TempDir()}
+	open := func(home string) workspace.Env {
+		t.Helper()
+		env, err := ws.Open(context.Background(), workspace.Setup{Home: home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	first := open("conv/a")
+	if err := first.WriteFile("state/notes.txt", []byte("kept")); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(ws.Homes, "conv", "a", "state", "notes.txt"); first.Path("state/notes.txt") != want {
+		t.Errorf("Path = %q, want %q", first.Path("state/notes.txt"), want)
+	}
+
+	again := open("conv/a")
+	defer again.Close()
+	if got, err := again.ReadFile("state/notes.txt"); err != nil || string(got) != "kept" {
+		t.Fatalf("the home lost what the last run left: %q, %v", got, err)
+	}
+	other := open("conv/b")
+	defer other.Close()
+	if _, err := other.ReadFile("state/notes.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("another home shares the scratch space: %v", err)
+	}
+}
+
+func TestOpenRejectsBadHomes(t *testing.T) {
+	for _, tc := range []struct {
+		ws   Workspace
+		home string
+	}{
+		{Workspace{Root: t.TempDir()}, "a"},
+		{Workspace{Root: t.TempDir(), Homes: t.TempDir()}, "."},
+		{Workspace{Root: t.TempDir(), Homes: t.TempDir()}, "../a"},
+		{Workspace{Root: t.TempDir(), Homes: t.TempDir()}, `a\b`},
+	} {
+		if env, err := tc.ws.Open(context.Background(), workspace.Setup{Home: tc.home}); err == nil {
+			env.Close()
+			t.Errorf("home %q accepted with Homes %q", tc.home, tc.ws.Homes)
+		}
+	}
 }
 
 func TestMergeEnv(t *testing.T) {
