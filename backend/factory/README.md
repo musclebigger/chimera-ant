@@ -2,7 +2,7 @@
 
 组装层：把各个 component 组装成一个 **Unit**，它能运行组装里的 agent。每次运行都在共享 workspace 上的独立执行环境里进行，并带上该实例绑定的 system prompt、数仓和权限；实例之间按组装的协作风格**协作**（由 collaboration 组件驱动）。它是唯一知道所有 component 的地方，而且只通过统一接口 `harness.Harness` 使用 harness，不包含任何适配器代码。
 
-factory 只管**组装**，不管**调度**：并发、重试、写权限排队、暂停、超时、持久化都不在这里，Unit 被调用时就运行，不排队。把 Unit 放到编排层上跑是 [runner](../runner/) 的事。
+factory 只管**组装**，不管**调度**：并发、重试、写权限排队、暂停、超时、持久化都不在这里，Unit 被调用时就运行，不排队。把 Unit 放到调度引擎上跑是 [runner](../runner/) 的事。
 
 ## 用法
 
@@ -62,7 +62,7 @@ Unit 有四个方法：
 
 - **团队**：`Build` 用各实例策略里的 `Contacts`、`Descriptions`、`Style`、`Topics` 和 `MaxRounds` 组成 `collaboration.Team`，并校验它，不合法就让 `Build` 报错。
 - **协作**：`Collaborate` 先确认入口实例已登记（没登记就返回包了 `harness.ErrNotFound` 的错误，一轮也不开始），再交给 `Team.Run`：用户的输入交给 `entry`，agent 们一起干活，直到 `entry` 回答用户，返回这个回答。协作失败时返回包了 `collaboration.ErrFailed` 的错误。
-- **轮次怎么跑由调用方决定**：每一轮通过传入的 `Rounds` 启动和等待。调用方通常在自己那里调度它，再用 `RunRound` 真正运行；runner 就是把每一轮变成编排层上的子任务。
+- **轮次怎么跑由调用方决定**：每一轮通过传入的 `Rounds` 启动和等待。调用方通常在自己那里调度它，再用 `RunRound` 真正运行；runner 就是把每一轮变成引擎上的子任务。
 - **轮次**：`RunRound` 在该轮 agent 的 harness 上运行，system prompt 依次是绑定的 prompt、数仓说明和协作说明（`Team.Guide`）。
 - **会话**：每段会话保存在 workspace 保留下来的私有空间里（`workspace.Setup.Home`，名字就是 `Round.Conversation`），第一轮用 `harness.Keep`，之后用 `harness.Continue`。所以做协作时 workspace 必须配置保存会话的地方（`local.Workspace.Homes`）。
 

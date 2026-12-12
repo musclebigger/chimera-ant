@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"collaboration"
-	"orchestrator"
+	"runner/orchestrator"
 )
 
 // rounds runs the rounds of a collaboration as child tasks of its task.

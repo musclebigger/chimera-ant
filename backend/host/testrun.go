@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"orchestrator"
 	"runner"
+	"runner/orchestrator"
 )
 
 var (

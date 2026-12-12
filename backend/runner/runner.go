@@ -1,10 +1,10 @@
-// Package runner runs an assembled unit (see factory) on the orchestrator:
-// every task either runs one of the unit's instances once (see Assign) or
-// starts a collaboration of its team (see Collaborate), and every round of a
-// collaboration is a task of its own. The orchestrator brings the scheduling —
-// concurrency, retries, pausing, timeouts, triggers, persistence — and runner
-// adds that a task whose workspace writes overlap a running task's waits for
-// it (see admission).
+// Package runner runs an assembled unit (see factory) on its scheduling
+// engine, package runner/orchestrator: every task either runs one of the
+// unit's instances once (see Assign) or starts a collaboration of its team
+// (see Collaborate), and every round of a collaboration is a task of its own.
+// The engine brings the scheduling — concurrency, retries, pausing, timeouts,
+// triggers, persistence — and runner adds that a task whose workspace writes
+// overlap a running task's waits for it (see admission).
 package runner
 
 import (
@@ -15,8 +15,8 @@ import (
 	"collaboration"
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
+	"runner/orchestrator"
 )
 
 // HarnessKey is the Task.Meta key naming the instance a task runs on.

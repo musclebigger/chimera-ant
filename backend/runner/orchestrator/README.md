@@ -1,6 +1,6 @@
 # orchestrator
 
-一个与具体 harness 无关的自动化编排框架，只依赖 Go 标准库。
+运行层自己的调度引擎（`runner/orchestrator`）：一个与具体 harness 无关的自动化编排框架，只依赖 Go 标准库，不认识 agent、组装和协作。runner 用它运行组装好的 Unit，见 [runner](../)。
 
 框架只管任务**怎么被调度**：并发上限、优先级队列、带退避的重试、暂停/恢复/取消、截止时间到了之后的收尾（settling）、触发器、跨任务编排，以及可选的持久化。任务**具体干什么**全部交给 `Harness`；任务**能不能开始**（除了并发名额以外的资源）交给可选的 `Admission`。这是框架仅有的两个插点。框架不解析任务的载荷，也不自带任何 harness、admission 或 store 实现。
 
@@ -125,4 +125,4 @@ engine_test.go      用假 harness 验证所有编排语义
 go test ./...
 ```
 
-只用假 harness，没有外部依赖。真实 harness 的端到端测试在 runner 层。
+只用假 harness，没有外部依赖。真实 harness 的端到端测试在 [runner](../) 包里。

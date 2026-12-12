@@ -1,6 +1,6 @@
 # harness
 
-harness 的管理层：定义所有 harness 都要实现的统一接口，存放各种 harness 的适配器，并提供一个按名字登记和取用 harness 实例的注册表。只依赖 Go 标准库，不知道编排层、workspace 和权限的存在。
+harness 的管理层：定义所有 harness 都要实现的统一接口，存放各种 harness 的适配器，并提供一个按名字登记和取用 harness 实例的注册表。只依赖 Go 标准库，不知道调度、workspace 和权限的存在。
 
 ## 统一接口
 
@@ -66,7 +66,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 2. 只通过 `req.Env` 启动进程和读写文件；
 3. 用的时候配好实例，登记到注册表。
 
-factory、runner 和编排层都不需要改。
+factory 和 runner 都不需要改。
 
 ## 目录
 

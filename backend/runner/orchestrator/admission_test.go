@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"orchestrator"
+	"runner/orchestrator"
 )
 
 // locks is a fair Admission over named exclusive resources, which a task lists

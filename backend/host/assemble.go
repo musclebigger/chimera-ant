@@ -7,10 +7,10 @@ import (
 
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
 	"prompt"
 	"runner"
+	"runner/orchestrator"
 	"workspace/local"
 )
 

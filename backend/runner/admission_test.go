@@ -7,9 +7,9 @@ import (
 
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
 	"runner"
+	"runner/orchestrator"
 )
 
 const (

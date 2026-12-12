@@ -23,10 +23,10 @@ import (
 	"harness/claudecode"
 	"harness/codex"
 	"harness/pi"
-	"orchestrator"
 	"permission"
 	"prompt"
 	"runner"
+	"runner/orchestrator"
 	"workspace/local"
 )
 

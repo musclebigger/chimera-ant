@@ -6,7 +6,6 @@ require (
 	collaboration v0.0.0
 	factory v0.0.0
 	harness v0.0.0
-	orchestrator v0.0.0
 	permission v0.0.0
 	prompt v0.0.0
 	runner v0.0.0

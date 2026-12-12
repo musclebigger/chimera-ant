@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"orchestrator"
+	"runner/orchestrator"
 )
 
 // fanOut spawns `width` children one level shallower than run.Input (a depth),

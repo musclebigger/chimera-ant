@@ -1,6 +1,6 @@
 # host
 
-后端服务：管理 agent 编排的组装，支持**草稿 → 测试运行 → 发布**。它是唯一有 `main`、也是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方，通过 factory 把各个 component 组装起来，再通过 runner 放到编排层上运行。只依赖 Go 标准库和本仓库的其他 module（collaboration 另外依赖 A2A 官方 Go SDK）。
+后端服务：管理 agent 编排的组装，支持**草稿 → 测试运行 → 发布**。它是唯一有 `main`、也是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方，通过 factory 把各个 component 组装起来，再通过 runner 调度运行。只依赖 Go 标准库和本仓库的其他 module（collaboration 另外依赖 A2A 官方 Go SDK）。
 
 ## 运行
 

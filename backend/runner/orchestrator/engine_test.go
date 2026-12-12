@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"orchestrator"
-	"orchestrator/internal/memstore"
+	"runner/orchestrator"
+	"runner/orchestrator/internal/memstore"
 )
 
 const testTimeout = 5 * time.Second

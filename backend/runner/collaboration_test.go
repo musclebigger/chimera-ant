@@ -15,9 +15,9 @@ import (
 	"collaboration"
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
 	"runner"
+	"runner/orchestrator"
 )
 
 // turn is one round an agent took, as its harness saw it.
