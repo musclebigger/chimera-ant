@@ -1,11 +1,17 @@
-import { Boxes, FileText } from "lucide-react"
+import { Blocks, Boxes, FileText, Folder, Network, Play, Shield, Workflow } from "lucide-react"
 import { NavLink, Outlet } from "react-router"
 
 import { cn } from "@/lib/utils"
 
 const nav = [
   { to: "/assemblies", label: "组装", icon: Boxes },
-  { to: "/prompts", label: "Prompt 片段", icon: FileText },
+  { to: "/components", label: "组件", icon: Blocks, end: true },
+  { to: "/components/collaboration", label: "协作", icon: Network, nested: true },
+  { to: "/components/harness", label: "Agent 执行器", icon: Play, nested: true },
+  { to: "/components/orchestrator", label: "编排", icon: Workflow, nested: true },
+  { to: "/components/permission", label: "权限", icon: Shield, nested: true },
+  { to: "/components/prompts", label: "Prompt 片段", icon: FileText, nested: true },
+  { to: "/components/workspace", label: "工作区", icon: Folder, nested: true },
 ]
 
 export function Layout() {
@@ -14,13 +20,15 @@ export function Layout() {
       <aside className="sticky top-0 flex h-svh w-56 shrink-0 flex-col border-r bg-background">
         <div className="px-5 py-4 text-lg font-semibold tracking-tight">fuwalls</div>
         <nav className="flex flex-col gap-1 px-3">
-          {nav.map(({ to, label, icon: Icon }) => (
+          {nav.map(({ to, label, icon: Icon, end, nested }) => (
             <NavLink
               key={to}
               to={to}
+              end={end}
               className={({ isActive }) =>
                 cn(
                   "flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                  nested && "ml-5",
                   isActive && "bg-muted font-medium text-foreground",
                 )
               }
