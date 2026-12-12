@@ -1,5 +1,5 @@
 import { a2aEventKind, type RunEvent } from "@/api/types"
-import { stateLabel } from "@/features/test-runs/task-states"
+import { stateLabel } from "@/features/test-runs/run-states"
 
 const timeOfDay = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
@@ -9,8 +9,7 @@ const timeOfDay = new Intl.DateTimeFormat("zh-CN", {
 
 function describe(event: RunEvent): string {
   if (event.kind.startsWith("state.")) return `状态：${stateLabel(event.kind.slice("state.".length))}`
-  if (event.kind === "retry") return "失败，重试"
-  if (event.kind === "blocked") return "排队等待资源"
+  if (event.kind === "blocked") return "等待写权限"
   if (event.kind === "text") return "模型输出"
   if (event.kind === a2aEventKind) return "协作消息"
   return event.kind

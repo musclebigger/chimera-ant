@@ -9,8 +9,6 @@ import (
 	"harness"
 	"permission"
 	"prompt"
-	"runner"
-	"runner/orchestrator"
 	"workspace/local"
 )
 
@@ -75,10 +73,9 @@ type places struct {
 	conversations string // the agents' conversations, kept between their rounds
 }
 
-// engine assembles the unit a describes, keeping its data in the given
-// places, and returns an engine running it that sends its events to sink. a
-// must be ready.
-func (s *server) engine(a assembly, at places, sink func(orchestrator.Event)) (*orchestrator.Engine, error) {
+// unit assembles the unit a describes, keeping its data in the given places.
+// a must be ready.
+func (s *server) unit(a assembly, at places) (*factory.Unit, error) {
 	creds, err := loadCredentials(s.credentialsPath())
 	if err != nil {
 		return nil, err
@@ -113,7 +110,7 @@ func (s *server) engine(a assembly, at places, sink func(orchestrator.Event)) (*
 		}
 		policies[name] = h.Policy.policy(contacts[name])
 	}
-	u, err := factory.Build(factory.Assembly{
+	return factory.Build(factory.Assembly{
 		Workspace: local.Workspace{
 			Root:  at.workspace,
 			Trees: map[string]string{factory.WarehouseTree: at.warehouses},
@@ -129,15 +126,4 @@ func (s *server) engine(a assembly, at places, sink func(orchestrator.Event)) (*
 		Topics:       topics,
 		MaxRounds:    a.Spec.MaxRounds,
 	})
-	if err != nil {
-		return nil, err
-	}
-	opts := []orchestrator.Option{orchestrator.WithEventSink(sink)}
-	if a.Spec.Concurrency > 0 {
-		opts = append(opts, orchestrator.WithConcurrency(a.Spec.Concurrency))
-	}
-	if a.Spec.MaxAttempts > 0 {
-		opts = append(opts, orchestrator.WithMaxAttempts(a.Spec.MaxAttempts))
-	}
-	return runner.New(u, opts...)
 }

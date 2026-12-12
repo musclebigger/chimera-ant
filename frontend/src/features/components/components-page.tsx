@@ -6,7 +6,6 @@ import { PageHeader } from "@/components/page-header"
 const components = [
   { name: "协作", module: "collaboration", configuration: "在组装中选择协作方式和实例之间的关系。" },
   { name: "Agent 执行器", module: "harness", configuration: "在组装的 Agent 实例里选择执行器类型和模型。" },
-  { name: "编排", module: "orchestrator", configuration: "在组装中设置并发和重试，在测试运行中查看执行状态。" },
   { name: "权限", module: "permission", configuration: "在组装的 Agent 实例里设置文件与数仓访问权限。" },
   { name: "Prompt", module: "prompt", configuration: "管理可复用片段，在组装的 Agent 实例里引用。", path: "/components/prompts" },
   { name: "工作区", module: "workspace", configuration: "在组装中指定工作区路径。" },

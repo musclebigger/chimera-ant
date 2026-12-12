@@ -1,8 +1,8 @@
-import type { TaskState } from "@/api/types"
+import type { RunState } from "@/api/types"
 import { Badge } from "@/components/ui/badge"
-import { taskStates } from "@/features/test-runs/task-states"
+import { runStates } from "@/features/test-runs/run-states"
 
-export function StateBadge({ state }: { state: TaskState }) {
-  const { label, variant } = taskStates[state] ?? taskStates.unknown
+export function StateBadge({ state }: { state: RunState }) {
+  const { label, variant } = runStates[state] ?? runStates.unknown
   return <Badge variant={variant}>{label}</Badge>
 }

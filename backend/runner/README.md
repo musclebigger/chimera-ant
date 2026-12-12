@@ -1,56 +1,43 @@
 # runner
 
-运行层：把 factory 组装出的 Unit 放到调度引擎上运行。模块里有两个包：
+运行层：运行 factory 组装出的 Unit 的协作，也就是负责真正把每一轮跑起来。collaboration 决定下一轮该谁、给它什么，runner 负责执行：
 
-| 包 | 职责 |
-|---|---|
-| [`runner/orchestrator`](orchestrator/) | 通用调度引擎：并发、优先级、准入排队、重试、暂停、超时、触发器、跨任务、持久化；只依赖标准库，不认识 agent |
-| `runner` | 把 Unit 接到引擎上 |
-
-`runner` 包负责三件事：把任务路由到 Unit 的实例或协作上，把协作的每一轮变成引擎上的子任务，以及用准入插点实现 workspace 写权限互斥。
-
-组装和运行分成两层：factory 只决定"这组 agent 是什么、怎么协作"，runner 决定"它们怎么被调度"。测试运行用临时引擎跑一次就扔；以后正式运行已发布的组装，用常驻引擎（带 Store、触发器）运行同样的 Unit。
+- **立即开跑**：协作启动一轮，这一轮就开一个 goroutine 去跑（`Unit.RunRound`）。
+- **并发上限**：一次协作里最多同时运行几轮（`Options.Concurrency`，默认 4）。群聊、总线，或者一次给多个 agent 派活时，会有几轮同时跑。
+- **写权限互斥**：一轮要写的路径（`Unit.Files`）和某个正在运行的轮次重叠时，它**等待**那一轮结束；读权限之间不冲突。轮次按启动的先后排队：排在前面、还在等待的轮次要写的路径，后面的轮次也不能抢先写，避免大范围写的轮次被饿死。多个 agent 给同一棵目录树划分不重叠的写范围，就能真正并行。数仓不参与写权限互斥，同时写同一个数仓由存储本身（SQLite 的锁和事务）处理。
+- **取消和超时**：通过 `ctx` 传入。协作被取消或超时，正在跑的轮次一起停下，排队的轮次不再开跑，`Collaborate` 以 `ctx` 的原因失败；它等所有轮次都停下才返回，所以返回之后不会再有 agent 写东西。
+- **不重试**：harness 自己会重试 API 出错这类临时故障，runner 不再整轮重跑。一轮失败就是失败，失败原因交给协作处理（比如回复给派活的 agent）。
 
 ## 用法
 
 ```go
 u, _ := factory.Build(factory.Assembly{...}) // 见 factory
-e, _ := runner.New(u, orchestrator.WithConcurrency(8), orchestrator.WithMaxAttempts(3))
-e.Start(ctx)
 
-// 协作：用户的输入交给 lead，agent 们互相发消息，直到 lead 回答用户。
-id, _ := e.Submit(runner.Collaborate(orchestrator.Task{Input: []byte("...")}, "lead"))
-snap, _ := e.Wait(ctx, id) // snap.Output 是 lead 的回答
-
-// 单独运行一次某个实例，不参与协作。
-id, _ = e.Submit(runner.Assign(orchestrator.Task{Input: []byte("...")}, "reviewer"))
+answer, err := runner.Collaborate(ctx, u, "c1", "lead", "用户的输入", runner.Options{Concurrency: 4}, func(ev runner.Event) {
+    // ev.Round 为空是协作自己的事件，否则是这一轮的事件
+})
 ```
 
-`runner.New` 返回的就是 `*orchestrator.Engine`，引擎的全部能力都可以直接用。引擎的准入插点由 runner 占用（用来实现写权限互斥），在选项里传入的 `WithAdmission` 会被覆盖。
+`id` 是协作的 ID，同一个 workspace 上同时进行的协作要各用各的：agent 的会话按它命名，保存在 workspace 的私有空间里。
 
-## 规则
+## 事件
 
-- **路由**：`Assign` 指定任务在哪个实例上跑一次，名字记在 `Task.Meta["harness"]`（`runner.HarnessKey`）里；`Collaborate` 指定协作从哪个实例开始。两者都返回任务的副本，不改调用方的 `Meta`。
-- **错误映射**：实例没登记（`harness.ErrNotFound`）或 harness 返回包了 `harness.ErrPermanent` 的错误时，任务直接失败，不重试，错误文本保持不变；其他错误按引擎的重试策略处理。
-- **进度事件**：harness 上报的事件原样转发到引擎的事件流，挂在正在运行的那个任务上。
-- **控制信号**：暂停、取消、超时通过 `ctx` 传给 harness。
-- **写权限互斥**：一个任务要写的路径（`Unit.Files`）和某个正在运行的任务重叠时，它会**在队列里等待**，直到那个任务这次运行结束；读权限之间不冲突。排在前面、正在等待的任务要写的路径，后面的任务也不能抢先写，避免大范围写的任务被饿死。等待原因可以在 `Snapshot.Blocked` 里看到。多个任务给同一棵目录树划分不重叠的写范围，就能真正并行。数仓不参与写权限互斥：同时写同一个数仓不会让任务等待，并发由存储本身（SQLite 的锁和事务）处理。协作任务自己不访问任何东西，不占写权限。
+`emit` 按发生的先后，一次一条地收到协作的所有事件，每条带时间：
 
-## 协作
-
-`Collaborate(task, entry)` 把一个任务变成一次协作（`Unit.Collaborate`），任务的输出就是入口实例给用户的回答。
-
-- **轮次就是任务**：每一轮是协作任务的一个子任务（ID 由协作任务的 ID 推出），在该 agent 的实例上跑（`Unit.RunRound`），同样享有并发、重试和写权限互斥。
-- **暂停和重启**：协作任务暂停后恢复、或者引擎带着 Store 重启后再次运行时，同样 ID 的轮次已经存在，直接接上，不会重跑。取消协作或超时，会取消正在进行的轮次；暂停和关闭引擎不取消。
-- **失败**：协作以 `collaboration.ErrFailed` 失败（入口失败、超出轮次上限）或入口没登记时，任务直接失败，不重试，因为重跑会接上同样的轮次、得到同样的结果。
-- **事件**：协作的 A2A 事件（`collaboration.EventA2A`）作为协作任务的事件发到引擎的事件流里；每一轮自己的事件（比如模型写出的文字）在对应的子任务上。
+| `Round` | `Kind` | 含义 |
+|---|---|---|
+| 空 | `a2a.status`（`collaboration.EventA2A`） | 协作里的一条消息，`Data` 是 A2A 的 `TaskStatusUpdateEvent` |
+| 轮次 ID | `blocked` | 这一轮要等写权限，`Data` 说明在等谁 |
+| 轮次 ID | `state.running` | 这一轮开始运行 |
+| 轮次 ID | harness 上报的事件，比如 `text` | 模型写出的文字等进度 |
+| 轮次 ID | `state.succeeded` / `state.failed` / `state.cancelled` | 这一轮结束；一轮先报告结束，再让等它的轮次开跑 |
 
 ## 测试
 
 ```sh
-go test -skip E2E ./...       # 引擎本身的语义，以及用假 harness 和假 workspace 验证路由、错误映射、写权限互斥和协作的调度
+go test -skip E2E ./...       # 用假 harness 和假 workspace 验证事件、失败不重试、取消、并发上限和写权限排队
 cp ../.env.example ../.env    # 在 backend/.env 里填好 base url、model、key
-go test -run E2E -v .         # 真实的 Claude Code / Codex / pi 在本地 workspace 上经由组装后的引擎运行
+go test -run E2E -v .         # 真实的 Claude Code / Codex / pi 在本地 workspace 上协作
 ```
 
-端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `backend/.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。协作的端到端测试会验证：每个真实 agent 都能接着自己的会话继续；每个真实 agent 分别作为消息风格的 lead、群聊的主持人、总线的入口，都能按协作说明从另一个 agent 那里拿到信息，再用它回答用户。
+端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `backend/.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。单独一个 agent 干活，就是只有它自己的协作。测试会验证：每个真实 agent 都能回答、遵守绑定的 system prompt、上报模型写出的文字、能被取消；pi 能在 workspace 里写文件、把数据存进数仓给别人读；几个都要写整个 workspace 的 agent 会轮流写；每个真实 agent 都能接着自己的会话继续；每个真实 agent 分别作为消息风格的 lead、群聊的主持人、总线的入口，都能按协作说明从另一个 agent 那里拿到信息，再用它回答用户。

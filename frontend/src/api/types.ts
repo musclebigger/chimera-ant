@@ -51,8 +51,8 @@ export interface CollaborationSpec {
 
 export interface Spec {
   workspace: string
+  /** How many rounds of a collaboration may run at once. */
   concurrency?: number
-  max_attempts?: number
   /** How many times the agents of one collaboration may run in all. */
   max_rounds?: number
   collaboration: CollaborationSpec
@@ -77,16 +77,8 @@ export interface Kind {
   options: string[]
 }
 
-export type TaskState =
-  | "unknown"
-  | "queued"
-  | "running"
-  | "paused"
-  | "settling"
-  | "succeeded"
-  | "failed"
-  | "timed_out"
-  | "cancelled"
+/** The state of a test run, and of a round of its collaboration (which cannot time out on its own). */
+export type RunState = "unknown" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled"
 
 export interface Change {
   path: string
@@ -103,7 +95,7 @@ export interface TestRun {
   /** The instance the input went to. */
   harness: string
   input: string
-  state: TaskState
+  state: RunState
   output: string
   error?: string
   changes: Change[]

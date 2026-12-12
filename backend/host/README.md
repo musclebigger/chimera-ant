@@ -53,7 +53,6 @@ data/
   "spec": {
     "workspace": "D:/projects/my-repo",
     "concurrency": 4,
-    "max_attempts": 1,
     "max_rounds": 30,
     "collaboration": { "type": "supervisor", "entry": "lead" },
     "harnesses": {
@@ -85,7 +84,9 @@ data/
 }
 ```
 
-`concurrency`、`max_attempts`、`max_rounds` 填 0 或省略，表示使用默认值（`max_rounds` 默认 50）。
+`concurrency`、`max_rounds` 填 0 或省略，表示使用默认值（`concurrency` 默认 4，`max_rounds` 默认 50）。
+
+- `concurrency`：一次协作里最多同时运行几轮。轮次失败不会重试：harness 自己会重试 API 出错这类临时故障。
 
 - `max_rounds`：一次协作里所有 agent 加起来最多运行几轮，超过就让协作失败，防止停不下来。
 - `collaboration`：实例之间怎么协作，见下一节。
@@ -164,7 +165,7 @@ data/
 ```
 
 - `harness` 是输入交给的实例（请求里没有指定时就是协作的入口），`output` 是它最后给用户的回答：完成任务的结果，或者向用户提的问题（看事件流里它最后一条给用户的消息是 completed 还是 input-required）。测试运行目前不能回答这个问题。
-- `state` 是协作任务的状态：`queued`、`running`、`succeeded`、`failed`、`cancelled`、`timed_out` 等。`ended_at` 有值时，测试运行已经结束，`changes` 已经填好。
+- `state` 是测试运行的状态：开始后是 `running`，结束时是 `succeeded`、`failed`、`cancelled` 或 `timed_out`。`ended_at` 有值时，测试运行已经结束，`changes` 已经填好。
 - `changes` 按路径排序，`kind` 是 `added`、`modified` 或 `deleted`。文本文件（不超过 1 MiB）带上改动前后的内容，`text` 为 true；二进制文件和超大文件只给出路径和改动类型。
 - `warehouse_changes` 是 agent 往数仓里放的文件，路径以数仓名开头。测试运行时数仓是空的，所以这里都是 `added`。
 - 测试运行的记录只保存在内存里，服务重启后就没有了。
@@ -177,7 +178,7 @@ data/
 { "task": "任务 id", "kind": "state.running", "data": "", "time": "..." }
 ```
 
-`kind` 为 `state.<状态>` 表示任务状态变化，`retry` 表示重试，`blocked` 表示在排队等待资源（`data` 里是原因），`text` 是模型写出的文字（每条一条消息），`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户），其余是 agent 上报的其他进度。协作任务的 `task` 就是测试运行的 id；agent 每跑一轮是一个子任务，它的事件也在这个流里，用 `task` 区分。
+`task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
 
 ### 错误
 

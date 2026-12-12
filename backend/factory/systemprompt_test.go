@@ -3,6 +3,7 @@ package factory_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -45,13 +46,14 @@ func TestSystemPromptBoundToInstance(t *testing.T) {
 			"checker": {"rules/short"},
 		},
 	})
+	// The bound prompt comes first, then the collaboration guide.
 	for name, want := range map[string]string{
-		"writer":  "You write.\n\nBe brief.",
-		"checker": "Be brief.",
-		"plain":   "",
+		"writer":  "You write.\n\nBe brief.\n\n# Collaboration\n",
+		"checker": "Be brief.\n\n# Collaboration\n",
+		"plain":   "# Collaboration\n",
 	} {
-		if got := output(t, u, name); got != want {
-			t.Errorf("%s got system prompt %q, want %q", name, got, want)
+		if got := output(t, u, name); !strings.HasPrefix(got, want) {
+			t.Errorf("%s got system prompt %q, want it to start with %q", name, got, want)
 		}
 	}
 }

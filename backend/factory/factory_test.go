@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"collaboration"
 	"factory"
 	"harness"
 	"workspace"
@@ -44,10 +45,17 @@ func build(t *testing.T, a factory.Assembly) *factory.Unit {
 	return u
 }
 
-// output runs the instance registered as name on u and returns its output.
+// round is a first round of the instance registered as name, on input, in a
+// collaboration it started.
+func round(name, input string) collaboration.Round {
+	return collaboration.Round{ID: "c." + name, Agent: name, Input: input, Conversation: "c-" + name, Entry: name}
+}
+
+// output runs a round of the instance registered as name on u and returns its
+// output.
 func output(t *testing.T, u *factory.Unit, name string) string {
 	t.Helper()
-	out, err := u.Run(context.Background(), name, nil, nil)
+	out, err := u.RunRound(context.Background(), round(name, ""), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -80,7 +88,7 @@ func TestRunsByName(t *testing.T) {
 	register(t, reg, "b", echo("b:"))
 	u := build(t, factory.Assembly{Harnesses: reg})
 	for _, name := range []string{"a", "b"} {
-		out, err := u.Run(context.Background(), name, []byte("x"), nil)
+		out, err := u.RunRound(context.Background(), round(name, "x"), nil)
 		if err != nil || string(out) != name+":x" {
 			t.Fatalf("%s: %v, output %q", name, err, out)
 		}
@@ -89,7 +97,7 @@ func TestRunsByName(t *testing.T) {
 
 func TestUnregisteredInstanceFails(t *testing.T) {
 	u := build(t, factory.Assembly{Harnesses: harness.NewRegistry()})
-	_, err := u.Run(context.Background(), "missing", nil, nil)
+	_, err := u.RunRound(context.Background(), round("missing", ""), nil)
 	if !errors.Is(err, harness.ErrNotFound) || !strings.Contains(err.Error(), `"missing"`) {
 		t.Fatalf("err %v: want harness.ErrNotFound naming the instance", err)
 	}
@@ -111,7 +119,7 @@ func TestHarnessErrorsAreReturnedAsTheyAre(t *testing.T) {
 		return harness.Response{}, bad
 	}))
 	u := build(t, factory.Assembly{Harnesses: reg})
-	if _, err := u.Run(context.Background(), "bad", nil, nil); err != bad {
+	if _, err := u.RunRound(context.Background(), round("bad", ""), nil); err != bad {
 		t.Fatalf("err %v, want the harness's own error", err)
 	}
 }
@@ -124,7 +132,7 @@ func TestProgressReachesEmit(t *testing.T) {
 	}))
 	u := build(t, factory.Assembly{Harnesses: reg})
 	var events []string
-	if _, err := u.Run(context.Background(), "chatty", nil, func(kind string, data []byte) {
+	if _, err := u.RunRound(context.Background(), round("chatty", ""), func(kind string, data []byte) {
 		events = append(events, kind+":"+string(data))
 	}); err != nil {
 		t.Fatal(err)
@@ -132,7 +140,7 @@ func TestProgressReachesEmit(t *testing.T) {
 	if !slices.Equal(events, []string{"progress:50%"}) {
 		t.Fatalf("events %v", events)
 	}
-	if _, err := u.Run(context.Background(), "chatty", nil, nil); err != nil { // nil emit discards
+	if _, err := u.RunRound(context.Background(), round("chatty", ""), nil); err != nil { // nil emit discards
 		t.Fatal(err)
 	}
 }
@@ -147,7 +155,7 @@ func TestContextReachesTheHarness(t *testing.T) {
 	u := build(t, factory.Assembly{Harnesses: reg})
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(stop)
-	if _, err := u.Run(ctx, "slow", nil, nil); err != stop {
+	if _, err := u.RunRound(ctx, round("slow", ""), nil); err != stop {
 		t.Fatalf("err %v, want the cause the harness saw", err)
 	}
 }

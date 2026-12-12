@@ -51,18 +51,6 @@ func (rec *recording) of(name string) []seen {
 	return rec.runs[name]
 }
 
-func TestRunOnItsOwnTakesNoPartInACollaboration(t *testing.T) {
-	var rec recording
-	reg := harness.NewRegistry()
-	rec.agent(t, reg, "solo", func(int) string { return "ok" })
-	u := build(t, factory.Assembly{Harnesses: reg})
-	output(t, u, "solo")
-	s := rec.of("solo")[0]
-	if s.conv != harness.Discard || s.home != "" || strings.Contains(s.prompt, "# Collaboration") {
-		t.Fatalf("run %+v: want its conversation discarded, no home and no collaboration guide", s)
-	}
-}
-
 func TestRoundKeepsThenContinuesItsConversation(t *testing.T) {
 	var rec recording
 	reg := harness.NewRegistry()

@@ -19,10 +19,9 @@ import (
 type spec struct {
 	// Workspace is the absolute path of the directory the agents work in.
 	Workspace string `json:"workspace"`
-	// Concurrency and MaxAttempts are the engine's, MaxRounds the
-	// assembly's; 0 keeps the default.
+	// Concurrency caps how many rounds of a collaboration run at once,
+	// MaxRounds how many it takes in all; 0 keeps the default.
 	Concurrency   int                    `json:"concurrency,omitempty"`
-	MaxAttempts   int                    `json:"max_attempts,omitempty"`
 	MaxRounds     int                    `json:"max_rounds,omitempty"`
 	Collaboration collaborationSpec      `json:"collaboration"`
 	Harnesses     map[string]harnessSpec `json:"harnesses"`
@@ -114,9 +113,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 	}
 	if s.Concurrency < 0 {
 		add("concurrency", "must not be negative")
-	}
-	if s.MaxAttempts < 0 {
-		add("max_attempts", "must not be negative")
 	}
 	if s.MaxRounds < 0 {
 		add("max_rounds", "must not be negative")

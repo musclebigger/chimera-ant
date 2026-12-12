@@ -7,12 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"factory"
 	"runner"
-	"runner/orchestrator"
 )
 
 var (
@@ -31,7 +30,7 @@ type testRun struct {
 	Assembly string `json:"assembly"`
 	Harness  string `json:"harness"` // the instance the input goes to
 	Input    string `json:"input"`
-	State    string `json:"state"` // the collaboration task's state: queued, running, succeeded, ...
+	State    string `json:"state"` // running, then succeeded, failed, cancelled or timed_out
 	Output   string `json:"output"`
 	Error    string `json:"error,omitempty"`
 	// Changes and WarehouseChanges are set when the run has ended. Warehouse
@@ -42,7 +41,8 @@ type testRun struct {
 	EndedAt          *time.Time `json:"ended_at,omitempty"`
 }
 
-// event is an orchestration event of a test run, from any of its tasks.
+// event is something that happened in a test run: Task is the run's ID for an
+// event of its collaboration, and a round's ID for an event of the round.
 type event struct {
 	Task string    `json:"task"`
 	Kind string    `json:"kind"`
@@ -59,13 +59,13 @@ type testRuns struct {
 
 type liveRun struct {
 	run    testRun // guarded by testRuns.mu
-	engine *orchestrator.Engine
+	cancel context.CancelFunc
 	events *eventLog
 }
 
 // startTestRun starts a test run of a, giving the input to the named
 // instance, or to the collaboration's entry for none. The run's collaboration
-// task has the run's ID.
+// has the run's ID.
 func (s *server) startTestRun(a assembly, instance, input string, timeout time.Duration) (testRun, error) {
 	if err := s.ready(a); err != nil {
 		return testRun{}, err
@@ -91,14 +91,6 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 		warehouses:    filepath.Join(tmp, "warehouses"),
 		conversations: filepath.Join(tmp, "conversations"),
 	}
-	live := &liveRun{
-		run: testRun{
-			ID: newID(), Assembly: a.ID, Harness: instance, Input: input,
-			State:   orchestrator.StateQueued.String(),
-			Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC(),
-		},
-		events: newEventLog(),
-	}
 	started := false
 	defer func() {
 		if !started {
@@ -119,22 +111,33 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 			return testRun{}, err
 		}
 	}
-	live.engine, err = s.engine(a, at, func(ev orchestrator.Event) { s.runs.observe(live, ev) })
+	u, err := s.unit(a, at)
 	if err != nil {
 		return testRun{}, err
 	}
-	if err := live.engine.Start(context.Background()); err != nil {
-		return testRun{}, err
-	}
-	task := runner.Collaborate(orchestrator.Task{ID: live.run.ID, Input: []byte(input), Timeout: timeout}, instance)
-	if _, err := live.engine.Submit(task); err != nil {
-		live.engine.Shutdown(context.Background())
-		return testRun{}, err
+	ctx, cancel := runContext(timeout)
+	live := &liveRun{
+		run: testRun{
+			ID: newID(), Assembly: a.ID, Harness: instance, Input: input, State: "running",
+			Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC(),
+		},
+		cancel: cancel,
+		events: newEventLog(),
 	}
 	started = true
 	run := s.runs.add(live)
-	s.runs.wg.Go(func() { s.runs.finish(live, a.Spec.Workspace, at, tmp) })
+	opts := runner.Options{Concurrency: a.Spec.Concurrency}
+	s.runs.wg.Go(func() { s.runs.conduct(ctx, live, u, opts, a.Spec.Workspace, at, tmp) })
 	return run, nil
+}
+
+// runContext returns the context of a run, which can be cancelled, and is done
+// after timeout unless timeout is 0.
+func runContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(context.Background(), timeout)
+	}
+	return context.WithCancel(context.Background())
 }
 
 func (t *testRuns) add(live *liveRun) testRun {
@@ -144,33 +147,30 @@ func (t *testRuns) add(live *liveRun) testRun {
 	return live.run
 }
 
-// observe records an event and follows the state of the run's task.
-func (t *testRuns) observe(live *liveRun, ev orchestrator.Event) {
-	live.events.add(event{Task: ev.TaskID, Kind: ev.Kind, Data: string(ev.Data), Time: ev.Time})
-	if state, ok := strings.CutPrefix(ev.Kind, "state."); ok && ev.TaskID == live.run.ID {
-		t.mu.Lock()
-		live.run.State = state
-		t.mu.Unlock()
-	}
-}
-
-// finish waits for the run's task, stops the engine so that no agent still
-// writes, records the result and the changes, and deletes the copy, the
-// warehouses and the conversations.
-func (t *testRuns) finish(live *liveRun, workspace string, at places, tmp string) {
-	snap, waitErr := live.engine.Wait(context.Background(), live.run.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	stopErr := live.engine.Shutdown(ctx)
+// conduct runs the run's collaboration, records the result and the changes,
+// and deletes the copy, the warehouses and the conversations. The run's own
+// events say it runs, then how it ended.
+func (t *testRuns) conduct(ctx context.Context, live *liveRun, u *factory.Unit, opts runner.Options, workspace string, at places, tmp string) {
+	defer live.cancel()
+	id := live.run.ID // never changes, so it is read without the lock
+	live.events.add(event{Task: id, Kind: "state.running", Time: live.run.StartedAt})
+	answer, err := runner.Collaborate(ctx, u, id, live.run.Harness, live.run.Input, opts, func(ev runner.Event) {
+		task := id
+		if ev.Round != "" {
+			task = ev.Round
+		}
+		live.events.add(event{Task: task, Kind: ev.Kind, Data: string(ev.Data), Time: ev.Time})
+	})
+	state := endState(err)
 	changes, diffErr := diffTrees(workspace, at.workspace)
 	stored, storedErr := addedFiles(at.warehouses)
 	os.RemoveAll(tmp)
 
 	now := time.Now().UTC()
 	t.mu.Lock()
-	live.run.State, live.run.Output, live.run.Error = snap.State.String(), string(snap.Output), snap.Err
-	if err := errors.Join(waitErr, stopErr, diffErr, storedErr); err != nil {
-		live.run.Error = strings.TrimSpace(live.run.Error + "\n" + err.Error())
+	live.run.State, live.run.Output = state, answer
+	if err := errors.Join(err, diffErr, storedErr); err != nil {
+		live.run.Error = err.Error()
 	}
 	if changes != nil {
 		live.run.Changes = changes
@@ -180,7 +180,22 @@ func (t *testRuns) finish(live *liveRun, workspace string, at places, tmp string
 	}
 	live.run.EndedAt = &now
 	t.mu.Unlock()
+	live.events.add(event{Task: id, Kind: "state." + state, Time: now})
 	live.events.close()
+}
+
+// endState is the state a run ends in when its collaboration ends with err.
+func endState(err error) string {
+	switch {
+	case err == nil:
+		return "succeeded"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed_out"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "failed"
+	}
 }
 
 func (t *testRuns) get(id string) (testRun, *eventLog, error) {
@@ -218,15 +233,12 @@ func (t *testRuns) cancel(id string) error {
 	case ended:
 		return errEnded
 	}
-	err := live.engine.Cancel(id)
-	if errors.Is(err, orchestrator.ErrTerminal) {
-		return errEnded
-	}
-	return err
+	live.cancel()
+	return nil
 }
 
 // shutdown cancels every test run still going and waits until each has
-// cleaned up, or ctx is done. Cleaning up stays with finish, so a run is
+// cleaned up, or ctx is done. Cleaning up stays with conduct, so a run is
 // always wound down the same way.
 func (t *testRuns) shutdown(ctx context.Context) error {
 	t.mu.Lock()
@@ -238,7 +250,7 @@ func (t *testRuns) shutdown(ctx context.Context) error {
 	}
 	t.mu.Unlock()
 	for _, live := range going {
-		live.engine.Cancel(live.run.ID) // ErrTerminal: it is already finishing
+		live.cancel()
 	}
 	done := make(chan struct{})
 	go func() {

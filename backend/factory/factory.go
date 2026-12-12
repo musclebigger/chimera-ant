@@ -69,8 +69,8 @@ type Assembly struct {
 	MaxRounds int
 }
 
-// Unit is an assembly put together: it runs its harness instances, alone or
-// as rounds of a collaboration of its team. It is safe for concurrent use.
+// Unit is an assembly put together: it runs collaborations of its team, its
+// harness instances taking the rounds. It is safe for concurrent use.
 type Unit struct {
 	ws         workspace.Workspace
 	reg        *harness.Registry
@@ -147,22 +147,6 @@ func Build(a Assembly) (*Unit, error) {
 	}, nil
 }
 
-// Run runs the instance registered as name once on input, on its own, its
-// conversation discarded. Progress the harness reports goes to emit, which
-// may be nil. An instance not registered fails with harness.ErrNotFound;
-// harness errors are returned as they are.
-func (u *Unit) Run(ctx context.Context, name string, input []byte, emit func(kind string, data []byte)) ([]byte, error) {
-	return u.run(ctx, name, input, emit, nil)
-}
-
-// RunRound runs a round of a collaboration of the unit's team on its agent,
-// like Run, keeping the agent's conversation in the workspace home the round
-// names, continued when the round says so, and telling the agent its part in
-// the collaboration.
-func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(kind string, data []byte)) ([]byte, error) {
-	return u.run(ctx, r.Agent, []byte(r.Input), emit, &r)
-}
-
 // Collaborate runs the collaboration with the given ID of the unit's team
 // (see collaboration.Team.Run): input goes, as a message from the user, to
 // the instance registered as entry, and the agents work on it together, their
@@ -175,26 +159,24 @@ func (u *Unit) Collaborate(ctx context.Context, id string, rounds collaboration.
 	return u.team.Run(ctx, id, rounds, emit, entry, input)
 }
 
-// Files returns the workspace access runs of the instance registered as name
-// have: its policy's, normalized.
-func (u *Unit) Files(name string) permission.Grants {
-	return u.policies[name].Files
-}
-
-// run runs the instance registered as name once, in an environment exposing
-// what it may access, as round r of a collaboration unless r is nil.
-func (u *Unit) run(ctx context.Context, name string, input []byte, emit func(kind string, data []byte), r *collaboration.Round) ([]byte, error) {
-	h, ok := u.reg.Get(name)
+// RunRound runs a round of a collaboration of the unit's team on the harness
+// instance registered as its agent, in an environment exposing what the
+// instance may access, keeping the agent's conversation in the workspace home
+// the round names, continued when the round says so, and telling the agent
+// its part in the collaboration. Progress the harness reports goes to emit,
+// which may be nil. An instance not registered fails with
+// harness.ErrNotFound; harness errors are returned as they are.
+func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(kind string, data []byte)) ([]byte, error) {
+	h, ok := u.reg.Get(r.Agent)
 	if !ok {
-		return nil, fmt.Errorf("factory: %w: %q", harness.ErrNotFound, name)
+		return nil, fmt.Errorf("factory: %w: %q", harness.ErrNotFound, r.Agent)
 	}
-	files, warehouses := u.access(name)
+	files, warehouses := u.access(r.Agent)
 	warehouseMounts := mounts(WarehouseTree, warehouses)
-	setup := workspace.Setup{Mounts: append(mounts("", files), warehouseMounts...)}
-	if r != nil {
-		setup.Home = r.Conversation
-	}
-	env, err := u.ws.Open(ctx, setup)
+	env, err := u.ws.Open(ctx, workspace.Setup{
+		Mounts: append(mounts("", files), warehouseMounts...),
+		Home:   r.Conversation,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("factory: open workspace: %w", err)
 	}
@@ -205,26 +187,33 @@ func (u *Unit) run(ctx context.Context, name string, input []byte, emit func(kin
 		dirs[i] = harness.Dir{Path: env.Locate(m.Tree, m.Path), Write: !m.ReadOnly}
 	}
 	req := harness.Request{
-		Input:        input,
-		SystemPrompt: joinPrompts(u.prompts[name], warehouseGuide(u.warehouses[name], warehouseMounts, dirs)),
+		Input: []byte(r.Input),
+		SystemPrompt: joinPrompts(
+			u.prompts[r.Agent],
+			warehouseGuide(u.warehouses[r.Agent], warehouseMounts, dirs),
+			u.team.Guide(r.Agent, r.Entry),
+		),
 		Env:          env,
 		Dirs:         dirs,
+		Conversation: harness.Keep,
+	}
+	if r.Continue {
+		req.Conversation = harness.Continue
 	}
 	if emit != nil {
 		req.Events = func(ev harness.Event) { emit(ev.Kind, ev.Data) }
-	}
-	if r != nil {
-		req.SystemPrompt = joinPrompts(req.SystemPrompt, u.team.Guide(name, r.Entry))
-		req.Conversation = harness.Keep
-		if r.Continue {
-			req.Conversation = harness.Continue
-		}
 	}
 	resp, err := h.Run(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return resp.Output, nil
+}
+
+// Files returns the workspace access of the rounds of the instance registered
+// as name: its policy's, normalized.
+func (u *Unit) Files(name string) permission.Grants {
+	return u.policies[name].Files
 }
 
 // joinPrompts joins the non-empty parts of a system prompt with blank lines.

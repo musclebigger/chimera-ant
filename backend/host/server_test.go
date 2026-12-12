@@ -457,6 +457,16 @@ func TestCancelTestRun(t *testing.T) {
 	f.expect(http.StatusConflict, "POST", "/api/test-runs/"+run.ID+"/cancel", nil, nil)
 }
 
+func TestTestRunTimesOut(t *testing.T) {
+	f := newFixture(t)
+	a := f.createAssembly(f.spec("sleeper"))
+	var run testRun
+	f.expect(http.StatusCreated, "POST", "/api/assemblies/"+a.ID+"/test-runs", map[string]any{"harness": "worker", "timeout_seconds": 1}, &run)
+	if ended := f.awaitEnd(run.ID); ended.State != "timed_out" {
+		t.Fatalf("state %s, error %q; want it timed out", ended.State, ended.Error)
+	}
+}
+
 func TestTestRunEvents(t *testing.T) {
 	f := newFixture(t)
 	a := f.createAssembly(f.spec("editor"))
@@ -488,10 +498,10 @@ func TestTestRunEvents(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"state.queued", "state.running", "a2a.status", "a2a.status", "state.succeeded"}; !slices.Equal(own, want) {
+	if want := []string{"state.running", "a2a.status", "a2a.status", "state.succeeded"}; !slices.Equal(own, want) {
 		t.Errorf("the run's events %v, want %v", own, want)
 	}
-	if want := []string{"state.queued", "state.running", "state.succeeded"}; !slices.Equal(round, want) {
+	if want := []string{"state.running", "state.succeeded"}; !slices.Equal(round, want) {
 		t.Errorf("its round's events %v, want %v", round, want)
 	}
 }

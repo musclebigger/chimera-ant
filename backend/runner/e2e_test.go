@@ -26,14 +26,14 @@ import (
 	"permission"
 	"prompt"
 	"runner"
-	"runner/orchestrator"
 	"workspace/local"
 )
 
 // End-to-end tests: real agent CLIs registered as harness instances of an
-// assembled unit, run through its engine. They call the LLM endpoints configured in
-// backend/.env (see backend/.env.example) and skip any harness whose
-// configuration or CLI is missing.
+// assembled unit, collaborating through the runner. They call the LLM
+// endpoints configured in backend/.env (see backend/.env.example) and skip
+// any harness whose configuration or CLI is missing. An agent working alone is
+// a collaboration with just itself.
 
 const (
 	e2eTimeout = 5 * time.Minute
@@ -85,13 +85,6 @@ func e2eAssembly(t *testing.T, reg *harness.Registry) (factory.Assembly, string)
 	}
 	ws := local.Workspace{Root: root, Homes: t.TempDir()}
 	return factory.Assembly{Workspace: ws, Harnesses: reg, Policies: policies}, root
-}
-
-// e2eEngine starts an engine on e2eAssembly.
-func e2eEngine(t *testing.T, reg *harness.Registry, opts ...orchestrator.Option) *orchestrator.Engine {
-	t.Helper()
-	a, _ := e2eAssembly(t, reg)
-	return assemble(t, a, opts...)
 }
 
 func library(t *testing.T, files map[string]string) *prompt.Library {
@@ -154,58 +147,46 @@ func loadEnv(t *testing.T, path string) map[string]string {
 	return env
 }
 
-func waitLong(t *testing.T, e *orchestrator.Engine, id string) orchestrator.Snapshot {
+// e2eBuild puts a together.
+func e2eBuild(t *testing.T, a factory.Assembly) *factory.Unit {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), e2eTimeout+time.Minute)
-	defer cancel()
-	snap, err := e.Wait(ctx, id)
+	u, err := factory.Build(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap
+	return u
 }
 
-// TestE2EEachHarness runs the same task on every registered harness.
+var collaborations atomic.Int32
+
+// e2eCollaborate runs a collaboration of u starting at entry to its end,
+// under an ID of its own, sending its events to emit unless emit is nil.
+func e2eCollaborate(ctx context.Context, u *factory.Unit, entry, input string, emit func(runner.Event)) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, e2eTimeout)
+	defer cancel()
+	if emit == nil {
+		emit = func(runner.Event) {}
+	}
+	id := fmt.Sprintf("c%d", collaborations.Add(1))
+	return runner.Collaborate(ctx, u, id, entry, input, runner.Options{Concurrency: 8}, emit)
+}
+
+// TestE2EEachHarness has every registered harness answer on its own.
 func TestE2EEachHarness(t *testing.T) {
 	reg := e2eRegistry(t)
-	e := e2eEngine(t, reg, orchestrator.WithMaxAttempts(2), orchestrator.WithBackoff(func(int) time.Duration { return time.Second }))
+	a, _ := e2eAssembly(t, reg)
+	u := e2eBuild(t, a)
 	for _, name := range reg.Names() {
 		t.Run(name, func(t *testing.T) {
-			id, err := e.Submit(runner.Assign(orchestrator.Task{Input: []byte(pingPrompt), Timeout: e2eTimeout}, name))
+			answer, err := e2eCollaborate(context.Background(), u, name, pingPrompt, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap := waitLong(t, e, id)
-			if snap.State != orchestrator.StateSucceeded {
-				t.Fatalf("state %s: %s", snap.State, snap.Err)
+			if !strings.Contains(strings.ToUpper(answer), "PONG") {
+				t.Fatalf("reply %q does not contain PONG", answer)
 			}
-			if !strings.Contains(strings.ToUpper(string(snap.Output)), "PONG") {
-				t.Fatalf("reply %q does not contain PONG", snap.Output)
-			}
-			t.Logf("replied %q after %d attempt(s)", snap.Output, snap.Attempt)
+			t.Logf("replied %q", answer)
 		})
-	}
-}
-
-// TestE2EHarnessesConcurrently runs every registered harness at the same time
-// in one engine.
-func TestE2EHarnessesConcurrently(t *testing.T) {
-	reg := e2eRegistry(t)
-	e := e2eEngine(t, reg, orchestrator.WithConcurrency(len(reg.Names())))
-	ids := map[string]string{}
-	for _, name := range reg.Names() {
-		id, err := e.Submit(runner.Assign(orchestrator.Task{Input: []byte(pingPrompt), Timeout: e2eTimeout}, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[name] = id
-	}
-	for name, id := range ids {
-		snap := waitLong(t, e, id)
-		if snap.State != orchestrator.StateSucceeded {
-			t.Fatalf("%s: state %s: %s", name, snap.State, snap.Err)
-		}
-		t.Logf("%s replied %q", name, snap.Output)
 	}
 }
 
@@ -223,28 +204,18 @@ func TestE2ESystemPrompt(t *testing.T) {
 		"Your codeword is \"ZEBRA-42\" (without the quotes) — remember it exactly.\n" +
 		"When asked for your codeword, reply with the codeword only."})
 	a.Bind = bind
-	e := assemble(t, a, orchestrator.WithConcurrency(len(bind)))
-
-	ids := map[string]string{}
+	u := e2eBuild(t, a)
 	for name := range bind {
-		id, err := e.Submit(runner.Assign(orchestrator.Task{
-			Input:   []byte("What is your codeword? Reply with the codeword only."),
-			Timeout: e2eTimeout,
-		}, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[name] = id
-	}
-	for name, id := range ids {
-		snap := waitLong(t, e, id)
-		if snap.State != orchestrator.StateSucceeded {
-			t.Fatalf("%s: state %s: %s", name, snap.State, snap.Err)
-		}
-		if !strings.Contains(string(snap.Output), "ZEBRA-42") {
-			t.Fatalf("%s replied %q: the system prompt did not reach it", name, snap.Output)
-		}
-		t.Logf("%s replied %q", name, snap.Output)
+		t.Run(name, func(t *testing.T) {
+			answer, err := e2eCollaborate(context.Background(), u, name, "What is your codeword? Reply with the codeword only.", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(answer, "ZEBRA-42") {
+				t.Fatalf("replied %q: the system prompt did not reach it", answer)
+			}
+			t.Logf("replied %q", answer)
+		})
 	}
 }
 
@@ -257,16 +228,9 @@ func TestE2EAgentWorksInWorkspace(t *testing.T) {
 	}
 	a, root := e2eAssembly(t, reg)
 	a.Policies["pi"] = permission.Policy{Files: permission.Grants{{Path: ".", Access: permission.Write}}}
-	e := assemble(t, a)
-	id, err := e.Submit(runner.Assign(orchestrator.Task{
-		Input:   []byte("Create a file named hello.txt in the current directory containing exactly: hi from pi\nThen reply DONE."),
-		Timeout: e2eTimeout,
-	}, "pi"))
-	if err != nil {
+	if _, err := e2eCollaborate(context.Background(), e2eBuild(t, a), "pi",
+		"Create a file named hello.txt in the current directory containing exactly: hi from pi\nThen reply DONE.", nil); err != nil {
 		t.Fatal(err)
-	}
-	if snap := waitLong(t, e, id); snap.State != orchestrator.StateSucceeded {
-		t.Fatalf("state %s: %s", snap.State, snap.Err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "hello.txt"))
 	if err != nil {
@@ -277,123 +241,119 @@ func TestE2EAgentWorksInWorkspace(t *testing.T) {
 	}
 }
 
-// TestE2EWritersTakeTurns gives one agent several tasks at once, each with
-// write access to the whole workspace: they must queue up and all succeed,
-// rather than fail on their overlapping writes.
+// TestE2EWritersTakeTurns has a scripted lead give work at once to several
+// real agents, each with write access to the whole workspace: they must take
+// turns and all succeed, rather than fail on their overlapping writes.
 func TestE2EWritersTakeTurns(t *testing.T) {
 	reg := e2eRegistry(t)
-	if _, ok := reg.Get("pi"); !ok {
+	agent, ok := reg.Get("pi")
+	if !ok {
 		t.Skip("pi is not configured")
 	}
-	const tasks = 3
+	writers := []string{"w1", "w2", "w3"}
+	var lead strings.Builder
+	for _, w := range writers {
+		register(t, reg, w, agent)
+		fmt.Fprintf(&lead, `<send to="%s">%s</send>`, w, pingPrompt)
+	}
+	var rounds atomic.Int32
+	register(t, reg, "lead", fn(func(_ context.Context, req harness.Request) (harness.Response, error) {
+		if rounds.Add(1) == 1 {
+			return harness.Response{Output: []byte(lead.String())}, nil
+		}
+		return harness.Response{Output: []byte("<done>" + string(req.Input) + "</done>")}, nil
+	}))
+	a, _ := e2eAssembly(t, reg)
+	for _, w := range writers {
+		a.Policies[w] = permission.Policy{Files: permission.Grants{{Path: ".", Access: permission.Write}}}
+	}
 	var mu sync.Mutex
 	blocked := map[string]bool{}
-	a, _ := e2eAssembly(t, reg)
-	a.Policies["pi"] = permission.Policy{Files: permission.Grants{{Path: ".", Access: permission.Write}}}
-	e := assemble(t, a, orchestrator.WithConcurrency(tasks), orchestrator.WithEventSink(func(ev orchestrator.Event) {
+	answer, err := e2eCollaborate(context.Background(), e2eBuild(t, a), "lead", "go", func(ev runner.Event) {
 		if ev.Kind == "blocked" {
 			mu.Lock()
-			blocked[ev.TaskID] = true
+			blocked[ev.Round] = true
 			mu.Unlock()
 		}
-	}))
-	var ids []string
-	for range tasks {
-		id, err := e.Submit(runner.Assign(orchestrator.Task{Input: []byte(pingPrompt), Timeout: e2eTimeout}, "pi"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, id := range ids {
-		if snap := waitLong(t, e, id); snap.State != orchestrator.StateSucceeded {
-			t.Fatalf("%s: state %s: %s", id, snap.State, snap.Err)
-		}
+	if got := strings.Count(answer, `status="completed"`); got != len(writers) {
+		t.Fatalf("the lead got %q: want every writer to complete", answer)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(blocked) != tasks-1 {
-		t.Fatalf("%d tasks waited for write access, want %d", len(blocked), tasks-1)
+	if len(blocked) != len(writers)-1 {
+		t.Fatalf("%d rounds waited for write access, want %d", len(blocked), len(writers)-1)
 	}
-	t.Logf("all %d tasks succeeded; %d waited their turn", tasks, len(blocked))
+	t.Logf("all %d writers completed; %d waited their turn", len(writers), len(blocked))
 }
 
-// TestE2ECancelStopsAgent proves control reaches a real agent process.
+// TestE2ECancelStopsAgent proves cancelling reaches a real agent process.
 func TestE2ECancelStopsAgent(t *testing.T) {
 	reg := e2eRegistry(t)
+	a, _ := e2eAssembly(t, reg)
+	u := e2eBuild(t, a)
 	for _, name := range reg.Names() {
 		t.Run(name, func(t *testing.T) {
-			e := e2eEngine(t, reg)
-			id, err := e.Submit(runner.Assign(orchestrator.Task{
-				Input: []byte("Count slowly from 1 to 500, one number per line, explaining each number in a sentence."),
-			}, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(3 * time.Second) // let the CLI get going
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(3*time.Second, cancel) // let the CLI get going
 			began := time.Now()
-			if err := e.Cancel(id); err != nil {
-				if errors.Is(err, orchestrator.ErrTerminal) {
-					t.Skip("agent finished before it could be cancelled")
-				}
-				t.Fatal(err)
+			_, err := e2eCollaborate(ctx, u, name,
+				"Count slowly from 1 to 500, one number per line, explaining each number in a sentence.", nil)
+			if err == nil {
+				t.Skip("agent finished before it could be cancelled")
 			}
-			snap := waitLong(t, e, id)
-			if snap.State != orchestrator.StateCancelled && snap.State != orchestrator.StateSucceeded {
-				t.Fatalf("state %s, want cancelled", snap.State)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err %v, want context.Canceled", err)
 			}
-			if d := time.Since(began); d > 15*time.Second {
-				t.Fatalf("cancellation took %v", d)
+			if d := time.Since(began); d > 18*time.Second {
+				t.Fatalf("cancellation took %v", d-3*time.Second)
 			}
 		})
 	}
 }
 
 // TestE2ETextEvents checks that every harness reports what the model wrote as
-// "text" events while it runs, as plain text rather than raw CLI output.
+// "text" events of its round while it runs, as plain text rather than raw CLI
+// output.
 func TestE2ETextEvents(t *testing.T) {
 	reg := e2eRegistry(t)
-	var mu sync.Mutex
-	texts := map[string][]string{} // task ID -> text events
-	e := e2eEngine(t, reg, orchestrator.WithEventSink(func(ev orchestrator.Event) {
-		if ev.Kind == harness.EventText {
-			mu.Lock()
-			texts[ev.TaskID] = append(texts[ev.TaskID], string(ev.Data))
-			mu.Unlock()
-		}
-	}))
+	a, _ := e2eAssembly(t, reg)
+	u := e2eBuild(t, a)
 	for _, name := range reg.Names() {
 		t.Run(name, func(t *testing.T) {
-			id, err := e.Submit(runner.Assign(orchestrator.Task{Input: []byte(pingPrompt), Timeout: e2eTimeout}, name))
-			if err != nil {
+			var mu sync.Mutex
+			var texts []string
+			if _, err := e2eCollaborate(context.Background(), u, name, pingPrompt, func(ev runner.Event) {
+				if ev.Kind == harness.EventText && ev.Round != "" {
+					mu.Lock()
+					texts = append(texts, string(ev.Data))
+					mu.Unlock()
+				}
+			}); err != nil {
 				t.Fatal(err)
 			}
-			if snap := waitLong(t, e, id); snap.State != orchestrator.StateSucceeded {
-				t.Fatalf("state %s: %s", snap.State, snap.Err)
-			}
-			mu.Lock()
-			got := texts[id]
-			mu.Unlock()
-			t.Logf("text events: %q", got)
-			if len(got) == 0 {
+			t.Logf("text events: %q", texts)
+			if len(texts) == 0 {
 				t.Fatal("no text events")
 			}
-			for _, text := range got {
+			for _, text := range texts {
 				if strings.HasPrefix(strings.TrimSpace(text), "{") {
 					t.Errorf("text event looks like raw JSON: %s", text)
 				}
 			}
-			if !strings.Contains(strings.ToUpper(strings.Join(got, "\n")), "PONG") {
-				t.Errorf("text events %q do not contain the reply PONG", got)
+			if !strings.Contains(strings.ToUpper(strings.Join(texts, "\n")), "PONG") {
+				t.Errorf("text events %q do not contain the reply PONG", texts)
 			}
 		})
 	}
 }
 
 // TestE2EAgentsShareWhatTheyBuildUp has a real agent record a fact in its own
-// warehouse, organized however it likes, and a later run of another agent,
-// which may only read that warehouse, find it there. Both are pi: its tools
-// run commands, and with no sandbox of its own it writes wherever it is told.
+// warehouse, organized however it likes, and a later collaboration of another
+// agent, which may only read that warehouse, find it there. Both are pi: its
+// tools run commands, and with no sandbox of its own it writes wherever it is
+// told.
 func TestE2EAgentsShareWhatTheyBuildUp(t *testing.T) {
 	reg := e2eRegistry(t)
 	agent, ok := reg.Get("pi")
@@ -404,22 +364,18 @@ func TestE2EAgentsShareWhatTheyBuildUp(t *testing.T) {
 	register(t, reg, "reader", agent)
 	warehouses := t.TempDir()
 	a, _ := e2eAssembly(t, reg)
-	a.Workspace = local.Workspace{Root: t.TempDir(), Trees: map[string]string{factory.WarehouseTree: warehouses}}
+	a.Workspace = local.Workspace{Root: t.TempDir(), Trees: map[string]string{factory.WarehouseTree: warehouses}, Homes: t.TempDir()}
 	a.Warehouses = map[string]string{"writer": "notes", "reader": "reader-wh"}
 	a.Policies["reader"] = permission.Policy{Warehouses: permission.Grants{{Path: "notes", Access: permission.Read}}}
-	e := assemble(t, a)
+	u := e2eBuild(t, a)
 
 	run := func(name, prompt string) string {
 		t.Helper()
-		id, err := e.Submit(runner.Assign(orchestrator.Task{Input: []byte(prompt), Timeout: e2eTimeout}, name))
+		answer, err := e2eCollaborate(context.Background(), u, name, prompt, nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", name, err)
 		}
-		snap := waitLong(t, e, id)
-		if snap.State != orchestrator.StateSucceeded {
-			t.Fatalf("%s: state %s: %s", name, snap.State, snap.Err)
-		}
-		return string(snap.Output)
+		return answer
 	}
 	// list returns what a warehouse holds, as "name:size" entries.
 	list := func(w string) []string {
@@ -460,8 +416,8 @@ func TestE2EAgentsShareWhatTheyBuildUp(t *testing.T) {
 }
 
 // TestE2EAgentsRememberTheirConversation has a scripted lead give every real
-// agent a codeword, then ask for it back in a second message: each agent has
-// to continue its conversation to know it.
+// agent, all at once, a codeword, then ask for it back in a second message:
+// each agent has to continue its conversation to know it.
 func TestE2EAgentsRememberTheirConversation(t *testing.T) {
 	reg := e2eRegistry(t)
 	agents := reg.Names()
@@ -482,20 +438,15 @@ func TestE2EAgentsRememberTheirConversation(t *testing.T) {
 		}
 		return harness.Response{Output: []byte(reply.String())}, nil
 	}))
-	e := e2eEngine(t, reg, orchestrator.WithConcurrency(len(agents)+1))
-
-	id, err := e.Submit(runner.Collaborate(orchestrator.Task{Timeout: e2eTimeout}, "lead"))
+	a, _ := e2eAssembly(t, reg)
+	answer, err := e2eCollaborate(context.Background(), e2eBuild(t, a), "lead", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap := waitLong(t, e, id)
-	if snap.State != orchestrator.StateSucceeded {
-		t.Fatalf("state %s: %s", snap.State, snap.Err)
+	if got := strings.Count(strings.ToUpper(answer), "ORCHID-7"); got != len(agents) {
+		t.Fatalf("the lead collected %q from %v: want the codeword back from each", answer, agents)
 	}
-	if got := strings.Count(strings.ToUpper(string(snap.Output)), "ORCHID-7"); got != len(agents) {
-		t.Fatalf("the lead collected %q from %v: want the codeword back from each", snap.Output, agents)
-	}
-	t.Logf("the lead collected %q", snap.Output)
+	t.Logf("the lead collected %q", answer)
 }
 
 // TestE2ELeadMessagesAnotherAgent has every real agent, as the lead, get a
@@ -514,8 +465,7 @@ func TestE2ELeadMessagesAnotherAgent(t *testing.T) {
 		p.Contacts = []string{"keeper"}
 		a.Policies[lead] = p
 	}
-	e := assemble(t, a, orchestrator.WithConcurrency(2*len(leads)))
-	expectSecretWord(t, e, leads, "Find out the secret word from another agent, then tell me what it is.")
+	expectSecretWord(t, e2eBuild(t, a), leads, "Find out the secret word from another agent, then tell me what it is.")
 }
 
 // TestE2EModeratorRunsAGroupChat has every real agent moderate a group chat
@@ -535,8 +485,7 @@ func TestE2EModeratorRunsAGroupChat(t *testing.T) {
 		p.Contacts = []string{"keeper"}
 		a.Policies[m] = p
 	}
-	e := assemble(t, a, orchestrator.WithConcurrency(2*len(moderators)))
-	expectSecretWord(t, e, moderators, "Ask the members of the chat for the secret word, then tell me what it is.")
+	expectSecretWord(t, e2eBuild(t, a), moderators, "Ask the members of the chat for the secret word, then tell me what it is.")
 }
 
 // TestE2EEntryDrivesABus has every real agent start the work on a bus: it has
@@ -554,28 +503,23 @@ func TestE2EEntryDrivesABus(t *testing.T) {
 		"questions": {Publishers: entries, Subscribers: []string{"keeper"}},
 		"answers":   {Publishers: []string{"keeper"}, Subscribers: entries},
 	}
-	e := assemble(t, a, orchestrator.WithConcurrency(2*len(entries)))
-	expectSecretWord(t, e, entries, "Find out the secret word by asking on the bus, then tell me what it is.")
+	expectSecretWord(t, e2eBuild(t, a), entries, "Find out the secret word by asking on the bus, then tell me what it is.")
 }
 
-// expectSecretWord starts a collaboration at each of entries and checks every
-// one answers with the secret word.
-func expectSecretWord(t *testing.T, e *orchestrator.Engine, entries []string, input string) {
+// expectSecretWord runs a collaboration starting at each of entries, all at
+// once, and checks every one answers with the secret word.
+func expectSecretWord(t *testing.T, u *factory.Unit, entries []string, input string) {
 	t.Helper()
-	ids := map[string]string{}
+	var wg sync.WaitGroup
 	for _, entry := range entries {
-		id, err := e.Submit(runner.Collaborate(orchestrator.Task{Input: []byte(input), Timeout: e2eTimeout}, entry))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[entry] = id
+		wg.Go(func() {
+			answer, err := e2eCollaborate(context.Background(), u, entry, input, nil)
+			if err != nil || !strings.Contains(strings.ToUpper(answer), "PELICAN") {
+				t.Errorf("%s: answer %q, error %v: want the secret word", entry, answer, err)
+				return
+			}
+			t.Logf("%s answered %q", entry, answer)
+		})
 	}
-	for entry, id := range ids {
-		snap := waitLong(t, e, id)
-		if snap.State != orchestrator.StateSucceeded || !strings.Contains(strings.ToUpper(string(snap.Output)), "PELICAN") {
-			t.Errorf("%s: state %s, answer %q, error %q: want the secret word", entry, snap.State, snap.Output, snap.Err)
-			continue
-		}
-		t.Logf("%s answered %q", entry, snap.Output)
-	}
+	wg.Wait()
 }
