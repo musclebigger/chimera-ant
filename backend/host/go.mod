@@ -9,5 +9,6 @@ require (
 	orchestrator v0.0.0
 	permission v0.0.0
 	prompt v0.0.0
+	runner v0.0.0
 	workspace v0.0.0
 )

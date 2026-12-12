@@ -9,6 +9,7 @@ use (
 	./components/workspace
 	./factory
 	./host
+	./runner
 )
 
 // The modules require each other at v0.0.0. Once an outside module is in the
@@ -20,5 +21,6 @@ replace (
 	orchestrator v0.0.0 => ./components/orchestrator
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
+	runner v0.0.0 => ./runner
 	workspace v0.0.0 => ./components/workspace
 )

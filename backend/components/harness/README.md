@@ -66,7 +66,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 2. 只通过 `req.Env` 启动进程和读写文件；
 3. 用的时候配好实例，登记到注册表。
 
-factory 和编排层都不需要改。
+factory、runner 和编排层都不需要改。
 
 ## 目录
 

@@ -2,12 +2,12 @@ package factory_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
 )
 
@@ -34,87 +34,47 @@ var showMounts = fn(func(_ context.Context, req harness.Request) (harness.Respon
 	return harness.Response{Output: []byte(strings.Join(parts, " "))}, nil
 })
 
-func assembleWith(t *testing.T, reg *harness.Registry, p map[string]permission.Policy, opts ...orchestrator.Option) *orchestrator.Engine {
-	t.Helper()
-	return assemble(t, factory.Assembly{Workspace: fakeWorkspace{}, Harnesses: reg, Policies: p}, opts...)
-}
-
-func output(t *testing.T, e *orchestrator.Engine, name string) string {
-	t.Helper()
-	snap := runOn(t, e, name, orchestrator.Task{})
-	if snap.State != orchestrator.StateSucceeded {
-		t.Fatalf("%s: state %s: %s", name, snap.State, snap.Err)
-	}
-	return string(snap.Output)
-}
-
-func TestTaskGetsItsPolicyAsMounts(t *testing.T) {
+func TestRunGetsItsPolicyAsMounts(t *testing.T) {
 	reg := harness.NewRegistry()
 	register(t, reg, "coder", showMounts)
 	register(t, reg, "stranger", showMounts)
-	e := assembleWith(t, reg, map[string]permission.Policy{
+	u := build(t, factory.Assembly{Harnesses: reg, Policies: map[string]permission.Policy{
 		"coder": {Files: permission.Grants{{Path: "src", Access: write}, {Path: ".", Access: read}}},
-	})
-	if got := output(t, e, "coder"); got != "ro:. rw:src" {
+	}})
+	if got := output(t, u, "coder"); got != "ro:. rw:src" {
 		t.Fatalf("coder mounts %q", got)
 	}
-	if got := output(t, e, "stranger"); got != "" {
+	if got := output(t, u, "stranger"); got != "" {
 		t.Fatalf("an instance without a policy got mounts %q", got)
 	}
 }
 
-func TestOverlappingWriterWaits(t *testing.T) {
-	release := make(chan struct{})
-	started := make(chan struct{})
-	reg := harness.NewRegistry()
-	register(t, reg, "holder", fn(func(context.Context, harness.Request) (harness.Response, error) {
-		close(started)
-		<-release
-		return harness.Response{}, nil
-	}))
-	register(t, reg, "writer", showMounts)
-	register(t, reg, "reader", showMounts)
-	e := assembleWith(t, reg, map[string]permission.Policy{
-		"holder": {Files: permission.Grants{{Path: "src", Access: write}}},
-		"writer": {Files: permission.Grants{{Path: "src/auth", Access: write}}},
-		"reader": {Files: permission.Grants{{Path: "src", Access: read}}},
-	}, orchestrator.WithConcurrency(3))
-	if _, err := e.Submit(factory.Assign(orchestrator.Task{ID: "holder"}, "holder")); err != nil {
-		t.Fatal(err)
+// TestFilesAreThePolicysWorkspaceAccess: what an instance may access in the
+// workspace, cleaned, and nothing of its warehouses.
+func TestFilesAreThePolicysWorkspaceAccess(t *testing.T) {
+	u := build(t, factory.Assembly{
+		Harnesses:  harness.NewRegistry(),
+		Warehouses: map[string]string{"coder": "mine"},
+		Policies: map[string]permission.Policy{"coder": {
+			Files:      permission.Grants{{Path: "./src/", Access: write}, {Path: "docs", Access: permission.None}},
+			Warehouses: permission.Grants{{Path: "theirs", Access: write}},
+		}},
+	})
+	if got, want := u.Files("coder"), (permission.Grants{{Path: "src", Access: write}}); !slices.Equal(got, want) {
+		t.Fatalf("files %v, want %v", got, want)
 	}
-	<-started
-	if _, err := e.Submit(factory.Assign(orchestrator.Task{ID: "writer"}, "writer")); err != nil {
-		t.Fatal(err)
-	}
-	if got := output(t, e, "reader"); got != "ro:src" { // reading is never held up
-		t.Fatalf("reader mounts %q", got)
-	}
-	snap, _ := e.Get("writer")
-	if snap.State != orchestrator.StateQueued || !strings.Contains(snap.Blocked, "holder") {
-		t.Fatalf("writer: state %s, blocked %q: want it queued behind holder", snap.State, snap.Blocked)
-	}
-	close(release)
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	snap, err := e.Wait(ctx, "writer")
-	if err != nil || snap.State != orchestrator.StateSucceeded || string(snap.Output) != "rw:src/auth" {
-		t.Fatalf("writer: %v, state %s, output %q", err, snap.State, snap.Output)
+	if got := u.Files("stranger"); len(got) != 0 {
+		t.Fatalf("an instance without a policy has files %v", got)
 	}
 }
 
-func TestMalformedPolicyFailsNew(t *testing.T) {
-	_, err := factory.New(factory.Assembly{
+func TestMalformedPolicyFailsBuild(t *testing.T) {
+	_, err := factory.Build(factory.Assembly{
 		Workspace: fakeWorkspace{},
 		Harnesses: harness.NewRegistry(),
 		Policies:  map[string]permission.Policy{"x": {Files: permission.Grants{{Path: "../etc", Access: read}}}},
 	})
 	if err == nil {
 		t.Fatal("a policy reaching outside the workspace was accepted")
-	}
-}
-
-func TestNilWorkspaceFailsNew(t *testing.T) {
-	if _, err := factory.New(factory.Assembly{Harnesses: harness.NewRegistry()}); err == nil {
-		t.Fatal("an assembly without a workspace was accepted")
 	}
 }

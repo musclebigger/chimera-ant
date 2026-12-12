@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"factory"
 	"orchestrator"
+	"runner"
 )
 
 var (
@@ -126,7 +126,7 @@ func (s *server) startTestRun(a assembly, instance, input string, timeout time.D
 	if err := live.engine.Start(context.Background()); err != nil {
 		return testRun{}, err
 	}
-	task := factory.Collaborate(orchestrator.Task{ID: live.run.ID, Input: []byte(input), Timeout: timeout}, instance)
+	task := runner.Collaborate(orchestrator.Task{ID: live.run.ID, Input: []byte(input), Timeout: timeout}, instance)
 	if _, err := live.engine.Submit(task); err != nil {
 		live.engine.Shutdown(context.Background())
 		return testRun{}, err

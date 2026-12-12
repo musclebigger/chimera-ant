@@ -125,4 +125,4 @@ engine_test.go      用假 harness 验证所有编排语义
 go test ./...
 ```
 
-只用假 harness，没有外部依赖。真实 harness 的端到端测试在 factory 层。
+只用假 harness，没有外部依赖。真实 harness 的端到端测试在 runner 层。
