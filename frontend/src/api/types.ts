@@ -76,8 +76,11 @@ export interface Kind {
   options: string[]
 }
 
-/** The state of a test run, and of a round of its collaboration (which cannot time out on its own). */
-export type RunState = "unknown" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled"
+/**
+ * The state of a run (a test run, or a deployment's task, which is queued
+ * until its turn), and of a round of its collaboration.
+ */
+export type RunState = "unknown" | "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled"
 
 export interface Change {
   path: string
@@ -104,6 +107,44 @@ export interface TestRun {
   warehouse_changes: Change[]
   started_at: string
   ended_at?: string
+}
+
+/** A published assembly put in a place of its own, where tasks run on it one after another. */
+export interface Deployment {
+  id: string
+  name: string
+  /** The published assembly it runs. */
+  assembly: string
+  /** The directory its workspace was copied from, if any. */
+  workspace?: string
+  created_at: string
+}
+
+/** A collaboration run in a deployment, on the warehouses earlier tasks left. */
+export interface Task {
+  id: string
+  deployment: string
+  /** The instance the input went to. */
+  harness: string
+  input: string
+  timeout_seconds?: number
+  state: RunState
+  output: string
+  error?: string
+  queued_at: string
+  started_at?: string
+  ended_at?: string
+}
+
+/** The trees of a deployment's place that can be looked into. */
+export type DeploymentTree = "warehouses" | "workspace"
+
+/** A file in a tree of a deployment; text is there for a text file when the file is read. */
+export interface DeploymentFile {
+  path: string
+  size: number
+  modified: string
+  text?: string
 }
 
 export interface RunEvent {

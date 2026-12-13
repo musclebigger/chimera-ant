@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"strconv"
+
 	"harness"
 	"harness/claudecode"
 	"harness/codex"
@@ -8,10 +11,22 @@ import (
 )
 
 // kind is a type of agent the service can assemble: the options it accepts
-// and how to build a configured instance of it.
+// and how to build a configured instance of it, whose options check found
+// fine.
 type kind struct {
 	Options []string `json:"options"`
-	build   func(c credential, model string, options map[string]string) harness.Harness
+	// check, if set, says what is wrong with the value of an option.
+	check func(option, value string) error
+	build func(c credential, model string, options map[string]string) harness.Harness
+}
+
+// positive reads a whole number above 0.
+func positive(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, errors.New("must be a whole number above 0")
+	}
+	return n, nil
 }
 
 // builtinKinds are the agent types backed by the harness adapters.
@@ -32,9 +47,20 @@ func builtinKinds() map[string]kind {
 			},
 		},
 		"pi": {
-			Options: []string{"api"},
+			Options: []string{"api", "max_tokens"},
+			check: func(option, value string) error {
+				if option == "max_tokens" {
+					_, err := positive(value)
+					return err
+				}
+				return nil
+			},
 			build: func(c credential, model string, o map[string]string) harness.Harness {
-				return pi.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, Direct: c.Direct, API: o["api"]}
+				h := pi.Harness{BaseURL: c.BaseURL, Model: model, APIKey: c.APIKey, Direct: c.Direct, API: o["api"]}
+				if v, ok := o["max_tokens"]; ok {
+					h.MaxTokens, _ = positive(v) // checked
+				}
+				return h
 			},
 		},
 	}

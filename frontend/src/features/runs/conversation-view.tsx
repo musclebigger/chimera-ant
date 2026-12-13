@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react"
 
 import { Badge } from "@/components/ui/badge"
-import type { ConversationMessage, MessageState } from "@/features/test-runs/conversation"
+import type { ConversationMessage, MessageState } from "@/features/runs/conversation"
 
 /** How each message is labelled, by what it did to its task. */
 const messageStates: Record<MessageState, { label: string; variant: ComponentProps<typeof Badge>["variant"] }> = {

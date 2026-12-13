@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { diffRows } from "@/features/test-runs/diff"
+import { diffRows } from "@/features/runs/diff"
 
 const numbered = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n") + "\n"
 

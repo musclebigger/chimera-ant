@@ -64,7 +64,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 |---|---|
 | `harness/claudecode` | Claude Code CLI（`claude -p`），对接 Anthropic 兼容的接口；system prompt 通过 `--append-system-prompt-file` 追加 |
 | `harness/codex` | Codex CLI（`codex exec`），对接 OpenAI 兼容的接口；`CODEX_HOME` 放在执行环境的私有空间里，不读写用户自己的 Codex 配置；system prompt 作为 `developer_instructions` 追加；`Sandbox` 字段选 Codex 自带沙箱的模式（写进配置的 `sandbox_mode`），默认只读，要让它写文件需改成 `workspace-write` |
-| `harness/pi` | pi coding agent（`pi -p --mode json`），`API` 字段选接口协议（OpenAI / Anthropic / Google）；配置目录放在执行环境的私有空间里，不读写用户自己的 pi 配置，key 只通过环境变量传入、不落盘；system prompt 通过 `--append-system-prompt` 追加 |
+| `harness/pi` | pi coding agent（`pi -p --mode json`），`API` 字段选接口协议（OpenAI / Anthropic / Google）；`MaxTokens` 是模型单条回复（思考和工具调用都算在内）最多输出多少 token，不填时是 pi 的默认值 16384，agent 在一次工具调用里写一个长文件就可能超出，回复被截断时这一轮失败；配置目录放在执行环境的私有空间里，不读写用户自己的 pi 配置，key 只通过环境变量传入、不落盘；system prompt 通过 `--append-system-prompt` 追加 |
 
 这些适配器都通过 stdin 传 prompt，system prompt 则写进执行环境的私有文件再交给 CLI，多行文本不会被 Windows 的 `.cmd` shim 转义坏。`ctx` 取消时会杀掉整个进程树，包括 Windows 上 npm shim 拉起的 node 子进程。
 

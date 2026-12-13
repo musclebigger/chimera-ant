@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { parseToolCall, parseToolResult, toolSummary } from "@/features/test-runs/tool-events"
+import { parseToolCall, parseToolResult, toolSummary } from "@/features/runs/tool-events"
 
 describe("tool events", () => {
   it("parses calls and results, and nothing else", () => {

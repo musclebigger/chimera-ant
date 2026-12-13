@@ -12,8 +12,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { StateBadge } from "@/features/test-runs/state-badge"
-import { TestRunView } from "@/features/test-runs/test-run-view"
+import { StateBadge } from "@/features/runs/state-badge"
+import { TestRunView } from "@/features/runs/test-run-view"
 import { formatTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 

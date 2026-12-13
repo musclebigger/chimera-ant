@@ -32,6 +32,10 @@ type Harness struct {
 	// Direct reaches BaseURL without the HTTP(S) proxy of the environment
 	// (see harness.BypassProxy).
 	Direct bool
+	// MaxTokens caps the tokens of one model reply, thinking and tool calls
+	// included. 0 leaves pi's default, 16384, which a reply writing a long
+	// file in one tool call can exceed.
+	MaxTokens int
 }
 
 var _ harness.Harness = Harness{}
@@ -113,13 +117,17 @@ func (h Harness) models() ([]byte, error) {
 	if api == "" {
 		api = "openai-completions"
 	}
+	model := map[string]any{"id": h.Model}
+	if h.MaxTokens > 0 {
+		model["maxTokens"] = h.MaxTokens
+	}
 	return json.Marshal(map[string]any{
 		"providers": map[string]any{
 			provider: map[string]any{
 				"baseUrl": h.BaseURL,
 				"api":     api,
 				"apiKey":  keyEnv,
-				"models":  []map[string]string{{"id": h.Model}},
+				"models":  []map[string]any{model},
 			},
 		},
 	})
@@ -208,6 +216,10 @@ func finalReply(stream []byte) (harness.Response, error) {
 	switch last.Message.StopReason {
 	case "error", "aborted":
 		return harness.Response{}, errors.New("pi: " + last.Message.StopReason + ": " + last.Message.ErrorMessage)
+	case "length":
+		// A reply cut off at the model's output limit is not the agent's
+		// answer, and asking the same again cuts it off the same way.
+		return harness.Response{}, fmt.Errorf("pi: the reply was cut off at the model's output limit: %w", harness.ErrPermanent)
 	}
 	return harness.Response{Output: []byte(last.text())}, nil
 }

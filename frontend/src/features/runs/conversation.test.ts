@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { RunEvent } from "@/api/types"
-import { answerState, conversation } from "@/features/test-runs/conversation"
+import { answerState, conversation } from "@/features/runs/conversation"
 
 const status = (id: string, state: string, from: string, to: string, text: string, task = "run", topic?: string): RunEvent => ({
   task,

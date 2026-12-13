@@ -84,7 +84,14 @@ var testKinds = map[string]kind{
 	"relay":   {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"relay"} }},
 	"sleeper": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"sleep"} }},
 	"stasher": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"stash"} }},
-	"tuned":   {Options: []string{"level"}, build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
+	"tuned": {
+		Options: []string{"level"},
+		check: func(_, value string) error {
+			_, err := positive(value)
+			return err
+		},
+		build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} },
+	},
 }
 
 // fixture is a running service over a fresh data directory, and a workspace
@@ -128,7 +135,7 @@ func startFixture(t *testing.T, kinds map[string]kind, creds map[string]credenti
 		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 		defer cancel()
-		if err := s.runs.shutdown(ctx); err != nil {
+		if err := s.shutdown(ctx); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
 	})
@@ -285,7 +292,6 @@ func TestDraftTestPublish(t *testing.T) {
 		t.Fatalf("published %+v", published)
 	}
 	f.expect(http.StatusConflict, "PUT", "/api/assemblies/"+a.ID, assemblyBody{Name: "x", Spec: f.spec("editor")}, nil)
-	f.expect(http.StatusConflict, "DELETE", "/api/assemblies/"+a.ID, nil, nil)
 	f.expect(http.StatusConflict, "POST", "/api/assemblies/"+a.ID+"/publish", nil, nil)
 
 	f.putPrompt("roles/worker", "Role v2")
@@ -346,6 +352,7 @@ func TestNotReadyIsRefused(t *testing.T) {
 				}},
 			},
 			"c": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
+			"e": {Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"level": "zero"}},
 			"d": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
 		},
 	}
@@ -365,6 +372,7 @@ func TestNotReadyIsRefused(t *testing.T) {
 		"harnesses.a.model: required",
 		`harnesses.a.policy.files[0].access: must be "read" or "write"`,
 		`harnesses.b.options: "bogus" is not an option of tuned`,
+		"harnesses.e.options.level: must be a whole number above 0",
 		`harnesses.b.warehouse: "Shared" must consist of a-z, 0-9, _ and -`,
 		`harnesses.b.policy.warehouses[0].path: "c-wh/notes" must name a whole warehouse: a-z, 0-9, _ and -`,
 		`harnesses.b.policy.warehouses[1].access: must be "read" or "write"`,

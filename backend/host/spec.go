@@ -92,6 +92,22 @@ func (s spec) warehouses() []string {
 	return slices.Compact(out)
 }
 
+// instance returns the instance the input of a run goes to: name, or the
+// collaboration's entry for "". It fails for an unknown instance, and for ""
+// when the collaboration has no entry.
+func (s spec) instance(name string) (string, error) {
+	if name == "" {
+		name = s.Collaboration.Entry
+	}
+	if name == "" {
+		return "", fmt.Errorf("%w: the collaboration has no entry: choose the instance the input goes to", errInvalid)
+	}
+	if _, ok := s.Harnesses[name]; !ok {
+		return "", fmt.Errorf("%w: unknown instance %q", errInvalid, name)
+	}
+	return name, nil
+}
+
 // problems lists everything that keeps s from being assembled with the given
 // agent kinds, credentials and prompt fragments; nothing means it is ready.
 func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *prompt.Library) []string {
@@ -141,8 +157,14 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			add(at+".model", "required")
 		}
 		for _, opt := range slices.Sorted(maps.Keys(h.Options)) {
-			if ok && !slices.Contains(k.Options, opt) {
+			switch {
+			case !ok:
+			case !slices.Contains(k.Options, opt):
 				add(at+".options", "%q is not an option of %s", opt, h.Kind)
+			case k.check != nil:
+				if err := k.check(opt, h.Options[opt]); err != nil {
+					add(at+".options."+opt, "%v", err)
+				}
 			}
 		}
 		for _, f := range h.Prompt {

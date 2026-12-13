@@ -1,6 +1,6 @@
 # host
 
-后端服务：管理 agent 编排的组装，支持**草稿 → 测试运行 → 发布**。它是唯一有 `main`、也是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方，通过 factory 把各个 component 组装起来，再通过 runner 调度运行。只依赖 Go 标准库和本仓库的其他 module（collaboration 另外依赖 A2A 官方 Go SDK）。
+后端服务：管理 agent 编排的组装，支持**草稿 → 测试运行 → 发布 → 部署**。它是唯一有 `main`、也是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方，通过 factory 把各个 component 组装起来，再通过 runner 调度运行。只依赖 Go 标准库和本仓库的其他 module（collaboration 另外依赖 A2A 官方 Go SDK）。
 
 ## 运行
 
@@ -21,7 +21,8 @@ data/
 ├── credentials.json       凭证，只在服务器上手工维护
 ├── prompts/               prompt 片段，roles/reviewer.md 就是片段 "roles/reviewer"
 ├── assemblies/<id>.json   每个组装一个文件
-└── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
+├── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
+└── deployments/<id>/      每个部署一个目录，见下文"部署"
 ```
 
 `credentials.json` 的格式如下。每次使用时都会重新读取，修改后不需要重启：
@@ -42,11 +43,14 @@ data/
 
 1. **草稿**：可以随意修改和删除。保存时只检查 JSON 格式，字段写错会被拒绝；内容是否完整、正确，不影响保存。
 2. **测试运行**：先检查组装是否就绪，然后把请求里指定的 workspace 目录复制到这次运行自己的目录里，在副本上组装一套编排，把输入作为用户的消息交给协作的入口（也可以指定别的实例，从它开始单独测试），开始一次**协作**：agent 们按组装的协作方式互相派活、追问、转交、发言或发布，直到这个实例回答用户（见下文和 factory、runner 的说明）。组装用到的每个数仓都在这次运行的目录里建成**空目录**，草稿是无状态的，不会读到别的运行的积累；agent 的会话也保存在这次运行的目录里。结束后列出 agent 改动了哪些文件、往数仓里放了什么。副本、数仓、会话和完整的事件记录都**保留**在这次运行的目录里，供事后查看，直到删除这次测试运行。**指定的 workspace 目录不会被改动。**
-3. **发布**：检查通过后，把组装和它用到的 prompt 片段**内容**一起定版。发布后不能修改，也不能删除；之后再改片段，也不会影响已发布的组装。
+3. **发布**：检查通过后，把组装和它用到的 prompt 片段**内容**一起定版。发布后不能修改；之后再改片段，也不会影响已发布的组装。要改就复制成新草稿，再发布一个新版本。
+4. **部署**：把已发布的组装放进它自己的空间里长期使用，见下文"部署"。
+
+草稿和已发布的组装都可以删除，删除时它的测试运行连同目录一起删除；有部署在运行它、或者它有测试运行正在进行时不能删除。
 
 组装里不写 workspace：它描述的是一支团队，和在哪台机器、对着哪个目录干活无关，权限里的路径都相对于运行时给它的 workspace。
 
-"就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）；数仓名只用小写字母、数字、`_` 和 `-`，一个数仓只能绑定给一个实例；授权访问的数仓必须是一个完整的数仓名（不能是 `.`，也不能是数仓里的子路径），并且是同一组装里某个实例的数仓。
+"就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的、取值合法；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）；数仓名只用小写字母、数字、`_` 和 `-`，一个数仓只能绑定给一个实例；授权访问的数仓必须是一个完整的数仓名（不能是 `.`，也不能是数仓里的子路径），并且是同一组装里某个实例的数仓。
 
 ## 组装配置
 
@@ -121,7 +125,7 @@ data/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/kinds` | agent 类型及各自支持的选项，例如 `{"codex": {"options": ["sandbox", "wire_api"]}}` |
+| GET | `/api/kinds` | agent 类型及各自支持的选项，例如 `{"codex": {"options": ["sandbox", "wire_api"]}}`。pi 的 `max_tokens` 是模型单条回复最多输出多少 token（大于 0 的整数，不填时是 pi 的默认值 16384），见 harness 的说明 |
 | GET | `/api/credentials` | 凭证名列表 |
 | GET | `/api/prompts` | 片段名列表 |
 | GET | `/api/prompts/{name}` | 读取片段，返回 `{"name", "text"}` |
@@ -131,7 +135,7 @@ data/
 | POST | `/api/assemblies` | 新建草稿，请求体 `{"name", "spec"}` |
 | GET | `/api/assemblies/{id}` | 读取组装 |
 | PUT | `/api/assemblies/{id}` | 修改草稿，请求体 `{"name", "spec"}` |
-| DELETE | `/api/assemblies/{id}` | 删除草稿 |
+| DELETE | `/api/assemblies/{id}` | 删除组装（草稿或已发布的），连同它的测试运行；有部署在运行它、或者它有测试运行正在进行时不能删除 |
 | GET | `/api/assemblies/{id}/problems` | 就绪检查，返回 `{"problems": [...]}`，为空表示就绪 |
 | POST | `/api/assemblies/{id}/test-runs` | 开始测试运行，请求体 `{"workspace", "harness", "input", "timeout_seconds"}`；`workspace` 是要复制的目录的绝对路径，必填；`harness` 省略时交给协作的入口；`timeout_seconds` 为 0 或省略表示不限 |
 | POST | `/api/assemblies/{id}/publish` | 发布 |
@@ -140,6 +144,17 @@ data/
 | POST | `/api/test-runs/{id}/cancel` | 取消测试运行 |
 | DELETE | `/api/test-runs/{id}` | 删除已结束的测试运行，连同它的目录 |
 | GET | `/api/test-runs/{id}/events` | 实时事件（SSE） |
+| GET | `/api/deployments` | 部署列表 |
+| POST | `/api/deployments` | 部署已发布的组装，请求体 `{"name", "assembly", "workspace"}`；`workspace` 可选，是要复制成部署 workspace 的目录的绝对路径，省略时从空目录开始 |
+| GET | `/api/deployments/{id}` | 读取部署 |
+| DELETE | `/api/deployments/{id}` | 删除部署，连同它的目录；有任务在排队或运行时不能删除 |
+| GET | `/api/deployments/{id}/tasks` | 部署的任务，按派出的先后排列 |
+| POST | `/api/deployments/{id}/tasks` | 派任务，请求体 `{"harness", "input", "timeout_seconds"}`；`harness` 省略时交给协作的入口；`timeout_seconds` 从开始运行算起，为 0 或省略表示不限 |
+| GET | `/api/deployments/{id}/tasks/{task}` | 任务详情 |
+| POST | `/api/deployments/{id}/tasks/{task}/cancel` | 撤销排队中的任务（它不会运行），或取消正在运行的任务 |
+| GET | `/api/deployments/{id}/tasks/{task}/events` | 任务的实时事件（SSE），格式和测试运行的一样 |
+| GET | `/api/deployments/{id}/files/{tree}` | 部署里一棵树的文件列表：`tree` 是 `warehouses` 或 `workspace`；每项 `{"path", "size", "modified"}` |
+| GET | `/api/deployments/{id}/files/{tree}/{path}` | 读取一个文件：不超过 1 MiB 的文本文件带上 `text`，其他文件只有大小和修改时间 |
 
 列表类接口在没有数据时返回 `[]`，不会返回 `null`。
 
@@ -197,15 +212,56 @@ test-runs/<id>/
 
 `task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id，`agent` 是跑这一轮的 agent：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`tool` 是 agent 调用的工具，`tool.result` 是工具返回的结果（`data` 的格式见 harness），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
 
+### 部署
+
+部署把一个**已发布**的组装放进它自己的空间：任务一个接一个地在这里运行，都用同一个 workspace 和同一组数仓，**前一个任务留下的东西，后一个任务接着用**。比如先派一个收集资料的任务，资料留在数仓里，之后再派的问答任务直接查这些资料。
+
+```
+deployments/<id>/
+├── deployment.json   部署：名字、运行哪个已发布的组装、workspace 复制自哪里
+├── workspace/        部署的 workspace：创建时复制自指定的目录（原目录不会被改动），或从空目录开始
+├── warehouses/       各个数仓，跨任务一直保留
+├── conversations/    各个 agent 的会话
+└── tasks/<id>/
+    ├── task.json     任务：派出、开始、结束时各写一次
+    └── events.jsonl  任务的全部事件，发生时就写入
+```
+
+- **按顺序运行**：每个部署有一个执行者，按派出的先后一次运行一个任务，前面还有任务时后派的排队等待（`state` 为 `queued`）。每个任务是一次协作，和测试运行一样：输入作为用户的消息交给指定的实例（默认是入口），直到这个实例回答用户。
+- **每个任务是新的协作**：agent 的会话不跨任务延续，长期的积累都在数仓和 workspace 里。
+- **用的是定版的组装**：任务开始时按已发布的组装组装一次，凭证在这时读取；组装需要就绪，否则任务失败，`error` 里列出问题。
+- **跨重启**：服务启动时从这些目录恢复部署和任务。排队中的任务继续按顺序运行；服务在某个任务运行中途停止的话，下次启动时它记为 `failed`，`error` 说明服务在它结束前停止了。正常停止服务时，正在运行的任务被取消（`cancelled`）。
+- **撤销和取消**：排队中的任务可以撤销，它不会运行；正在运行的任务可以取消。
+- 部署里的 agent 和测试运行时一样，在本地直接运行，没有隔离（见 harness 和 workspace 的说明）。
+
+任务的记录：
+
+```json
+{
+  "id": "...",
+  "deployment": "...",
+  "harness": "lead",
+  "input": "...",
+  "state": "succeeded",
+  "output": "lead 给用户的回答",
+  "error": "失败时的原因",
+  "queued_at": "...",
+  "started_at": "...",
+  "ended_at": "..."
+}
+```
+
+`state` 先是 `queued`，轮到它时是 `running`，结束时是 `succeeded`、`failed`、`cancelled` 或 `timed_out`。
+
 ### 错误
 
 错误统一返回 `{"error": "..."}`：
 
 | 状态码 | 含义 |
 |---|---|
-| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、测试运行的 workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
+| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例、部署的组装不存在或没有发布、文件树或文件路径不合法 |
 | 404 | 找不到 |
-| 409 | 修改、删除或重复发布已发布的组装；取消已结束的测试运行；删除还在运行的测试运行 |
+| 409 | 修改或重复发布已发布的组装；删除有部署在运行、或有测试运行正在进行的组装；取消已结束的测试运行或任务；删除还在运行的测试运行；删除还有任务在排队或运行的部署 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |
 
 ## 测试

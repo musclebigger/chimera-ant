@@ -6,6 +6,7 @@ import type { Badge } from "@/components/ui/badge"
 /** How each state is shown. */
 export const runStates: Record<RunState, { label: string; variant: ComponentProps<typeof Badge>["variant"] }> = {
   unknown: { label: "未知", variant: "outline" },
+  queued: { label: "排队中", variant: "outline" },
   running: { label: "运行中", variant: "secondary" },
   succeeded: { label: "成功", variant: "default" },
   failed: { label: "失败", variant: "destructive" },

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,22 +45,9 @@ type testRun struct {
 	EndedAt          *time.Time `json:"ended_at,omitempty"`
 }
 
-// event is something that happened in a test run: Task is the run's ID for an
-// event of its collaboration, and a round's ID, with Agent the agent taking
-// the round, for an event of the round.
-type event struct {
-	Task  string    `json:"task"`
-	Agent string    `json:"agent,omitempty"`
-	Kind  string    `json:"kind"`
-	Data  string    `json:"data,omitempty"`
-	Time  time.Time `json:"time"`
-}
-
-// The files of a test run's directory, besides its places.
-const (
-	runFile    = "run.json"     // the run as reported
-	eventsFile = "events.jsonl" // its events, one JSON object a line, written as they happen
-)
+// runFile is the record of a test run, as reported, in its directory, beside
+// its places and its events file.
+const runFile = "run.json"
 
 // testRuns keeps every test run in a directory of its own under dir, named by
 // its ID: its places (the copy of the workspace, the warehouses and the
@@ -99,15 +84,12 @@ func loadTestRuns(dir string) (*testRuns, error) {
 		if !entry.IsDir() || !validID(entry.Name()) {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name(), runFile))
+		var run testRun
+		err := loadJSON(filepath.Join(dir, entry.Name(), runFile), &run)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, err
-		}
-		var run testRun
-		if err := json.Unmarshal(data, &run); err != nil {
 			return nil, fmt.Errorf("test run %s: %w", entry.Name(), err)
 		}
 		if run.EndedAt == nil {
@@ -129,22 +111,15 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	if err := s.ready(a); err != nil {
 		return testRun{}, err
 	}
-	switch info, err := os.Stat(workspace); {
-	case workspace == "":
+	if workspace == "" {
 		return testRun{}, fmt.Errorf("%w: workspace: required", errInvalid)
-	case !filepath.IsAbs(workspace):
-		return testRun{}, fmt.Errorf("%w: workspace: must be an absolute path", errInvalid)
-	case err != nil || !info.IsDir():
-		return testRun{}, fmt.Errorf("%w: workspace: %q is not a directory", errInvalid, workspace)
 	}
-	if instance == "" {
-		instance = a.Spec.Collaboration.Entry
+	if err := checkWorkspace(workspace); err != nil {
+		return testRun{}, err
 	}
-	if instance == "" {
-		return testRun{}, fmt.Errorf("%w: the collaboration has no entry: choose the instance the input goes to", errInvalid)
-	}
-	if _, ok := a.Spec.Harnesses[instance]; !ok {
-		return testRun{}, fmt.Errorf("%w: unknown instance %q", errInvalid, instance)
+	instance, err := a.Spec.instance(instance)
+	if err != nil {
+		return testRun{}, err
 	}
 	if timeout < 0 {
 		return testRun{}, fmt.Errorf("%w: negative timeout", errInvalid)
@@ -193,7 +168,7 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	if err != nil {
 		return testRun{}, err
 	}
-	ctx, cancel := runContext(timeout)
+	ctx, cancel := runContext(context.Background(), timeout)
 	live := &liveRun{run: run, cancel: cancel, events: events}
 	started = true
 	s.runs.add(live)
@@ -202,13 +177,15 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	return run, nil
 }
 
-// runContext returns the context of a run, which can be cancelled, and is done
-// after timeout unless timeout is 0.
-func runContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	if timeout > 0 {
-		return context.WithTimeout(context.Background(), timeout)
+// checkWorkspace fails unless dir is the absolute path of a directory.
+func checkWorkspace(dir string) error {
+	switch info, err := os.Stat(dir); {
+	case !filepath.IsAbs(dir):
+		return fmt.Errorf("%w: workspace: must be an absolute path", errInvalid)
+	case err != nil || !info.IsDir():
+		return fmt.Errorf("%w: workspace: %q is not a directory", errInvalid, dir)
 	}
-	return context.WithCancel(context.Background())
+	return nil
 }
 
 // path is the directory of the run with the given ID.
@@ -216,11 +193,7 @@ func (t *testRuns) path(id string) string { return filepath.Join(t.dir, id) }
 
 // save writes run's record.
 func (t *testRuns) save(run testRun) error {
-	data, err := json.MarshalIndent(run, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(t.path(run.ID), runFile), data)
+	return saveJSON(filepath.Join(t.path(run.ID), runFile), run)
 }
 
 func (t *testRuns) add(live *liveRun) {
@@ -230,25 +203,14 @@ func (t *testRuns) add(live *liveRun) {
 }
 
 // conduct runs the run's collaboration, then records the result and the
-// changes. The run's own events say it runs, then how it ended.
+// changes.
 func (t *testRuns) conduct(ctx context.Context, live *liveRun, u *factory.Unit, opts runner.Options, at places) {
 	defer live.cancel()
-	// The ID, the workspace, the instance and the input never change, so
-	// they are read without the lock.
-	id := live.run.ID
-	live.events.add(event{Task: id, Kind: "state.running", Time: live.run.StartedAt})
-	answer, err := runner.Collaborate(ctx, u, id, live.run.Harness, live.run.Input, opts, func(ev runner.Event) {
-		task := id
-		if ev.Round != "" {
-			task = ev.Round
-		}
-		live.events.add(event{Task: task, Agent: ev.Agent, Kind: ev.Kind, Data: string(ev.Data), Time: ev.Time})
-	})
-	state := endState(err)
+	// The ID, the workspace, the instance, the input and the start never
+	// change, so they are read without the lock.
+	answer, state, ended, err := collaborate(ctx, u, live.run.ID, live.run.Harness, live.run.Input, opts, live.events, live.run.StartedAt)
 	changes, diffErr := diffTrees(live.run.Workspace, at.workspace)
 	stored, storedErr := addedFiles(at.warehouses)
-	now := time.Now().UTC()
-	live.events.add(event{Task: id, Kind: "state." + state, Time: now})
 	logErr := live.events.close()
 
 	t.mu.Lock()
@@ -262,27 +224,13 @@ func (t *testRuns) conduct(ctx context.Context, live *liveRun, u *factory.Unit, 
 	if stored != nil {
 		live.run.WarehouseChanges = stored
 	}
-	live.run.EndedAt = &now
+	live.run.EndedAt = &ended
 	run := live.run
 	t.mu.Unlock()
 	if err := t.save(run); err != nil {
 		t.mu.Lock()
 		live.run.Error = strings.TrimSpace(live.run.Error + "\nsave the run: " + err.Error())
 		t.mu.Unlock()
-	}
-}
-
-// endState is the state a run ends in when its collaboration ends with err.
-func endState(err error) string {
-	switch {
-	case err == nil:
-		return "succeeded"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timed_out"
-	case errors.Is(err, context.Canceled):
-		return "cancelled"
-	default:
-		return "failed"
 	}
 }
 
@@ -356,6 +304,30 @@ func (t *testRuns) delete(id string) error {
 	return nil
 }
 
+// deleteOf deletes every test run of the assembly with the given ID and
+// everything they left, unless one of them is running.
+func (t *testRuns) deleteOf(assembly string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var of []string
+	for id, live := range t.runs {
+		if live.run.Assembly != assembly {
+			continue
+		}
+		if live.run.EndedAt == nil {
+			return errRunning
+		}
+		of = append(of, id)
+	}
+	for _, id := range of {
+		if err := os.RemoveAll(t.path(id)); err != nil {
+			return err
+		}
+		delete(t.runs, id)
+	}
+	return nil
+}
+
 // shutdown cancels every test run still going and waits until each has
 // wound down, or ctx is done. Winding down stays with conduct, so a run is
 // always ended the same way.
@@ -382,90 +354,4 @@ func (t *testRuns) shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// eventLog keeps every event of a run, so a subscriber can join at any time
-// and still see the run from the start. While the run goes on, each event is
-// also appended to the run's events file as it comes.
-type eventLog struct {
-	mu      sync.Mutex
-	events  []event
-	file    *os.File // nil once closed
-	err     error    // the first failure to write the file
-	closed  bool
-	changed chan struct{} // closed, and replaced, whenever the log changes
-}
-
-// newEventLog returns an empty log writing to a new file at path.
-func newEventLog(path string) (*eventLog, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	return &eventLog{file: f, changed: make(chan struct{})}, nil
-}
-
-// loadEventLog returns the closed log of the events in the file at path; a
-// missing file holds none.
-func loadEventLog(path string) (*eventLog, error) {
-	l := &eventLog{closed: true, changed: make(chan struct{})}
-	close(l.changed)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return l, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
-		var e event
-		if err := dec.Decode(&e); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		l.events = append(l.events, e)
-	}
-	return l, nil
-}
-
-func (l *eventLog) add(e event) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return
-	}
-	l.events = append(l.events, e)
-	if l.err == nil {
-		data, _ := json.Marshal(e) // an event always marshals
-		_, l.err = l.file.Write(append(data, '\n'))
-	}
-	close(l.changed)
-	l.changed = make(chan struct{})
-}
-
-// close ends the log, and returns the first failure to write its file.
-func (l *eventLog) close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return nil
-	}
-	l.closed = true
-	close(l.changed)
-	if err := l.file.Close(); l.err == nil {
-		l.err = err
-	}
-	l.file = nil
-	if l.err != nil {
-		return fmt.Errorf("write the events: %w", l.err)
-	}
-	return nil
-}
-
-// since returns the events from index i on, whether the log is closed, and a
-// channel closed when the log next changes.
-func (l *eventLog) since(i int) ([]event, bool, <-chan struct{}) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.events[min(i, len(l.events)):]), l.closed, l.changed
 }

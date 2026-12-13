@@ -2,6 +2,7 @@ package pi
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,21 @@ func TestReport(t *testing.T) {
 	}
 }
 
+func TestModelsDeclareTheOutputCap(t *testing.T) {
+	for maxTokens, want := range map[int]string{
+		0:     `"models":[{"id":"m"}]`,
+		65536: `"models":[{"id":"m","maxTokens":65536}]`,
+	} {
+		data, err := Harness{Model: "m", MaxTokens: maxTokens}.models()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("max tokens %d: models.json %s, want %s", maxTokens, data, want)
+		}
+	}
+}
+
 func TestFinalReply(t *testing.T) {
 	stream := strings.Join([]string{
 		`{"type":"session","version":3}`,
@@ -90,6 +106,13 @@ func TestFinalReplyError(t *testing.T) {
 	stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 unauthorized"}}`
 	if _, err := finalReply([]byte(stream)); err == nil || !strings.Contains(err.Error(), "401 unauthorized") {
 		t.Fatalf("err %v, want the model error", err)
+	}
+}
+
+func TestFinalReplyCutOff(t *testing.T) {
+	stream := `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"half an ans"}],"stopReason":"length"}}`
+	if _, err := finalReply([]byte(stream)); !errors.Is(err, harness.ErrPermanent) || !strings.Contains(err.Error(), "cut off") {
+		t.Fatalf("err %v, want a permanent failure saying the reply was cut off", err)
 	}
 }
 

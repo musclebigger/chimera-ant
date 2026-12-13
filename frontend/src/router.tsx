@@ -6,6 +6,8 @@ import { AssembliesPage } from "@/features/assemblies/assemblies-page"
 import { AssemblyPage } from "@/features/assemblies/assembly-page"
 import { NewAssemblyPage } from "@/features/assemblies/new-assembly-page"
 import { ComponentsPage } from "@/features/components/components-page"
+import { DeploymentPage } from "@/features/deployments/deployment-page"
+import { DeploymentsPage } from "@/features/deployments/deployments-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
 
 export const router = createBrowserRouter([
@@ -17,6 +19,8 @@ export const router = createBrowserRouter([
       { path: "assemblies", element: <AssembliesPage /> },
       { path: "assemblies/new", element: <NewAssemblyPage /> },
       { path: "assemblies/:id", element: <AssemblyPage /> },
+      { path: "deployments", element: <DeploymentsPage /> },
+      { path: "deployments/:id", element: <DeploymentPage /> },
       { path: "components", element: <ComponentsPage /> },
       { path: "components/prompts", element: <PromptsPage /> },
       { path: "components/:module", element: <ComponentsPage /> },

@@ -1,6 +1,6 @@
 import type { Change } from "@/api/types"
 import { Badge } from "@/components/ui/badge"
-import { diffRows } from "@/features/test-runs/diff"
+import { diffRows } from "@/features/runs/diff"
 import { cn } from "@/lib/utils"
 
 const kinds: Record<Change["kind"], string> = { added: "新增", modified: "修改", deleted: "删除" }

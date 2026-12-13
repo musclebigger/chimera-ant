@@ -100,10 +100,11 @@ func (s *assemblies) update(id, name string, sp spec) (assembly, error) {
 	return a, s.writeLocked(a)
 }
 
+// delete deletes an assembly, a draft or a published one.
 func (s *assemblies) delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.draftLocked(id); err != nil {
+	if _, err := s.readLocked(id); err != nil {
 		return err
 	}
 	return os.Remove(s.path(id))
@@ -139,26 +140,37 @@ func (s *assemblies) readLocked(id string) (assembly, error) {
 	if !validID(id) {
 		return assembly{}, errNotFound
 	}
-	data, err := os.ReadFile(s.path(id))
+	var a assembly
+	err := loadJSON(s.path(id), &a)
 	if errors.Is(err, os.ErrNotExist) {
 		return assembly{}, errNotFound
 	}
-	if err != nil {
-		return assembly{}, err
-	}
-	var a assembly
-	return a, json.Unmarshal(data, &a)
+	return a, err
 }
 
 func (s *assemblies) writeLocked(a assembly) error {
-	data, err := json.MarshalIndent(a, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(s.path(a.ID), data)
+	return saveJSON(s.path(a.ID), a)
 }
 
 func (s *assemblies) path(id string) string { return filepath.Join(s.dir, id+".json") }
+
+// loadJSON decodes the JSON file at name into v.
+func loadJSON(name string, v any) error {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+// saveJSON writes v as indented JSON to the file at name, atomically.
+func saveJSON(name string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(name, data)
+}
 
 // writeFileAtomic replaces path with data, never leaving a partly written file.
 func writeFileAtomic(path string, data []byte) error {

@@ -2,14 +2,14 @@ import { useState } from "react"
 
 import { a2aEventKind, type RunEvent } from "@/api/types"
 import { Badge } from "@/components/ui/badge"
-import { stateLabel } from "@/features/test-runs/run-states"
+import { stateLabel } from "@/features/runs/run-states"
 import {
   parseToolCall,
   parseToolResult,
   toolEventKind,
   toolResultEventKind,
   toolSummary,
-} from "@/features/test-runs/tool-events"
+} from "@/features/runs/tool-events"
 import { cn } from "@/lib/utils"
 
 const timeOfDay = new Intl.DateTimeFormat("zh-CN", {

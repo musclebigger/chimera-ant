@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Rocket, Save, Trash2 } from "lucide-react"
+import { ArrowLeft, Copy, Rocket, Save, Server, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { Link, useBlocker, useNavigate, useParams } from "react-router"
 import { toast } from "sonner"
@@ -26,7 +26,7 @@ import { ProblemsCard } from "@/features/assemblies/problems-card"
 import { normalizeSpec } from "@/features/assemblies/spec"
 import { SpecForm } from "@/features/assemblies/spec-form"
 import { StatusBadge } from "@/features/assemblies/status-badge"
-import { TestRunPanel } from "@/features/test-runs/test-run-panel"
+import { TestRunPanel } from "@/features/runs/test-run-panel"
 import { formatTime } from "@/lib/format"
 
 export function AssemblyPage() {
@@ -118,17 +118,37 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
         }
         actions={
           published ? (
-            <Button variant="outline" onClick={copyAsDraft} disabled={create.isPending}>
-              <Copy />
-              复制为新草稿
-            </Button>
+            <>
+              <ConfirmButton
+                variant="ghost"
+                destructive
+                title="删除这个已发布的组装？"
+                description="它的测试运行会一起删除，不能恢复。有部署在运行它时不能删除，要先删除那些部署。"
+                confirm="删除"
+                onConfirm={deleteNow}
+                disabled={remove.isPending}
+              >
+                <Trash2 />
+                删除
+              </ConfirmButton>
+              <Button variant="outline" onClick={copyAsDraft} disabled={create.isPending}>
+                <Copy />
+                复制为新草稿
+              </Button>
+              <Button asChild>
+                <Link to={`/deployments?assembly=${assembly.id}`}>
+                  <Server />
+                  部署
+                </Link>
+              </Button>
+            </>
           ) : (
             <>
               <ConfirmButton
                 variant="ghost"
                 destructive
                 title="删除这个草稿？"
-                description="删除后不能恢复。"
+                description="它的测试运行会一起删除，不能恢复。"
                 confirm="删除"
                 onConfirm={deleteNow}
                 disabled={remove.isPending}
@@ -142,7 +162,7 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
               </Button>
               <ConfirmButton
                 title="发布这个组装？"
-                description="发布后不能修改，也不能删除；它用到的 prompt 片段内容会一起定版，之后再改片段也不影响它。"
+                description="发布后不能修改；它用到的 prompt 片段内容会一起定版，之后再改片段也不影响它。"
                 confirm="发布"
                 onConfirm={publishNow}
                 disabled={dirty || !ready || publish.isPending}
