@@ -7,30 +7,13 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
+	"collaboration"
 	"factory"
 	"harness"
-	"orchestrator"
-	"permission"
 	"workspace"
 )
-
-const testTimeout = 5 * time.Second
-
-// build assembles reg on a fake workspace, letting every registered harness
-// contact every other one and access no files.
-func build(t *testing.T, reg *harness.Registry, opts ...orchestrator.Option) *orchestrator.Engine {
-	t.Helper()
-	policies := map[string]permission.Policy{}
-	for _, name := range reg.Names() {
-		policies[name] = permission.Policy{Contacts: reg.Names()}
-	}
-	return assemble(t, factory.Assembly{Workspace: fakeWorkspace{}, Harnesses: reg, Policies: policies}, opts...)
-}
 
 // fakeWorkspace opens environments that execute nothing and remember what
 // they were opened with.
@@ -51,38 +34,32 @@ func (*fakeEnv) ReadFile(string) ([]byte, error) { return nil, os.ErrNotExist }
 func (*fakeEnv) Locate(tree, p string) string    { return "/" + tree + "/" + p }
 func (*fakeEnv) Close() error                    { return nil }
 
-func assemble(t *testing.T, a factory.Assembly, opts ...orchestrator.Option) *orchestrator.Engine {
+// build puts a together on the fake workspace.
+func build(t *testing.T, a factory.Assembly) *factory.Unit {
 	t.Helper()
-	e, err := factory.New(a, opts...)
+	a.Workspace = fakeWorkspace{}
+	u, err := factory.Build(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-		defer cancel()
-		if err := e.Shutdown(ctx); err != nil {
-			t.Errorf("shutdown: %v", err)
-		}
-	})
-	return e
+	return u
 }
 
-func runOn(t *testing.T, e *orchestrator.Engine, name string, task orchestrator.Task) orchestrator.Snapshot {
+// round is a first round of the instance registered as name, on input, in a
+// collaboration it started.
+func round(name, input string) collaboration.Round {
+	return collaboration.Round{ID: "c." + name, Agent: name, Input: input, Conversation: "c-" + name, Entry: name}
+}
+
+// output runs a round of the instance registered as name on u and returns its
+// output.
+func output(t *testing.T, u *factory.Unit, name string) string {
 	t.Helper()
-	id, err := e.Submit(factory.Assign(task, name))
+	out, err := u.RunRound(context.Background(), round(name, ""), nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s: %v", name, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	snap, err := e.Wait(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snap
+	return string(out)
 }
 
 func register(t *testing.T, reg *harness.Registry, name string, h harness.Harness) {
@@ -105,135 +82,92 @@ func echo(prefix string) harness.Harness {
 	})
 }
 
-func TestRoutesByName(t *testing.T) {
+func TestRunsByName(t *testing.T) {
 	reg := harness.NewRegistry()
 	register(t, reg, "a", echo("a:"))
 	register(t, reg, "b", echo("b:"))
-	e := build(t, reg)
+	u := build(t, factory.Assembly{Harnesses: reg})
 	for _, name := range []string{"a", "b"} {
-		snap := runOn(t, e, name, orchestrator.Task{Input: []byte("x")})
-		if snap.State != orchestrator.StateSucceeded || string(snap.Output) != name+":x" {
-			t.Fatalf("%s: state %s output %q", name, snap.State, snap.Output)
+		out, err := u.RunRound(context.Background(), round(name, "x"), nil)
+		if err != nil || string(out) != name+":x" {
+			t.Fatalf("%s: %v, output %q", name, err, out)
 		}
 	}
 }
 
-func TestUnregisteredHarnessFailsWithoutRetry(t *testing.T) {
-	e := build(t, harness.NewRegistry(), orchestrator.WithMaxAttempts(3))
-	snap := runOn(t, e, "missing", orchestrator.Task{})
-	if snap.State != orchestrator.StateFailed || snap.Attempt != 1 {
-		t.Fatalf("state %s attempt %d, want failed after 1", snap.State, snap.Attempt)
-	}
-	if !strings.Contains(snap.Err, `"missing"`) {
-		t.Fatalf("err %q does not name the harness", snap.Err)
+func TestUnregisteredInstanceFails(t *testing.T) {
+	u := build(t, factory.Assembly{Harnesses: harness.NewRegistry()})
+	_, err := u.RunRound(context.Background(), round("missing", ""), nil)
+	if !errors.Is(err, harness.ErrNotFound) || !strings.Contains(err.Error(), `"missing"`) {
+		t.Fatalf("err %v: want harness.ErrNotFound naming the instance", err)
 	}
 }
 
-func TestHarnessRegisteredAfterBuild(t *testing.T) {
+func TestInstanceRegisteredAfterBuild(t *testing.T) {
 	reg := harness.NewRegistry()
-	e := build(t, reg)
-	register(t, reg, "late", echo(""))
-	if snap := runOn(t, e, "late", orchestrator.Task{}); snap.State != orchestrator.StateSucceeded {
-		t.Fatalf("state %s", snap.State)
+	u := build(t, factory.Assembly{Harnesses: reg})
+	register(t, reg, "late", echo("late"))
+	if got := output(t, u, "late"); got != "late" {
+		t.Fatalf("output %q", got)
 	}
 }
 
-func TestErrorRetryMapping(t *testing.T) {
-	var transient, permanent atomic.Int32
+func TestHarnessErrorsAreReturnedAsTheyAre(t *testing.T) {
+	bad := fmt.Errorf("bad prompt: %w", harness.ErrPermanent)
 	reg := harness.NewRegistry()
-	register(t, reg, "transient", fn(func(context.Context, harness.Request) (harness.Response, error) {
-		if transient.Add(1) < 3 {
-			return harness.Response{}, errors.New("flaky")
-		}
-		return harness.Response{}, nil
+	register(t, reg, "bad", fn(func(context.Context, harness.Request) (harness.Response, error) {
+		return harness.Response{}, bad
 	}))
-	register(t, reg, "permanent", fn(func(context.Context, harness.Request) (harness.Response, error) {
-		permanent.Add(1)
-		return harness.Response{}, fmt.Errorf("bad prompt: %w", harness.ErrPermanent)
-	}))
-	e := build(t, reg, orchestrator.WithMaxAttempts(3), orchestrator.WithBackoff(func(int) time.Duration { return 0 }))
-
-	if snap := runOn(t, e, "transient", orchestrator.Task{}); snap.State != orchestrator.StateSucceeded || snap.Attempt != 3 {
-		t.Fatalf("transient: state %s attempt %d, want succeeded on 3", snap.State, snap.Attempt)
-	}
-	snap := runOn(t, e, "permanent", orchestrator.Task{})
-	if snap.State != orchestrator.StateFailed || permanent.Load() != 1 {
-		t.Fatalf("permanent: state %s calls %d, want failed after 1", snap.State, permanent.Load())
-	}
-	if strings.Count(snap.Err, "permanent failure") != 1 {
-		t.Fatalf("err %q: error text must not be altered", snap.Err)
+	u := build(t, factory.Assembly{Harnesses: reg})
+	if _, err := u.RunRound(context.Background(), round("bad", ""), nil); err != bad {
+		t.Fatalf("err %v, want the harness's own error", err)
 	}
 }
 
-func TestEventsReachTheEngine(t *testing.T) {
-	var mu sync.Mutex
-	var kinds []string
+func TestProgressReachesEmit(t *testing.T) {
 	reg := harness.NewRegistry()
 	register(t, reg, "chatty", fn(func(_ context.Context, req harness.Request) (harness.Response, error) {
 		req.Emit("progress", []byte("50%"))
 		return harness.Response{}, nil
 	}))
-	e := build(t, reg, orchestrator.WithEventSink(func(ev orchestrator.Event) {
-		mu.Lock()
-		kinds = append(kinds, ev.Kind+":"+string(ev.Data))
-		mu.Unlock()
-	}))
-	runOn(t, e, "chatty", orchestrator.Task{})
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	if err := e.Shutdown(ctx); err != nil { // drains the sink
+	u := build(t, factory.Assembly{Harnesses: reg})
+	var events []string
+	if _, err := u.RunRound(context.Background(), round("chatty", ""), func(kind string, data []byte) {
+		events = append(events, kind+":"+string(data))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Contains(kinds, "progress:50%") {
-		t.Fatalf("events %v lack the harness progress event", kinds)
+	if !slices.Equal(events, []string{"progress:50%"}) {
+		t.Fatalf("events %v", events)
+	}
+	if _, err := u.RunRound(context.Background(), round("chatty", ""), nil); err != nil { // nil emit discards
+		t.Fatal(err)
 	}
 }
 
-func TestCancelReachesTheHarness(t *testing.T) {
-	started := make(chan struct{})
-	var cause atomic.Value
+func TestContextReachesTheHarness(t *testing.T) {
+	stop := errors.New("stop")
 	reg := harness.NewRegistry()
 	register(t, reg, "slow", fn(func(ctx context.Context, _ harness.Request) (harness.Response, error) {
-		close(started)
 		<-ctx.Done()
-		cause.Store(context.Cause(ctx))
-		return harness.Response{}, ctx.Err()
+		return harness.Response{}, context.Cause(ctx)
 	}))
-	e := build(t, reg)
-	id, err := e.Submit(factory.Assign(orchestrator.Task{}, "slow"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-started
-	if err := e.Cancel(id); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	snap, err := e.Wait(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.State != orchestrator.StateCancelled || !errors.Is(cause.Load().(error), orchestrator.CauseCancelled) {
-		t.Fatalf("state %s cause %v", snap.State, cause.Load())
+	u := build(t, factory.Assembly{Harnesses: reg})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(stop)
+	if _, err := u.RunRound(ctx, round("slow", ""), nil); err != stop {
+		t.Fatalf("err %v, want the cause the harness saw", err)
 	}
 }
 
-func TestAssignDoesNotMutateTheTask(t *testing.T) {
-	meta := map[string]string{"k": "v"}
-	task := factory.Assign(orchestrator.Task{Meta: meta}, "a")
-	if _, leaked := meta[factory.HarnessKey]; leaked {
-		t.Fatal("Assign mutated the caller's Meta")
-	}
-	if task.Meta["k"] != "v" || task.Meta[factory.HarnessKey] != "a" {
-		t.Fatalf("meta %v", task.Meta)
-	}
-}
-
-func TestNilRegistry(t *testing.T) {
-	if _, err := factory.New(factory.Assembly{Workspace: fakeWorkspace{}}); err == nil {
+func TestNilRegistryFailsBuild(t *testing.T) {
+	if _, err := factory.Build(factory.Assembly{Workspace: fakeWorkspace{}}); err == nil {
 		t.Fatal("nil registry accepted")
+	}
+}
+
+func TestNilWorkspaceFailsBuild(t *testing.T) {
+	if _, err := factory.Build(factory.Assembly{Harnesses: harness.NewRegistry()}); err == nil {
+		t.Fatal("an assembly without a workspace was accepted")
 	}
 }

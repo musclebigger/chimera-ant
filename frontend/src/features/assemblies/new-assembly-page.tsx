@@ -19,25 +19,24 @@ import { cn } from "@/lib/utils"
 const steps = ["基本信息", "协作类型", "实例和结构"]
 
 /**
- * Creates an assembly in three steps: its name and workspace, how its agents
+ * Creates an assembly in three steps: its name, how its agents
  * collaborate, then its instances and the structure the type is built from.
  * The instances are configured afterwards, on the assembly's page.
  */
 export function NewAssemblyPage() {
   const [step, setStep] = useState(0)
   const [name, setName] = useState("")
-  const [workspace, setWorkspace] = useState("")
   const [spec, setSpec] = useState<Spec>()
   const create = useCreateAssembly()
   const navigate = useNavigate()
 
   const chooseType = (type: CollaborationType) => {
-    if (spec?.collaboration.type !== type) setSpec(newSpec("", type, collaborationTypes[type].starter))
+    if (spec?.collaboration.type !== type) setSpec(newSpec(type, collaborationTypes[type].starter))
   }
   const finish = () => {
     if (!spec) return
     create.mutate(
-      { name: name.trim(), spec: { ...spec, workspace: workspace.trim() } },
+      { name: name.trim(), spec },
       {
         onSuccess: (created) => navigate(`/assemblies/${created.id}`),
         onError: (error) => toast.error("新建失败", { description: error.message }),
@@ -81,15 +80,6 @@ export function NewAssemblyPage() {
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="名称" htmlFor="new-name">
               <Input id="new-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-            </Field>
-            <Field label="Workspace" htmlFor="new-workspace" hint="agent 干活的目录，填绝对路径；也可以之后再填。">
-              <Input
-                id="new-workspace"
-                className="font-mono"
-                placeholder="D:/projects/my-repo"
-                value={workspace}
-                onChange={(e) => setWorkspace(e.target.value)}
-              />
             </Field>
           </CardContent>
         </Card>

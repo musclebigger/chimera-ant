@@ -2,6 +2,7 @@ package pi
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +40,50 @@ func TestConversation(t *testing.T) {
 	}
 }
 
+// TestReport feeds the lines of a real run that called a tool, trimmed, and
+// checks what is reported: the call, its result, then the reply. The tool's
+// result is reported once, though it also comes as a message.
+func TestReport(t *testing.T) {
+	var got []string
+	req := harness.Request{Events: func(ev harness.Event) { got = append(got, ev.Kind+" "+string(ev.Data)) }}
+	for _, line := range []string{
+		`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"run cat probe.txt"}]}}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Need use bash tool."},{"type":"toolCall","id":"call_00_h","name":"bash","arguments":{"command":"cat probe.txt"}}],"stopReason":"toolUse"}}`,
+		`{"type":"tool_execution_start","toolCallId":"call_00_h","toolName":"bash","args":{"command":"cat probe.txt"}}`,
+		`{"type":"tool_execution_end","toolCallId":"call_00_h","toolName":"bash","result":{"content":[{"type":"text","text":"PROBE-CONTENT-42\n"}]},"isError":false}`,
+		`{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_h","toolName":"bash","content":[{"type":"text","text":"PROBE-CONTENT-42\n"}],"isError":false}}`,
+		`{"type":"tool_execution_end","toolCallId":"call_01_w","toolName":"write","result":{"content":[{"type":"text","text":"EACCES"}]},"isError":true}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"PROBE-CONTENT-42"}],"stopReason":"stop"}}`,
+		`not json`,
+	} {
+		report(req, []byte(line))
+	}
+	want := []string{
+		`tool {"id":"call_00_h","name":"bash","input":{"command":"cat probe.txt"}}`,
+		`tool.result {"id":"call_00_h","name":"bash","output":"PROBE-CONTENT-42\n"}`,
+		`tool.result {"id":"call_01_w","name":"write","output":"EACCES","error":true}`,
+		`text PROBE-CONTENT-42`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events:\n  got  %q\n  want %q", got, want)
+	}
+}
+
+func TestModelsDeclareTheOutputCap(t *testing.T) {
+	for maxTokens, want := range map[int]string{
+		0:     `"models":[{"id":"m"}]`,
+		65536: `"models":[{"id":"m","maxTokens":65536}]`,
+	} {
+		data, err := Harness{Model: "m", MaxTokens: maxTokens}.models()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("max tokens %d: models.json %s, want %s", maxTokens, data, want)
+		}
+	}
+}
+
 func TestFinalReply(t *testing.T) {
 	stream := strings.Join([]string{
 		`{"type":"session","version":3}`,
@@ -61,6 +106,13 @@ func TestFinalReplyError(t *testing.T) {
 	stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 unauthorized"}}`
 	if _, err := finalReply([]byte(stream)); err == nil || !strings.Contains(err.Error(), "401 unauthorized") {
 		t.Fatalf("err %v, want the model error", err)
+	}
+}
+
+func TestFinalReplyCutOff(t *testing.T) {
+	stream := `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"half an ans"}],"stopReason":"length"}}`
+	if _, err := finalReply([]byte(stream)); !errors.Is(err, harness.ErrPermanent) || !strings.Contains(err.Error(), "cut off") {
+		t.Fatalf("err %v, want a permanent failure saying the reply was cut off", err)
 	}
 }
 

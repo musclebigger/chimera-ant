@@ -8,9 +8,8 @@ import { instanceAdded, instanceRemoved, instanceRenamed, structure } from "@/fe
 const newHarness = (): HarnessSpec => ({ kind: "", credential: "", model: "", policy: {} })
 
 /** A spec of the given collaboration type, with an unconfigured instance per name, the first being the entry. */
-export function newSpec(workspace: string, type: CollaborationType, names: string[]): Spec {
+export function newSpec(type: CollaborationType, names: string[]): Spec {
   return {
-    workspace,
     collaboration: structure(type, names),
     harnesses: Object.fromEntries(names.map((name) => [name, newHarness()])),
   }

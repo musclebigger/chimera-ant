@@ -31,7 +31,6 @@ func TestE2EDraftTestPublish(t *testing.T) {
 	// Only an agent given the prompt knows the codeword.
 	f.putPrompt("test/codeword", "Your codeword is ZEBRA-42.")
 	a := f.createAssembly(spec{
-		Workspace:     f.workspace,
 		Collaboration: collaborationSpec{Type: "solo", Entry: "worker"},
 		Harnesses: map[string]harnessSpec{
 			"worker": {

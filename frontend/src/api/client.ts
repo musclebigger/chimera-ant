@@ -1,4 +1,14 @@
-import type { Assembly, Fragment, Kind, Spec, TestRun } from "@/api/types"
+import type {
+  Assembly,
+  Deployment,
+  DeploymentFile,
+  DeploymentTree,
+  Fragment,
+  Kind,
+  Spec,
+  Task,
+  TestRun,
+} from "@/api/types"
 
 /** An error answered by the API. */
 export class ApiError extends Error {
@@ -53,14 +63,33 @@ export const api = {
 
   testRuns: (assembly: string) => request<TestRun[]>("GET", `/test-runs?assembly=${assembly}`),
   testRun: (id: string) => request<TestRun>("GET", `/test-runs/${id}`),
-  startTestRun: (assembly: string, harness: string, input: string, timeoutSeconds: number) =>
+  startTestRun: (assembly: string, workspace: string, harness: string, input: string, timeoutSeconds: number) =>
     request<TestRun>("POST", `/assemblies/${assembly}/test-runs`, {
+      workspace,
       harness,
       input,
       timeout_seconds: timeoutSeconds,
     }),
   cancelTestRun: (id: string) => request<void>("POST", `/test-runs/${id}/cancel`),
+  deleteTestRun: (id: string) => request<void>("DELETE", `/test-runs/${id}`),
 
   /** The URL of a test run's server-sent event stream. */
   testRunEventsURL: (id: string) => `/api/test-runs/${id}/events`,
+
+  deployments: () => request<Deployment[]>("GET", "/deployments"),
+  deployment: (id: string) => request<Deployment>("GET", `/deployments/${id}`),
+  createDeployment: (name: string, assembly: string, workspace: string) =>
+    request<Deployment>("POST", "/deployments", { name, assembly, workspace }),
+  deleteDeployment: (id: string) => request<void>("DELETE", `/deployments/${id}`),
+  tasks: (deployment: string) => request<Task[]>("GET", `/deployments/${deployment}/tasks`),
+  task: (deployment: string, id: string) => request<Task>("GET", `/deployments/${deployment}/tasks/${id}`),
+  submitTask: (deployment: string, harness: string, input: string, timeoutSeconds: number) =>
+    request<Task>("POST", `/deployments/${deployment}/tasks`, { harness, input, timeout_seconds: timeoutSeconds }),
+  cancelTask: (deployment: string, id: string) => request<void>("POST", `/deployments/${deployment}/tasks/${id}/cancel`),
+  /** The URL of a task's server-sent event stream. */
+  taskEventsURL: (deployment: string, id: string) => `/api/deployments/${deployment}/tasks/${id}/events`,
+  files: (deployment: string, tree: DeploymentTree) =>
+    request<DeploymentFile[]>("GET", `/deployments/${deployment}/files/${tree}`),
+  file: (deployment: string, tree: DeploymentTree, name: string) =>
+    request<DeploymentFile>("GET", `/deployments/${deployment}/files/${tree}/${path(name)}`),
 }

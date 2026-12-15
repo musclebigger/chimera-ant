@@ -32,6 +32,10 @@ type Harness struct {
 	// Direct reaches BaseURL without the HTTP(S) proxy of the environment
 	// (see harness.BypassProxy).
 	Direct bool
+	// MaxTokens caps the tokens of one model reply, thinking and tool calls
+	// included. 0 leaves pi's default, 16384, which a reply writing a long
+	// file in one tool call can exceed.
+	MaxTokens int
 }
 
 var _ harness.Harness = Harness{}
@@ -98,14 +102,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 			return harness.Response{}, err
 		}
 	}
-	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) {
-		var ev event
-		if json.Unmarshal(line, &ev) == nil && ev.Type == "message_end" && ev.Message.Role == "assistant" {
-			if text := ev.text(); text != "" {
-				req.Emit(harness.EventText, []byte(text))
-			}
-		}
-	})
+	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) { report(req, line) })
 	if err != nil {
 		return harness.Response{}, err
 	}
@@ -120,30 +117,79 @@ func (h Harness) models() ([]byte, error) {
 	if api == "" {
 		api = "openai-completions"
 	}
+	model := map[string]any{"id": h.Model}
+	if h.MaxTokens > 0 {
+		model["maxTokens"] = h.MaxTokens
+	}
 	return json.Marshal(map[string]any{
 		"providers": map[string]any{
 			provider: map[string]any{
 				"baseUrl": h.BaseURL,
 				"api":     api,
 				"apiKey":  keyEnv,
-				"models":  []map[string]string{{"id": h.Model}},
+				"models":  []map[string]any{model},
 			},
 		},
 	})
+}
+
+// report reports one line of the `--mode json` stream as it comes: the text
+// and the tool calls of each assistant message, and the result of each tool
+// call as its execution ends.
+func report(req harness.Request, line []byte) {
+	var ev event
+	if json.Unmarshal(line, &ev) != nil {
+		return
+	}
+	switch {
+	case ev.Type == "message_end" && ev.Message.Role == "assistant":
+		if text := ev.text(); text != "" {
+			req.Emit(harness.EventText, []byte(text))
+		}
+		for _, c := range ev.Message.Content {
+			if c.Type == "toolCall" {
+				req.EmitToolCall(harness.ToolCall{ID: c.ID, Name: c.Name, Input: c.Arguments})
+			}
+		}
+	case ev.Type == "tool_execution_end":
+		var output strings.Builder
+		for _, c := range ev.Result.Content {
+			if c.Type == "text" {
+				output.WriteString(c.Text)
+			}
+		}
+		req.EmitToolResult(harness.ToolResult{ID: ev.ToolCallID, Name: ev.ToolName, Output: output.String(), Error: ev.IsError})
+	}
 }
 
 // event is the part of a `--mode json` line this harness reads.
 type event struct {
 	Type    string `json:"type"`
 	Message struct {
-		Role    string `json:"role"`
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
+		Role    string    `json:"role"`
+		Content []content `json:"content"`
+		// StopReason and ErrorMessage say how an assistant message ended.
 		StopReason   string `json:"stopReason"`
 		ErrorMessage string `json:"errorMessage"`
 	} `json:"message"`
+	// A tool_execution_end event names the call and holds its result.
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	Result     struct {
+		Content []content `json:"content"`
+	} `json:"result"`
+	IsError bool `json:"isError"`
+}
+
+// content is a part of a message or of a tool's result: text, or in an
+// assistant message also a tool call.
+type content struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+	// A toolCall part names the call and holds its arguments.
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 // finalReply extracts the text of the last assistant message from the event
@@ -170,6 +216,10 @@ func finalReply(stream []byte) (harness.Response, error) {
 	switch last.Message.StopReason {
 	case "error", "aborted":
 		return harness.Response{}, errors.New("pi: " + last.Message.StopReason + ": " + last.Message.ErrorMessage)
+	case "length":
+		// A reply cut off at the model's output limit is not the agent's
+		// answer, and asking the same again cuts it off the same way.
+		return harness.Response{}, fmt.Errorf("pi: the reply was cut off at the model's output limit: %w", harness.ErrPermanent)
 	}
 	return harness.Response{Output: []byte(last.text())}, nil
 }

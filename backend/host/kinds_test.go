@@ -23,6 +23,18 @@ func TestKindsTakeTheCredential(t *testing.T) {
 	}
 }
 
+func TestPiMaxTokens(t *testing.T) {
+	pk := builtinKinds()["pi"]
+	if h := pk.build(credential{}, "m", map[string]string{"max_tokens": "65536"}).(pi.Harness); h.MaxTokens != 65536 {
+		t.Errorf("max_tokens 65536 built %+v", h)
+	}
+	for value, ok := range map[string]bool{"65536": true, "0": false, "-1": false, "lots": false} {
+		if err := pk.check("max_tokens", value); (err == nil) != ok {
+			t.Errorf("max_tokens %q: %v", value, err)
+		}
+	}
+}
+
 func TestCredentialsReadDirect(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{

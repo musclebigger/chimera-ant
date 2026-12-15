@@ -1,7 +1,7 @@
 // Command host is the fuwalls backend service: it stores orchestration
-// assemblies and prompt fragments, test-runs draft assemblies in a private
-// copy of their workspace, and publishes them. It serves a JSON API on a
-// local address.
+// assemblies and prompt fragments, test-runs draft assemblies in a copy of a
+// workspace, keeping what each run leaves, and publishes them. It serves a
+// JSON API on a local address.
 package main
 
 import (
@@ -26,7 +26,7 @@ func main() {
 }
 
 // run serves until interrupted, then stops taking requests and lets every
-// test run still going cancel and clean up.
+// test run and deployment task still going cancel and wind down.
 func run(addr, data string) error {
 	s, err := newServer(data, builtinKinds())
 	if err != nil {
@@ -53,5 +53,5 @@ func run(addr, data string) error {
 	log.Print("stopping")
 	wind, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return errors.Join(srv.Shutdown(wind), s.runs.shutdown(wind))
+	return errors.Join(srv.Shutdown(wind), s.shutdown(wind))
 }

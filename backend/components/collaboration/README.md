@@ -73,7 +73,7 @@ type Round struct {
 go test ./...
 ```
 
-测试用一个按脚本回复的假 `Rounds`，不需要编排层和真实的 agent。
+测试用一个按脚本回复的假 `Rounds`，不需要调度引擎和真实的 agent。
 
 ## 目录
 

@@ -17,7 +17,6 @@ import {
 const harness = (): HarnessSpec => ({ kind: "pi", credential: "c", model: "m", policy: {} })
 
 const team = (): Spec => ({
-  workspace: "/w",
   collaboration: { type: "custom", entry: "boss", links: { boss: ["a", "b"], b: ["a"] } },
   harnesses: { boss: harness(), a: harness(), b: harness() },
 })
@@ -36,21 +35,21 @@ describe("spec edits", () => {
   })
 
   it("fills in what the API omits", () => {
-    const spec = normalizeSpec({ workspace: "", harnesses: null } as unknown as Spec)
+    const spec = normalizeSpec({ harnesses: null } as unknown as Spec)
     expect(spec.harnesses).toEqual({})
     expect(spec.collaboration).toEqual({ type: "" })
-    const withPolicy = normalizeSpec({ workspace: "", harnesses: { x: { kind: "", credential: "", model: "" } } } as unknown as Spec)
+    const withPolicy = normalizeSpec({ harnesses: { x: { kind: "", credential: "", model: "" } } } as unknown as Spec)
     expect(withPolicy.harnesses.x.policy).toEqual({})
   })
 
   it("starts a spec of a collaboration type", () => {
-    const spec = newSpec("/w", "supervisor", ["lead", "w"])
+    const spec = newSpec("supervisor", ["lead", "w"])
     expect(Object.keys(spec.harnesses)).toEqual(["lead", "w"])
     expect(spec.collaboration).toEqual({ type: "supervisor", entry: "lead" })
   })
 
   it("adds instances under free names, fitting them into the collaboration", () => {
-    const spec = addHarness(addHarness(newSpec("/w", "hierarchy", ["lead"])))
+    const spec = addHarness(addHarness(newSpec("hierarchy", ["lead"])))
     expect(Object.keys(spec.harnesses)).toEqual(["lead", "agent-1", "agent-2"])
     expect(freeName(spec)).toBe("agent-3")
     expect(spec.collaboration.parents).toEqual({ "agent-1": "lead", "agent-2": "lead" })

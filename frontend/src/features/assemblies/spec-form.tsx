@@ -45,27 +45,11 @@ export function SpecForm({
           <Field label="名称" htmlFor="spec-name">
             <Input id="spec-name" value={name} onChange={(e) => onNameChange(e.target.value)} />
           </Field>
-          <Field label="Workspace" htmlFor="spec-workspace" hint="agent 干活的目录，填绝对路径。">
-            <Input
-              id="spec-workspace"
-              className="font-mono"
-              placeholder="D:/projects/my-repo"
-              value={spec.workspace}
-              onChange={(e) => onSpecChange({ ...spec, workspace: e.target.value })}
-            />
-          </Field>
-          <Field label="并发上限" htmlFor="spec-concurrency" hint="同时干活的任务数，0 表示默认（4）">
+          <Field label="并发上限" htmlFor="spec-concurrency" hint="一次协作里最多同时运行几轮，0 表示默认（4）">
             <CountInput
               id="spec-concurrency"
               value={spec.concurrency}
               onChange={(concurrency) => onSpecChange({ ...spec, concurrency })}
-            />
-          </Field>
-          <Field label="最多尝试次数" htmlFor="spec-attempts" hint="失败后最多尝试几次，0 表示默认（1，不重试）">
-            <CountInput
-              id="spec-attempts"
-              value={spec.max_attempts}
-              onChange={(max_attempts) => onSpecChange({ ...spec, max_attempts })}
             />
           </Field>
           <Field

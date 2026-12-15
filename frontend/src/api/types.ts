@@ -50,9 +50,8 @@ export interface CollaborationSpec {
 }
 
 export interface Spec {
-  workspace: string
+  /** How many rounds of a collaboration may run at once. */
   concurrency?: number
-  max_attempts?: number
   /** How many times the agents of one collaboration may run in all. */
   max_rounds?: number
   collaboration: CollaborationSpec
@@ -77,16 +76,11 @@ export interface Kind {
   options: string[]
 }
 
-export type TaskState =
-  | "unknown"
-  | "queued"
-  | "running"
-  | "paused"
-  | "settling"
-  | "succeeded"
-  | "failed"
-  | "timed_out"
-  | "cancelled"
+/**
+ * The state of a run (a test run, or a deployment's task, which is queued
+ * until its turn), and of a round of its collaboration.
+ */
+export type RunState = "unknown" | "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled"
 
 export interface Change {
   path: string
@@ -100,10 +94,12 @@ export interface Change {
 export interface TestRun {
   id: string
   assembly: string
+  /** The absolute path of the directory the run copied. */
+  workspace: string
   /** The instance the input went to. */
   harness: string
   input: string
-  state: TaskState
+  state: RunState
   output: string
   error?: string
   changes: Change[]
@@ -113,8 +109,49 @@ export interface TestRun {
   ended_at?: string
 }
 
+/** A published assembly put in a place of its own, where tasks run on it one after another. */
+export interface Deployment {
+  id: string
+  name: string
+  /** The published assembly it runs. */
+  assembly: string
+  /** The directory its workspace was copied from, if any. */
+  workspace?: string
+  created_at: string
+}
+
+/** A collaboration run in a deployment, on the warehouses earlier tasks left. */
+export interface Task {
+  id: string
+  deployment: string
+  /** The instance the input went to. */
+  harness: string
+  input: string
+  timeout_seconds?: number
+  state: RunState
+  output: string
+  error?: string
+  queued_at: string
+  started_at?: string
+  ended_at?: string
+}
+
+/** The trees of a deployment's place that can be looked into. */
+export type DeploymentTree = "warehouses" | "workspace"
+
+/** A file in a tree of a deployment; text is there for a text file when the file is read. */
+export interface DeploymentFile {
+  path: string
+  size: number
+  modified: string
+  text?: string
+}
+
 export interface RunEvent {
+  /** The run's ID for an event of its collaboration, a round's ID for an event of the round. */
   task: string
+  /** The agent taking the round, for an event of a round. */
+  agent?: string
   kind: string
   data?: string
   time: string

@@ -3,12 +3,12 @@ go 1.26
 use (
 	./components/collaboration
 	./components/harness
-	./components/orchestrator
 	./components/permission
 	./components/prompt
 	./components/workspace
 	./factory
 	./host
+	./runner
 )
 
 // The modules require each other at v0.0.0. Once an outside module is in the
@@ -17,8 +17,8 @@ replace (
 	collaboration v0.0.0 => ./components/collaboration
 	factory v0.0.0 => ./factory
 	harness v0.0.0 => ./components/harness
-	orchestrator v0.0.0 => ./components/orchestrator
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
+	runner v0.0.0 => ./runner
 	workspace v0.0.0 => ./components/workspace
 )

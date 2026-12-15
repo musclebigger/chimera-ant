@@ -2,16 +2,16 @@
 
 ## backend
 
-Go 后端分三层：底层是互不依赖的 **components**；中间的 **factory** 把它们组装成一套能跑的 agent 编排；最上层的 **host** 是后端服务，按存储的配置调用 factory，提供组装的草稿、测试运行和发布。每一层都是独立的 Go module，由 `backend/go.work` 串起来。
+Go 后端分四层：底层是互不依赖的 **components**；**factory** 把它们组装成一个能运行 agent 的 Unit；**runner** 执行 Unit 的协作，把每一轮跑起来；最上层的 **host** 是后端服务，按存储的配置调用 factory 和 runner，提供组装的草稿、测试运行、发布和部署。每一层都是独立的 Go module，由 `backend/go.work` 串起来。
 
 ```
 backend/
 ├── go.work
 ├── host/               后端服务
+├── runner/             运行层
 ├── factory/            组装层
 └── components/
     ├── collaboration/
-    ├── orchestrator/
     ├── harness/
     ├── prompt/
     ├── permission/
@@ -20,10 +20,10 @@ backend/
 
 | 目录 | 职责 | 依赖 |
 |---|---|---|
-| [host](backend/host/) | 后端服务：组装的草稿、测试运行、发布，HTTP 接口 | factory、全部 components |
-| [factory](backend/factory/) | 组装：把各个 component 组装成一套能跑的编排 | 全部 components |
+| [host](backend/host/) | 后端服务：组装的草稿、测试运行、发布、部署，HTTP 接口 | runner、factory、全部 components |
+| [runner](backend/runner/) | 运行：执行 Unit 的协作，每一轮立即开跑，限制同时运行的轮次，写权限冲突时按先后排队，支持取消和超时，不重试 | factory、collaboration、permission |
+| [factory](backend/factory/) | 组装：把各个 component 组装成一个能运行 agent 的 Unit，不管调度 | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：agent 之间按协作风格（消息、接力、群聊、总线）一轮轮配合，直到回答用户；A2A 消息模型 | A2A 官方 Go SDK |
-| [components/orchestrator](backend/components/orchestrator/) | 编排：并发、准入排队、重试、暂停、超时、触发器、跨任务、持久化 | 仅标准库 |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
 | [components/prompt](backend/components/prompt/) | system prompt 管理：片段加载与按序拼接 | 仅标准库 |
 | [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能联系谁（能力模型） | 仅标准库 |
@@ -44,8 +44,8 @@ components 之间互不依赖，只在 factory 里组装到一起。host 是唯�
 对每个 module 分别执行，例如：
 
 ```sh
-cd backend/components/orchestrator && go test ./...
 cd backend/components/collaboration && go test ./...
-cd backend/factory && go test -skip E2E ./...
+cd backend/factory && go test ./...
+cd backend/runner && go test -skip E2E ./...
 cd backend/host && go test -skip E2E ./...
 ```

@@ -1,6 +1,6 @@
 # harness
 
-harness 的管理层：定义所有 harness 都要实现的统一接口，存放各种 harness 的适配器，并提供一个按名字登记和取用 harness 实例的注册表。只依赖 Go 标准库，不知道编排层、workspace 和权限的存在。
+harness 的管理层：定义所有 harness 都要实现的统一接口，存放各种 harness 的适配器，并提供一个按名字登记和取用 harness 实例的注册表。只依赖 Go 标准库，不知道调度、workspace 和权限的存在。
 
 ## 统一接口
 
@@ -17,7 +17,15 @@ type Harness interface {
 - `req.Conversation`：会话是丢弃、保留还是接着上次的继续，见下文。
 
 三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。
-- `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器把模型写出的文字（每条 assistant 消息）以 `harness.EventText`（`"text"`）事件实时上报，不上报 CLI 的原始输出。
+- `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器不上报 CLI 的原始输出，而是把其中有意义的部分整理成这几种事件实时上报：
+
+  | 事件 | 内容 |
+  |---|---|
+  | `harness.EventText`（`"text"`） | 模型写出的文字，每条 assistant 消息一条 |
+  | `harness.EventTool`（`"tool"`） | agent 调用了一个工具（执行命令、读写文件等），数据是 `harness.ToolCall` 的 JSON：`id`、`name`、`input`（agent 给的参数） |
+  | `harness.EventToolResult`（`"tool.result"`） | 工具返回的结果，数据是 `harness.ToolResult` 的 JSON：`id`（对应哪次调用）、`name`、`output`、`error`；输出超过 `harness.MaxToolOutput`（4000 字节）时截断，`truncated` 是省略的字节数 |
+
+  工具事件用 `req.EmitToolCall` 和 `req.EmitToolResult` 上报，截断由它们统一处理。pi 和 Claude Code 上报工具事件；Codex 目前只上报文字：它在 Windows 上的沙箱不让它执行任何命令，还没法按真实输出实现。
 - 返回 `error` 表示这次运行失败；用 `%w` 包上 `ErrPermanent`，表示重试也没用。
 - `ctx` 结束后必须尽快返回。
 
@@ -56,7 +64,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 |---|---|
 | `harness/claudecode` | Claude Code CLI（`claude -p`），对接 Anthropic 兼容的接口；system prompt 通过 `--append-system-prompt-file` 追加 |
 | `harness/codex` | Codex CLI（`codex exec`），对接 OpenAI 兼容的接口；`CODEX_HOME` 放在执行环境的私有空间里，不读写用户自己的 Codex 配置；system prompt 作为 `developer_instructions` 追加；`Sandbox` 字段选 Codex 自带沙箱的模式（写进配置的 `sandbox_mode`），默认只读，要让它写文件需改成 `workspace-write` |
-| `harness/pi` | pi coding agent（`pi -p --mode json`），`API` 字段选接口协议（OpenAI / Anthropic / Google）；配置目录放在执行环境的私有空间里，不读写用户自己的 pi 配置，key 只通过环境变量传入、不落盘；system prompt 通过 `--append-system-prompt` 追加 |
+| `harness/pi` | pi coding agent（`pi -p --mode json`），`API` 字段选接口协议（OpenAI / Anthropic / Google）；`MaxTokens` 是模型单条回复（思考和工具调用都算在内）最多输出多少 token，不填时是 pi 的默认值 16384，agent 在一次工具调用里写一个长文件就可能超出，回复被截断时这一轮失败；配置目录放在执行环境的私有空间里，不读写用户自己的 pi 配置，key 只通过环境变量传入、不落盘；system prompt 通过 `--append-system-prompt` 追加 |
 
 这些适配器都通过 stdin 传 prompt，system prompt 则写进执行环境的私有文件再交给 CLI，多行文本不会被 Windows 的 `.cmd` shim 转义坏。`ctx` 取消时会杀掉整个进程树，包括 Windows 上 npm shim 拉起的 node 子进程。
 
@@ -66,7 +74,7 @@ reg.Names() // ["claude-sonnet", "codex"]
 2. 只通过 `req.Env` 启动进程和读写文件；
 3. 用的时候配好实例，登记到注册表。
 
-factory 和编排层都不需要改。
+factory 和 runner 都不需要改。
 
 ## 目录
 

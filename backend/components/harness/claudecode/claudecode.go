@@ -91,39 +91,87 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 			return harness.Response{}, err
 		}
 	}
-	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, func(line []byte) {
-		if text := assistantText(line); text != "" {
-			req.Emit(harness.EventText, []byte(text))
-		}
-	})
+	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, reporter(req))
 	if err != nil {
 		return harness.Response{}, err
 	}
 	return finalResult(stdout)
 }
 
-// assistantText returns the text of an "assistant" stream-json event, or ""
-// for any other line.
-func assistantText(line []byte) string {
-	var ev struct {
-		Type    string `json:"type"`
-		Message struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &ev) != nil || ev.Type != "assistant" {
-		return ""
-	}
-	var text strings.Builder
-	for _, c := range ev.Message.Content {
-		if c.Type == "text" {
-			text.WriteString(c.Text)
+// reporter returns what reports each line of the stream-json output as it
+// comes: the text and the tool calls of each "assistant" event, and the tool
+// results a "user" event brings back, named after their calls.
+func reporter(req harness.Request) func(line []byte) {
+	names := map[string]string{} // tool call ID -> tool name
+	return func(line []byte) {
+		var ev struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+					// A tool_use part names the call and holds its input.
+					ID    string          `json:"id"`
+					Name  string          `json:"name"`
+					Input json.RawMessage `json:"input"`
+					// A tool_result part answers the call it names.
+					ToolUseID string          `json:"tool_use_id"`
+					Content   json.RawMessage `json:"content"`
+					IsError   bool            `json:"is_error"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &ev) != nil {
+			return
+		}
+		switch ev.Type {
+		case "assistant":
+			var text strings.Builder
+			for _, c := range ev.Message.Content {
+				if c.Type == "text" {
+					text.WriteString(c.Text)
+				}
+			}
+			if t := strings.TrimSpace(text.String()); t != "" {
+				req.Emit(harness.EventText, []byte(t))
+			}
+			for _, c := range ev.Message.Content {
+				if c.Type == "tool_use" {
+					names[c.ID] = c.Name
+					req.EmitToolCall(harness.ToolCall{ID: c.ID, Name: c.Name, Input: c.Input})
+				}
+			}
+		case "user":
+			for _, c := range ev.Message.Content {
+				if c.Type == "tool_result" {
+					req.EmitToolResult(harness.ToolResult{
+						ID: c.ToolUseID, Name: names[c.ToolUseID], Output: resultText(c.Content), Error: c.IsError,
+					})
+				}
+			}
 		}
 	}
-	return strings.TrimSpace(text.String())
+}
+
+// resultText returns the text of a tool_result's content: a string, or a list
+// of parts whose text parts are joined.
+func resultText(content json.RawMessage) string {
+	var s string
+	if json.Unmarshal(content, &s) == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	json.Unmarshal(content, &parts)
+	var text strings.Builder
+	for _, p := range parts {
+		if p.Type == "text" {
+			text.WriteString(p.Text)
+		}
+	}
+	return text.String()
 }
 
 // finalResult extracts the reply from the last "result" event in the

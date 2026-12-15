@@ -14,12 +14,8 @@ import (
 	"strings"
 )
 
-var (
-	// ErrDenied: the action is not permitted.
-	ErrDenied = errors.New("permission: denied")
-	// ErrConflict: the access overlaps another running task's write access.
-	ErrConflict = errors.New("permission: conflicting access")
-)
+// ErrDenied: the action is not permitted.
+var ErrDenied = errors.New("permission: denied")
 
 // Access is a level of access to a path in a tree.
 type Access int

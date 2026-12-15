@@ -3,12 +3,12 @@ package factory_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"factory"
 	"harness"
-	"orchestrator"
 	"prompt"
 )
 
@@ -35,8 +35,7 @@ func TestSystemPromptBoundToInstance(t *testing.T) {
 	for _, name := range []string{"writer", "checker", "plain"} {
 		register(t, reg, name, showPrompt)
 	}
-	e := assemble(t, factory.Assembly{
-		Workspace: fakeWorkspace{},
+	u := build(t, factory.Assembly{
 		Harnesses: reg,
 		Prompts: library(t, map[string]string{
 			"roles/writer.md": "You write.",
@@ -47,19 +46,20 @@ func TestSystemPromptBoundToInstance(t *testing.T) {
 			"checker": {"rules/short"},
 		},
 	})
+	// The bound prompt comes first, then the collaboration guide.
 	for name, want := range map[string]string{
-		"writer":  "You write.\n\nBe brief.",
-		"checker": "Be brief.",
-		"plain":   "",
+		"writer":  "You write.\n\nBe brief.\n\n# Collaboration\n",
+		"checker": "Be brief.\n\n# Collaboration\n",
+		"plain":   "# Collaboration\n",
 	} {
-		if got := string(runOn(t, e, name, orchestrator.Task{}).Output); got != want {
-			t.Errorf("%s got system prompt %q, want %q", name, got, want)
+		if got := output(t, u, name); !strings.HasPrefix(got, want) {
+			t.Errorf("%s got system prompt %q, want it to start with %q", name, got, want)
 		}
 	}
 }
 
-func TestBindingToMissingFragmentFailsNew(t *testing.T) {
-	_, err := factory.New(factory.Assembly{
+func TestBindingToMissingFragmentFailsBuild(t *testing.T) {
+	_, err := factory.Build(factory.Assembly{
 		Workspace: fakeWorkspace{},
 		Harnesses: harness.NewRegistry(),
 		Prompts:   library(t, map[string]string{"a.md": "A"}),
@@ -70,8 +70,8 @@ func TestBindingToMissingFragmentFailsNew(t *testing.T) {
 	}
 }
 
-func TestBindingWithoutLibraryFailsNew(t *testing.T) {
-	_, err := factory.New(factory.Assembly{
+func TestBindingWithoutLibraryFailsBuild(t *testing.T) {
+	_, err := factory.Build(factory.Assembly{
 		Workspace: fakeWorkspace{},
 		Harnesses: harness.NewRegistry(),
 		Bind:      map[string][]string{"x": {"a"}},

@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,16 +11,14 @@ import (
 	"prompt"
 )
 
-// spec describes an orchestration: the workspace its agents share, the agent
-// instances, each with its model, system prompt, warehouse and permissions,
-// and how they collaborate.
+// spec describes an orchestration: the agent instances, each with its
+// model, system prompt, warehouse and permissions, and how they collaborate.
+// It says nothing of where the agents work: paths in it are relative to the
+// workspace a run gives them.
 type spec struct {
-	// Workspace is the absolute path of the directory the agents work in.
-	Workspace string `json:"workspace"`
-	// Concurrency and MaxAttempts are the engine's, MaxRounds the
-	// assembly's; 0 keeps the default.
+	// Concurrency caps how many rounds of a collaboration run at once,
+	// MaxRounds how many it takes in all; 0 keeps the default.
 	Concurrency   int                    `json:"concurrency,omitempty"`
-	MaxAttempts   int                    `json:"max_attempts,omitempty"`
 	MaxRounds     int                    `json:"max_rounds,omitempty"`
 	Collaboration collaborationSpec      `json:"collaboration"`
 	Harnesses     map[string]harnessSpec `json:"harnesses"`
@@ -96,6 +92,22 @@ func (s spec) warehouses() []string {
 	return slices.Compact(out)
 }
 
+// instance returns the instance the input of a run goes to: name, or the
+// collaboration's entry for "". It fails for an unknown instance, and for ""
+// when the collaboration has no entry.
+func (s spec) instance(name string) (string, error) {
+	if name == "" {
+		name = s.Collaboration.Entry
+	}
+	if name == "" {
+		return "", fmt.Errorf("%w: the collaboration has no entry: choose the instance the input goes to", errInvalid)
+	}
+	if _, ok := s.Harnesses[name]; !ok {
+		return "", fmt.Errorf("%w: unknown instance %q", errInvalid, name)
+	}
+	return name, nil
+}
+
 // problems lists everything that keeps s from being assembled with the given
 // agent kinds, credentials and prompt fragments; nothing means it is ready.
 func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *prompt.Library) []string {
@@ -104,19 +116,8 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 		out = append(out, where+": "+fmt.Sprintf(format, args...))
 	}
 
-	switch info, err := os.Stat(s.Workspace); {
-	case s.Workspace == "":
-		add("workspace", "required")
-	case !filepath.IsAbs(s.Workspace):
-		add("workspace", "must be an absolute path")
-	case err != nil || !info.IsDir():
-		add("workspace", "%q is not a directory", s.Workspace)
-	}
 	if s.Concurrency < 0 {
 		add("concurrency", "must not be negative")
-	}
-	if s.MaxAttempts < 0 {
-		add("max_attempts", "must not be negative")
 	}
 	if s.MaxRounds < 0 {
 		add("max_rounds", "must not be negative")
@@ -156,8 +157,14 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			add(at+".model", "required")
 		}
 		for _, opt := range slices.Sorted(maps.Keys(h.Options)) {
-			if ok && !slices.Contains(k.Options, opt) {
+			switch {
+			case !ok:
+			case !slices.Contains(k.Options, opt):
 				add(at+".options", "%q is not an option of %s", opt, h.Kind)
+			case k.check != nil:
+				if err := k.check(opt, h.Options[opt]); err != nil {
+					add(at+".options."+opt, "%v", err)
+				}
 			}
 		}
 		for _, f := range h.Prompt {

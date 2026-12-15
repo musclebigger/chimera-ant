@@ -78,31 +78,3 @@ func TestCheckContact(t *testing.T) {
 		t.Fatal("an empty policy may contact")
 	}
 }
-
-func TestLeases(t *testing.T) {
-	l := permission.NewLeases()
-	if err := l.Acquire("a", grants(t, "src", w)); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.Acquire("b", grants(t, "docs", w)); err != nil {
-		t.Fatal(err)
-	}
-	err := l.Acquire("c", grants(t, ".", w))
-	var conflict *permission.ConflictError
-	if !errors.As(err, &conflict) || !errors.Is(err, permission.ErrConflict) {
-		t.Fatalf("writing over two writers: %v", err)
-	}
-	if !slices.Equal(conflict.Holders, []string{"a", "b"}) {
-		t.Fatalf("holders %v, want [a b]", conflict.Holders)
-	}
-	if err := l.Acquire("c", grants(t, "src", r)); err != nil {
-		t.Fatalf("reading beside a writer: %v", err)
-	}
-	if err := l.Acquire("d", grants(t, "src/auth", w)); !errors.Is(err, permission.ErrConflict) {
-		t.Fatalf("writing within a writer's lease: %v", err)
-	}
-	l.Release("a")
-	if err := l.Acquire("d", grants(t, "src/auth", w)); err != nil {
-		t.Fatalf("after the writer released: %v", err)
-	}
-}

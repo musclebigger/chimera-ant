@@ -7,7 +7,6 @@ import (
 
 	"factory"
 	"harness"
-	"orchestrator"
 	"permission"
 )
 
@@ -36,22 +35,21 @@ func TestOwnWarehouseAndGrantedOnes(t *testing.T) {
 		Files:      permission.Grants{{Path: "src", Access: write}},
 		Warehouses: permission.Grants{{Path: "theirs", Access: read}},
 	}
-	e := assemble(t, factory.Assembly{
-		Workspace:  fakeWorkspace{},
+	u := build(t, factory.Assembly{
 		Harnesses:  reg,
 		Warehouses: map[string]string{"mounts": "mine", "dirs": "mine", "prompt": "mine"},
 		Policies:   map[string]permission.Policy{"mounts": policy, "dirs": policy, "prompt": policy},
 	})
-	if got, want := output(t, e, "mounts"), "rw:src rw:"+wh+":mine ro:"+wh+":theirs"; got != want {
+	if got, want := output(t, u, "mounts"), "rw:src rw:"+wh+":mine ro:"+wh+":theirs"; got != want {
 		t.Fatalf("mounts %q, want %q", got, want)
 	}
 	// The harness learns where the warehouses are, as the environment locates
 	// them, so that it can let its agent reach them.
-	if got, want := output(t, e, "dirs"), "rw:/"+wh+"/mine ro:/"+wh+"/theirs"; got != want {
+	if got, want := output(t, u, "dirs"), "rw:/"+wh+"/mine ro:/"+wh+"/theirs"; got != want {
 		t.Fatalf("dirs %q, want %q", got, want)
 	}
 	// The agent learns it too, and which warehouse is its own.
-	guide := output(t, e, "prompt")
+	guide := output(t, u, "prompt")
 	for _, want := range []string{
 		`/` + wh + `/mine — your own warehouse "mine", read-write`,
 		`/` + wh + `/theirs — warehouse "theirs", read-only`,
@@ -66,45 +64,18 @@ func TestOwnWarehouseAndGrantedOnes(t *testing.T) {
 func TestWarehouseGuideFollowsBoundPrompt(t *testing.T) {
 	reg := harness.NewRegistry()
 	register(t, reg, "agent", showPrompt)
-	e := assemble(t, factory.Assembly{
-		Workspace:  fakeWorkspace{},
+	u := build(t, factory.Assembly{
 		Harnesses:  reg,
 		Prompts:    library(t, map[string]string{"role.md": "You write."}),
 		Bind:       map[string][]string{"agent": {"role"}},
 		Warehouses: map[string]string{"agent": "mine"},
 	})
-	if got := output(t, e, "agent"); !strings.HasPrefix(got, "You write.\n\n# Warehouses\n") {
+	if got := output(t, u, "agent"); !strings.HasPrefix(got, "You write.\n\n# Warehouses\n") {
 		t.Fatalf("system prompt %q: want the bound prompt, then the warehouse guide", got)
 	}
 }
 
-func TestWarehouseWritersDoNotWait(t *testing.T) {
-	release := make(chan struct{})
-	started := make(chan struct{})
-	reg := harness.NewRegistry()
-	register(t, reg, "holder", fn(func(context.Context, harness.Request) (harness.Response, error) {
-		close(started)
-		<-release
-		return harness.Response{}, nil
-	}))
-	register(t, reg, "writer", showMounts)
-	e := assemble(t, factory.Assembly{
-		Workspace:  fakeWorkspace{},
-		Harnesses:  reg,
-		Warehouses: map[string]string{"holder": "busy"},
-		Policies:   map[string]permission.Policy{"writer": {Warehouses: permission.Grants{{Path: "busy", Access: write}}}},
-	}, orchestrator.WithConcurrency(2))
-	if _, err := e.Submit(factory.Assign(orchestrator.Task{ID: "holder"}, "holder")); err != nil {
-		t.Fatal(err)
-	}
-	<-started
-	defer close(release)
-	if got := output(t, e, "writer"); got != "rw:"+wh+":busy" {
-		t.Fatalf("writer mounts %q", got)
-	}
-}
-
-func TestMalformedWarehousesFailNew(t *testing.T) {
+func TestMalformedWarehousesFailBuild(t *testing.T) {
 	for name, a := range map[string]factory.Assembly{
 		"nested name":   {Warehouses: map[string]string{"x": "a/b"}},
 		"parent name":   {Warehouses: map[string]string{"x": ".."}},
@@ -113,7 +84,7 @@ func TestMalformedWarehousesFailNew(t *testing.T) {
 		"escaping path": {Policies: map[string]permission.Policy{"x": {Warehouses: permission.Grants{{Path: "../x", Access: read}}}}},
 	} {
 		a.Workspace, a.Harnesses = fakeWorkspace{}, harness.NewRegistry()
-		if _, err := factory.New(a); err == nil {
+		if _, err := factory.Build(a); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

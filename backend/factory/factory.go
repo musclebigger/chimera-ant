@@ -1,10 +1,14 @@
-// Package factory assembles the layers into a runnable orchestration: tasks
-// from the orchestrator run on harness instances from a registry, each run in
-// its own environment on the shared workspace, with the system prompt, the
-// warehouse and the permissions bound to its instance. Instances collaborate
-// by messaging each other (see Collaborate). It is the only place that knows
-// every layer, and it knows each harness only through the unified
+// Package factory assembles the components into a unit that runs agents:
+// harness instances from a registry, each run in its own environment on the
+// shared workspace, with the system prompt, the warehouse and the permissions
+// bound to its instance, working together as the assembly's team (see
+// Unit.Collaborate). It is the only place that knows every component it
+// assembles, and it knows each harness only through the unified
 // harness.Harness interface.
+//
+// How runs are scheduled — concurrency, retries, waiting for write access,
+// pausing, persistence — is not its concern: a unit runs what it is asked to,
+// when it is asked to.
 package factory
 
 import (
@@ -18,37 +22,23 @@ import (
 
 	"collaboration"
 	"harness"
-	"orchestrator"
 	"permission"
 	"prompt"
 	"workspace"
 )
-
-// HarnessKey is the Task.Meta key naming the registered harness a task runs on.
-const HarnessKey = "harness"
 
 // WarehouseTree is the workspace tree that warehouses are in, one directory
 // per warehouse. The workspace must provide it once any instance has or may
 // access a warehouse.
 const WarehouseTree = "warehouses"
 
-// Assign returns a copy of t that runs once on the harness registered as name.
-func Assign(t orchestrator.Task, name string) orchestrator.Task {
-	t.Meta = maps.Clone(t.Meta)
-	if t.Meta == nil {
-		t.Meta = map[string]string{}
-	}
-	t.Meta[HarnessKey] = name
-	return t
-}
-
-// Assembly lists the parts New puts together.
+// Assembly lists the parts Build puts together.
 type Assembly struct {
-	// Workspace is where every agent of the orchestration works. Required.
+	// Workspace is where every agent of the unit works. Required.
 	// Collaborations need it to keep scratch space (workspace.Setup.Home):
 	// each agent's conversation is kept there between its rounds.
 	Workspace workspace.Workspace
-	// Harnesses holds the harness instances tasks run on. Required.
+	// Harnesses holds the harness instances the unit runs. Required.
 	Harnesses *harness.Registry
 	// Prompts holds the prompt fragments that Bind refers to. Required when
 	// Bind is not empty.
@@ -65,13 +55,13 @@ type Assembly struct {
 	// runs. The instance has full access to it. Instances not listed have
 	// none.
 	Warehouses map[string]string
-	// Policies gives a harness instance, by registered name, what its tasks
-	// may do at run time, whom it may contact in a collaboration included. An
-	// instance without a policy can access no part of the workspace, no other
+	// Policies gives a harness instance, by registered name, what its runs
+	// may do, whom it may contact in a collaboration included. An instance
+	// without a policy can access no part of the workspace, no other
 	// warehouse, and contact no one.
 	Policies map[string]permission.Policy
 	// Style is how the instances work together in a collaboration (see
-	// Collaborate), and Topics are the topics of a collaboration.Bus.
+	// Unit.Collaborate), and Topics are the topics of a collaboration.Bus.
 	Style  collaboration.Style
 	Topics map[string]collaboration.Topic
 	// MaxRounds caps how many rounds the agents of one collaboration take in
@@ -79,23 +69,25 @@ type Assembly struct {
 	MaxRounds int
 }
 
-// New returns an orchestrator engine whose tasks run on the assembled
-// harnesses.
+// Unit is an assembly put together: it runs collaborations of its team, its
+// harness instances taking the rounds. It is safe for concurrent use.
+type Unit struct {
+	ws         workspace.Workspace
+	reg        *harness.Registry
+	prompts    map[string]string // harness name -> composed system prompt
+	team       collaboration.Team
+	warehouses map[string]string // harness name -> its own warehouse
+	policies   map[string]permission.Policy
+}
+
+// Build puts a together.
 //
-// Each task either names its harness (see Assign) or starts a collaboration
-// (see Collaborate); names are resolved when the task runs, so harnesses may
-// be registered after the engine is built. A task naming an unregistered
-// harness fails without retry. System prompts are composed and warehouses and
-// policies and the team validated here, once, so a binding to a missing
-// fragment, a malformed warehouse name, a malformed policy or a malformed
-// team fails New.
-//
-// A task whose workspace write access overlaps a running task's waits in the
-// queue until that task's run ends (see admission). Warehouse access never
-// makes a task wait: concurrent writers are the storage's concern. The
-// engine's admission belongs to the assembly: a WithAdmission among opts is
-// overridden.
-func New(a Assembly, opts ...orchestrator.Option) (*orchestrator.Engine, error) {
+// Instances are looked up by name when they run, so harnesses may be
+// registered after the unit is built. System prompts are composed and
+// warehouses, policies and the team validated here, once, so a binding to a
+// missing fragment, a malformed warehouse name, a malformed policy or a
+// malformed team fails Build.
+func Build(a Assembly) (*Unit, error) {
 	switch {
 	case a.Workspace == nil:
 		return nil, errors.New("factory: nil workspace")
@@ -145,58 +137,48 @@ func New(a Assembly, opts ...orchestrator.Option) (*orchestrator.Engine, error) 
 	if err := team.Validate(); err != nil {
 		return nil, fmt.Errorf("factory: %w", err)
 	}
-	b := &bridge{
+	return &Unit{
 		ws:         a.Workspace,
 		reg:        a.Harnesses,
 		prompts:    prompts,
 		team:       team,
 		warehouses: maps.Clone(a.Warehouses),
 		policies:   policies,
-		leases:     permission.NewLeases(),
+	}, nil
+}
+
+// Collaborate runs the collaboration with the given ID of the unit's team
+// (see collaboration.Team.Run): input goes, as a message from the user, to
+// the instance registered as entry, and the agents work on it together, their
+// rounds run through rounds, until entry answers. An entry not registered
+// fails with harness.ErrNotFound.
+func (u *Unit) Collaborate(ctx context.Context, id string, rounds collaboration.Rounds, emit func(kind string, data []byte), entry, input string) (string, error) {
+	if _, ok := u.reg.Get(entry); !ok {
+		return "", fmt.Errorf("factory: %w: %q", harness.ErrNotFound, entry)
 	}
-	return orchestrator.New(b, slices.Concat(opts, []orchestrator.Option{orchestrator.WithAdmission(admission{b})})...)
+	return u.team.Run(ctx, id, rounds, emit, entry, input)
 }
 
-// isWarehouseName reports whether w names a warehouse: one clean path element.
-func isWarehouseName(w string) bool {
-	return w != "" && w != "." && w != ".." && !strings.ContainsAny(w, `/\`)
-}
-
-// bridge adapts the assembly to the orchestrator's single Harness.
-type bridge struct {
-	ws         workspace.Workspace
-	reg        *harness.Registry
-	prompts    map[string]string // harness name -> composed system prompt
-	team       collaboration.Team
-	warehouses map[string]string // harness name -> its own warehouse
-	policies   map[string]permission.Policy
-	leases     *permission.Leases
-}
-
-func (b *bridge) Run(ctx context.Context, run orchestrator.Run) (orchestrator.Outcome, error) {
-	if entry, ok := run.Meta[collaborationKey]; ok {
-		return b.collaborate(ctx, run, entry)
-	}
-	return b.runAgent(ctx, run)
-}
-
-// runAgent runs a task once on the harness it names, in an environment
-// exposing what the harness's instance may access.
-func (b *bridge) runAgent(ctx context.Context, run orchestrator.Run) (orchestrator.Outcome, error) {
-	name := run.Meta[HarnessKey]
-	h, ok := b.reg.Get(name)
+// RunRound runs a round of a collaboration of the unit's team on the harness
+// instance registered as its agent, in an environment exposing what the
+// instance may access, keeping the agent's conversation in the workspace home
+// the round names, continued when the round says so, and telling the agent
+// its part in the collaboration. Progress the harness reports goes to emit,
+// which may be nil. An instance not registered fails with
+// harness.ErrNotFound; harness errors are returned as they are.
+func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(kind string, data []byte)) ([]byte, error) {
+	h, ok := u.reg.Get(r.Agent)
 	if !ok {
-		return orchestrator.Outcome{}, permanent{fmt.Errorf("factory: %w: %q", harness.ErrNotFound, name)}
+		return nil, fmt.Errorf("factory: %w: %q", harness.ErrNotFound, r.Agent)
 	}
-	files, warehouses := b.access(name)
+	files, warehouses := u.access(r.Agent)
 	warehouseMounts := mounts(WarehouseTree, warehouses)
-	home, isRound := run.Meta[homeKey]
-	env, err := b.ws.Open(ctx, workspace.Setup{
+	env, err := u.ws.Open(ctx, workspace.Setup{
 		Mounts: append(mounts("", files), warehouseMounts...),
-		Home:   home,
+		Home:   r.Conversation,
 	})
 	if err != nil {
-		return orchestrator.Outcome{}, fmt.Errorf("factory: open workspace: %w", err)
+		return nil, fmt.Errorf("factory: open workspace: %w", err)
 	}
 	defer env.Close()
 
@@ -205,27 +187,33 @@ func (b *bridge) runAgent(ctx context.Context, run orchestrator.Run) (orchestrat
 		dirs[i] = harness.Dir{Path: env.Locate(m.Tree, m.Path), Write: !m.ReadOnly}
 	}
 	req := harness.Request{
-		Input:        run.Input,
-		SystemPrompt: joinPrompts(b.prompts[name], warehouseGuide(b.warehouses[name], warehouseMounts, dirs)),
+		Input: []byte(r.Input),
+		SystemPrompt: joinPrompts(
+			u.prompts[r.Agent],
+			warehouseGuide(u.warehouses[r.Agent], warehouseMounts, dirs),
+			u.team.Guide(r.Agent, r.Entry),
+		),
 		Env:          env,
 		Dirs:         dirs,
-		Events:       func(ev harness.Event) { run.Emit(ev.Kind, ev.Data) },
+		Conversation: harness.Keep,
 	}
-	if isRound {
-		req.SystemPrompt = joinPrompts(req.SystemPrompt, b.team.Guide(name, run.Meta[entryKey]))
-		req.Conversation = harness.Keep
-		if _, ok := run.Meta[continueKey]; ok {
-			req.Conversation = harness.Continue
-		}
+	if r.Continue {
+		req.Conversation = harness.Continue
+	}
+	if emit != nil {
+		req.Events = func(ev harness.Event) { emit(ev.Kind, ev.Data) }
 	}
 	resp, err := h.Run(ctx, req)
 	if err != nil {
-		if errors.Is(err, harness.ErrPermanent) {
-			return orchestrator.Outcome{}, permanent{err}
-		}
-		return orchestrator.Outcome{}, err
+		return nil, err
 	}
-	return orchestrator.Succeeded(resp.Output), nil
+	return resp.Output, nil
+}
+
+// Files returns the workspace access of the rounds of the instance registered
+// as name: its policy's, normalized.
+func (u *Unit) Files(name string) permission.Grants {
+	return u.policies[name].Files
 }
 
 // joinPrompts joins the non-empty parts of a system prompt with blank lines.
@@ -239,12 +227,17 @@ func joinPrompts(parts ...string) string {
 	return strings.Join(kept, "\n\n")
 }
 
+// isWarehouseName reports whether w names a warehouse: one clean path element.
+func isWarehouseName(w string) bool {
+	return w != "" && w != "." && w != ".." && !strings.ContainsAny(w, `/\`)
+}
+
 // access returns what the instance registered as name may access: its policy's
 // workspace access, and its policy's warehouse access plus its own warehouse.
-func (b *bridge) access(name string) (files, warehouses permission.Grants) {
-	policy := b.policies[name]
+func (u *Unit) access(name string) (files, warehouses permission.Grants) {
+	policy := u.policies[name]
 	warehouses = slices.Clone(policy.Warehouses)
-	if own, ok := b.warehouses[name]; ok {
+	if own, ok := u.warehouses[name]; ok {
 		warehouses = append(warehouses, permission.Grant{Path: own, Access: permission.Write})
 	}
 	return policy.Files, warehouses
@@ -275,10 +268,3 @@ func depth(p string) int {
 	}
 	return strings.Count(p, "/") + 1
 }
-
-// permanent marks err as orchestrator.ErrPermanent without changing its text.
-type permanent struct{ error }
-
-func (p permanent) Unwrap() error { return p.error }
-
-func (p permanent) Is(target error) bool { return target == orchestrator.ErrPermanent }

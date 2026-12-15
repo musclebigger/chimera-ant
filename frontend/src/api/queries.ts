@@ -1,7 +1,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/api/client"
-import type { Spec } from "@/api/types"
+import type { DeploymentTree, Spec } from "@/api/types"
 
 const keys = {
   kinds: ["kinds"],
@@ -13,6 +13,12 @@ const keys = {
   problems: (id: string) => ["assemblies", id, "problems"],
   testRuns: (assembly: string) => ["test-runs", { assembly }],
   testRun: (id: string) => ["test-runs", id],
+  deployments: ["deployments"],
+  deployment: (id: string) => ["deployments", id],
+  tasks: (deployment: string) => ["deployments", deployment, "tasks"],
+  task: (deployment: string, id: string) => ["deployments", deployment, "tasks", id],
+  files: (deployment: string, tree: DeploymentTree) => ["deployments", deployment, "files", tree],
+  file: (deployment: string, tree: DeploymentTree, name: string) => ["deployments", deployment, "files", tree, name],
 }
 
 /** A draft's readiness depends on its spec and on the prompt fragments. */
@@ -66,11 +72,15 @@ export function useUpdateAssembly(id: string) {
   })
 }
 
+// An assembly goes with its test runs.
 export function useDeleteAssembly() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: api.deleteAssembly,
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.assemblies }),
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: keys.testRuns(id) })
+      return client.invalidateQueries({ queryKey: keys.assemblies })
+    },
   })
 }
 
@@ -85,11 +95,18 @@ export function usePublish(id: string) {
   })
 }
 
+interface TestRunRequest {
+  workspace: string
+  harness: string
+  input: string
+  timeoutSeconds: number
+}
+
 export function useStartTestRun(assembly: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ harness, input, timeoutSeconds }: { harness: string; input: string; timeoutSeconds: number }) =>
-      api.startTestRun(assembly, harness, input, timeoutSeconds),
+    mutationFn: ({ workspace, harness, input, timeoutSeconds }: TestRunRequest) =>
+      api.startTestRun(assembly, workspace, harness, input, timeoutSeconds),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.testRuns(assembly) }),
   })
 }
@@ -99,6 +116,85 @@ export function useCancelTestRun() {
   return useMutation({
     mutationFn: api.cancelTestRun,
     onSuccess: (_, id) => client.invalidateQueries({ queryKey: keys.testRun(id) }),
+  })
+}
+
+export function useDeleteTestRun(assembly: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: api.deleteTestRun,
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: keys.testRun(id) })
+      return client.invalidateQueries({ queryKey: keys.testRuns(assembly) })
+    },
+  })
+}
+
+export const useDeployments = () => useQuery({ queryKey: keys.deployments, queryFn: api.deployments })
+export const useDeployment = (id: string) =>
+  useQuery({ queryKey: keys.deployment(id), queryFn: () => api.deployment(id) })
+
+// While a task is queued or running, the tasks are refreshed every second.
+export const useTasks = (deployment: string) =>
+  useQuery({
+    queryKey: keys.tasks(deployment),
+    queryFn: () => api.tasks(deployment),
+    refetchInterval: (query) => (query.state.data?.some((t) => !t.ended_at) ? 1000 : false),
+  })
+export const useTask = (deployment: string, id: string) =>
+  useQuery({
+    queryKey: keys.task(deployment, id),
+    queryFn: () => api.task(deployment, id),
+    refetchInterval: (query) => (query.state.data?.ended_at ? false : 1000),
+  })
+
+export const useFiles = (deployment: string, tree: DeploymentTree) =>
+  useQuery({ queryKey: keys.files(deployment, tree), queryFn: () => api.files(deployment, tree) })
+export const useFile = (deployment: string, tree: DeploymentTree, name: string | undefined) =>
+  useQuery({
+    queryKey: keys.file(deployment, tree, name ?? ""),
+    queryFn: () => api.file(deployment, tree, name!),
+    enabled: !!name,
+  })
+
+export function useCreateDeployment() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ name, assembly, workspace }: { name: string; assembly: string; workspace: string }) =>
+      api.createDeployment(name, assembly, workspace),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.deployments }),
+  })
+}
+
+export function useDeleteDeployment() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: api.deleteDeployment,
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: keys.deployment(id) })
+      return client.invalidateQueries({ queryKey: keys.deployments, exact: true })
+    },
+  })
+}
+
+export function useSubmitTask(deployment: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ harness, input, timeoutSeconds }: { harness: string; input: string; timeoutSeconds: number }) =>
+      api.submitTask(deployment, harness, input, timeoutSeconds),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.tasks(deployment) }),
+  })
+}
+
+export function useCancelTask(deployment: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.cancelTask(deployment, id),
+    onSuccess: (_, id) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: keys.task(deployment, id) }),
+        client.invalidateQueries({ queryKey: keys.tasks(deployment), exact: true }),
+      ]),
   })
 }
 
