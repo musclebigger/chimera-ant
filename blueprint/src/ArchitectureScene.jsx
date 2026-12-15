@@ -144,7 +144,19 @@ function mountScene(host, onSelect) {
     if (hit) onSelect(targets.get(hit.object))
   })
 
+  // A pulse runs along the highlighted relation, so a run reads as something flowing through it.
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  let flow = null
+  let frame = 0
+  function animate(time) {
+    flow.pulse.position.copy(flow.curve.getPoint((time / 1500) % 1))
+    render()
+    frame = requestAnimationFrame(animate)
+  }
+
   function setSelection(scope, relation) {
+    cancelAnimationFrame(frame)
+    flow = null
     const relevant = modulesInScope(scope)
     const endpoints = new Set(relation ? [relation.from, relation.to] : [])
     const compareRuntimes = ['all', 'agents', 'knowledge'].includes(scope)
@@ -187,8 +199,15 @@ function mountScene(host, onSelect) {
       arrow.position.copy(curve.getPoint(0.91))
       arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction)
       edge.add(arrow)
+      if (!still) {
+        const pulse = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), new THREE.MeshBasicMaterial({ color: '#fffbe0' }))
+        edge.add(pulse)
+        flow = { curve, pulse }
+        frame = requestAnimationFrame(animate)
+      }
       const verb = relation.read ? 'Task Agents 读取知识' : relation.verb
-      tag.textContent = relation.action ? `action · ${relation.action.name} · ${verb}` : verb
+      // A caption, as a run step gives, says what passes along the relation this time.
+      tag.textContent = relation.caption ?? (relation.action ? `action · ${relation.action.name} · ${verb}` : verb)
       tag.style.setProperty('--relation-color', color)
       tagObject.position.copy(curve.getPoint(0.47))
       tagObject.position.y += 0.58
@@ -238,6 +257,7 @@ function mountScene(host, onSelect) {
     setSelection,
     setView,
     destroy() {
+      cancelAnimationFrame(frame)
       resize.disconnect()
       controls.dispose()
       dispose(scene)
@@ -279,7 +299,7 @@ export function ArchitectureScene({ scope, relation, onSelect, onClear }) {
         </div>}
       </div>
       <div className="scene-stage" ref={host} />
-      {!available && <p className="scene-fallback">此浏览器未能启动 WebGL。仍可在关系列表逐条查看原图关系。</p>}
+      {!available && <p className="scene-fallback">此浏览器未能启动 WebGL。仍可在关系列表逐条查看架构关系。</p>}
       <div className="viewport-footer">
         <span>{available ? '拖动旋转 · 滚轮缩放 · 右键平移' : '关系浏览可用'}</span>
         {relation && <button type="button" onClick={onClear}>清除场景高亮</button>}

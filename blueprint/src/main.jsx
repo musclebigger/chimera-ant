@@ -1,8 +1,9 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import originalFile from '../architecture.drawio?url'
 import { ArchitectureScene } from './ArchitectureScene'
-import { connections, covers, markersOf, modules, modulesInScope, places, regions, relationshipTypes, scopes } from './map'
+import { SandboxPanel } from './Sandbox'
+import { tasks } from './tasks'
+import { connections, covers, markersOf, modules, modulesInScope, places, regions, relationshipTypes, requiredParams, scopes } from './map'
 import './style.css'
 
 const groups = Object.keys(relationshipTypes)
@@ -43,8 +44,27 @@ function Markers({ id, choose }) {
       <dd>{links.length ? <ul>{links.map(role)}</ul> : <span className="marker-empty">无</span>}</dd>
       <dt>comes from</dt>
       <dd>{comesFrom.length ? <ul>{comesFrom.map((other) => <li key={other}>{object(other)}</li>)}</ul>
-        : <span className="marker-empty">原图未定义来源</span>}</dd>
+        : <span className="marker-empty">架构未定义来源</span>}</dd>
     </dl>
+  )
+}
+
+function RequiredParams() {
+  return (
+    <section className="required-params" aria-label="组装必填参数">
+      <h3>组装必填参数</h3>
+      {requiredParams.map(({ agent, params }) => (
+        <div key={agent}>
+          <h4>{agent}</h4>
+          <dl>{params.map(([name, meaning, example]) => (
+            <div key={name}>
+              <dt>{name}<span>必填</span></dt>
+              <dd>{meaning}<em>例：{example}</em></dd>
+            </div>
+          ))}</dl>
+        </div>
+      ))}
+    </section>
   )
 }
 
@@ -86,6 +106,7 @@ function RelationshipPanel({ scope, setScope, active, setActive }) {
 
       {selectedModule?.detail && <p className="node-description">{selectedModule.detail}</p>}
       {selectedModule && <Markers id={scope} choose={chooseScope} />}
+      {(scope === 'components' || scope === '22') && <RequiredParams />}
       {selectedScope?.contains && (
         <div className="structure" aria-label="包含的域">
           <div className="structure-group">
@@ -129,9 +150,8 @@ function RelationshipPanel({ scope, setScope, active, setActive }) {
         <span className="relation-category">{relationshipTypes[active.type].label}{active.action && ' · action'}</span>
         <RelationTitle relation={active} />
         <p>{active.detail}</p>
-        {active.read && <p className="read-direction">原图中的知识方向：Knowledge Runtime → Task Agents</p>}
-        {active.action && <p className="read-direction">原图标记：{active.action.original}</p>}
-        {active.probe && <p className="read-direction">原图标记：probe（只记录，不干扰）</p>}
+        {active.read && <p className="read-direction">知识方向：Knowledge Runtime → Task Agents</p>}
+        {active.probe && <p className="read-direction">探针：只记录，不干扰</p>}
         {active.tasks && <ul className="task-types" aria-label="任务类型">
           {active.tasks.map(({ name, detail }) => <li key={name}><strong>{name}</strong><span>{detail}</span></li>)}
         </ul>}
@@ -142,7 +162,7 @@ function RelationshipPanel({ scope, setScope, active, setActive }) {
       </section>}
 
       <div className="relation-results">
-        {relations.length === 0 && <p className="empty-relations">该范围内没有符合条件的原图关系。</p>}
+        {relations.length === 0 && <p className="empty-relations">该范围内没有符合条件的架构关系。</p>}
         {groups.map((group) => {
           const entries = relations.filter(({ type }) => type === group)
           if (!entries.length) return null
@@ -164,22 +184,69 @@ function RelationshipPanel({ scope, setScope, active, setActive }) {
   )
 }
 
+function TaskMenu({ onChoose }) {
+  const [open, setOpen] = useState(false)
+  const menu = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const close = (event) => {
+      if (event.type === 'keydown' ? event.key === 'Escape' : !menu.current.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [open])
+  return (
+    <div className="task-menu" ref={menu}>
+      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}>
+        任务样例 <span aria-hidden="true">▾</span>
+      </button>
+      {open && <ul>
+        {tasks.map((task) => <li key={task.id}><button type="button" onClick={() => { setOpen(false); onChoose(task.id) }}>
+          <span className="task-type">{task.type}</span>{task.title}
+        </button></li>)}
+      </ul>}
+    </div>
+  )
+}
+
 function App() {
   const [scope, setScope] = useState('knowledge')
   const [active, setActive] = useState(() => connections.find(({ id }) => id === '30'))
+  const [tab, setTab] = useState('relations')
+  const [taskId, setTaskId] = useState(tasks[0].id)
   const selectScope = useCallback((value) => {
     setScope(value)
     setActive(value === '48' ? connections.find(({ id }) => id === '55') : null)
   }, [])
+  const startRun = useCallback(() => setScope('all'), [])
+  const task = tasks.find(({ id }) => id === taskId)
   return (
     <main>
       <header className="page-header">
         <h1>系统架构图</h1>
-        <a href={originalFile} download="architecture.drawio">下载 draw.io 原图 <span aria-hidden="true">↓</span></a>
+        <div className="page-actions">
+          <TaskMenu onChoose={(id) => { setTaskId(id); setTab('sandbox') }} />
+        </div>
       </header>
       <div className="workspace">
         <ArchitectureScene scope={scope} relation={active} onSelect={selectScope} onClear={() => setActive(null)} />
-        <RelationshipPanel key={scope} scope={scope} setScope={selectScope} active={active} setActive={setActive} />
+        <div className="side">
+          <div className="side-tabs" role="tablist" aria-label="右侧面板">
+            <button type="button" role="tab" aria-selected={tab === 'relations'} onClick={() => setTab('relations')}>架构关系</button>
+            <button type="button" role="tab" aria-selected={tab === 'sandbox'} onClick={() => setTab('sandbox')}>任务沙盘</button>
+          </div>
+          <div className="side-panel" hidden={tab !== 'relations'}>
+            <RelationshipPanel key={scope} scope={scope} setScope={selectScope} active={active} setActive={setActive} />
+          </div>
+          {/* Kept mounted while hidden, so a run keeps its place when the other tab is open. */}
+          <div className="side-panel" hidden={tab !== 'sandbox'}>
+            <SandboxPanel key={task.id} task={task} onStep={setActive} onStart={startRun} />
+          </div>
+        </div>
       </div>
     </main>
   )
