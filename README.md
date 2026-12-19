@@ -1,39 +1,85 @@
-# fuwalls
+<div align="center">
+  <img src="assets/banner.svg" alt="fuwalls" width="100%"/>
+</div>
 
-## backend
+<div align="center">
 
-Go 后端分四层：底层是互不依赖的 **components**；**factory** 把它们组装成一个能运行 agent 的 Unit；**runner** 执行 Unit 的协作，把每一轮跑起来；最上层的 **host** 是后端服务，按存储的配置调用 factory 和 runner，提供组装的草稿、测试运行、发布和部署。每一层都是独立的 Go module，由 `backend/go.work` 串起来。
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](backend/)
+[![Node.js](https://img.shields.io/badge/Node.js-20+-339933?logo=node.js&logoColor=white)](blueprint/)
+[![A2A](https://img.shields.io/badge/Protocol-A2A-ffe600?labelColor=111)](backend/components/collaboration/)
+[![Blueprint](https://img.shields.io/badge/架构图-blueprint-ffe600?labelColor=111)](blueprint/)
+
+</div>
+
+<br/>
+
+**fuwalls** 是一套多 Agent 评测与知识构建系统。外部测试任务包携带自己的执行环境（数据源、查询接口、计算配额），组装出的 Agent 在其中并发产出候选节点与证据，经验收后写入语义知识层，由人在回路中观测与纠正，最终封装为可移植的 Skills。
+
+架构全貌与任务推演可在 [blueprint](blueprint/) 中交互查看。
+
+---
+
+## 目录结构
 
 ```
-backend/
-├── go.work
-├── host/               后端服务
-├── runner/             运行层
-├── factory/            组装层
-└── components/
-    ├── collaboration/
-    ├── harness/
-    ├── prompt/
-    ├── permission/
-    └── workspace/
+fuwalls/
+├── backend/            Go 后端（多模块 workspace）
+│   ├── host/           HTTP 服务层
+│   ├── runner/         运行层
+│   ├── factory/        组装层
+│   └── components/     互不依赖的基础组件
+│       ├── collaboration/
+│       ├── harness/
+│       ├── prompt/
+│       ├── permission/
+│       └── workspace/
+├── blueprint/          三维架构图 + 任务沙盘（React + Three.js）
+└── frontend/           前端应用
 ```
+
+## 后端架构
+
+Go 后端分四层，每层是独立的 Go module，由 `backend/go.work` 串起来。
 
 | 目录 | 职责 | 依赖 |
 |---|---|---|
-| [host](backend/host/) | 后端服务：组装的草稿、测试运行、发布、部署，HTTP 接口 | runner、factory、全部 components |
-| [runner](backend/runner/) | 运行：执行 Unit 的协作，每一轮立即开跑，限制同时运行的轮次，写权限冲突时按先后排队，支持取消和超时，不重试 | factory、collaboration、permission |
-| [factory](backend/factory/) | 组装：把各个 component 组装成一个能运行 agent 的 Unit，不管调度 | collaboration、harness、permission、prompt、workspace |
-| [components/collaboration](backend/components/collaboration/) | 协作：agent 之间按协作风格（消息、接力、群聊、总线）一轮轮配合，直到回答用户；A2A 消息模型 | A2A 官方 Go SDK |
+| [host](backend/host/) | HTTP 服务：草稿、测试运行、发布、部署 | runner、factory、全部 components |
+| [runner](backend/runner/) | 运行：协调 Unit 每一轮执行；写冲突排队，支持取消与超时 | factory、collaboration、permission |
+| [factory](backend/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
+| [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
 | [components/prompt](backend/components/prompt/) | system prompt 管理：片段加载与按序拼接 | 仅标准库 |
-| [components/permission](backend/components/permission/) | 权限：agent 运行时能读写哪些路径、能联系谁（能力模型） | 仅标准库 |
+| [components/permission](backend/components/permission/) | 权限：运行时可读写路径与可联系对象（能力模型） | 仅标准库 |
 | [components/workspace](backend/components/workspace/) | 工作空间：agent 运行的执行环境 | 仅标准库 |
 
-components 之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。
+components 之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。服务运行时的数据（凭证、prompt 片段、组装配置）放在数据目录里，不进版本库，见 [host](backend/host/)。
 
-服务运行时的数据（凭证、prompt 片段、组装）放在数据目录里，不进版本库，见 [host](backend/host/)。
+## 快速开始
 
-## 新增一个 component
+**后端**（需要 Go 1.26+）：
+
+```sh
+cd backend/host
+go run .
+```
+
+**架构图**（需要 Node.js 20+）：
+
+```sh
+cd blueprint
+npm ci
+npm run dev
+```
+
+**前端**（需要 Node.js 20+）：
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+## 新增 component
 
 1. 建目录 `backend/components/<名字>/`，在里面执行 `go mod init <名字>`；
 2. 在 `backend/go.work` 的 `use` 里加上 `./components/<名字>`，并在 `replace` 里加上 `<名字> v0.0.0 => ./components/<名字>`；
@@ -41,7 +87,7 @@ components 之间互不依赖，只在 factory 里组装到一起。host 是唯�
 
 ## 测试
 
-对每个 module 分别执行，例如：
+对每个 module 分别执行：
 
 ```sh
 cd backend/components/collaboration && go test ./...
