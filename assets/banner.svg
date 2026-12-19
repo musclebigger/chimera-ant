@@ -48,8 +48,8 @@
   <line x1="1045" y1="107" x2="1025" y2="107" stroke="#ffe600" stroke-width="1" opacity="0.6"/>
 
   <!-- main title -->
-  <text x="600" y="118" font-family="'Bahnschrift', 'Segoe UI', sans-serif" font-size="72" font-weight="700"
-        fill="#ffe600" text-anchor="middle" letter-spacing="-1">fuwalls</text>
+  <text x="600" y="120" font-family="'Bahnschrift', 'Segoe UI', sans-serif" font-size="58" font-weight="700"
+        fill="#ffe600" text-anchor="middle" letter-spacing="1">chimera-ant</text>
   <!-- subtitle -->
   <text x="600" y="155" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="16"
         fill="#bcbab0" text-anchor="middle" letter-spacing="2">多 Agent 评测 · 知识构建 · 架构可视化</text>

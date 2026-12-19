@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/banner.svg" alt="fuwalls" width="100%"/>
+  <img src="assets/banner.svg" alt="chimera-ant" width="100%"/>
 </div>
 
 <div align="center">
@@ -13,7 +13,7 @@
 
 <br/>
 
-**fuwalls** 是一套多 Agent 评测与知识构建系统。外部测试任务包携带自己的执行环境（数据源、查询接口、计算配额），组装出的 Agent 在其中并发产出候选节点与证据，经验收后写入语义知识层，由人在回路中观测与纠正，最终封装为可移植的 Skills。
+**chimera-ant** 是一套多 Agent 评测与知识构建系统。外部测试任务包携带自己的执行环境（数据源、查询接口、计算配额），组装出的 Agent 在其中并发产出候选节点与证据，经验收后写入语义知识层，由人在回路中观测与纠正，最终封装为可移植的 Skills。
 
 架构全貌与任务推演可在 [blueprint](blueprint/) 中交互查看。
 
@@ -22,7 +22,7 @@
 ## 目录结构
 
 ```
-fuwalls/
+chimera-ant/
 ├── backend/            Go 后端（多模块 workspace）
 │   ├── host/           HTTP 服务层
 │   ├── runner/         运行层
