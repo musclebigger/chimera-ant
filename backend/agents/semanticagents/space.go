@@ -112,19 +112,28 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 var errOutOfTokens = errors.New("semanticagents: out of tokens")
 
 // meter counts what a run uses, and stops it when it goes beyond its tokens.
+// A round counts once it reports anything: every round the collaboration
+// starts reports at least how it ended, even one cancelled before it ran, so
+// the count is the rounds the collaboration charged against its budget.
 type meter struct {
-	mu    sync.Mutex
-	limit int64
-	stop  context.CancelCauseFunc
-	usage krunner.Usage
+	mu     sync.Mutex
+	limit  int64
+	stop   context.CancelCauseFunc
+	rounds map[string]bool
+	usage  krunner.Usage
 }
 
 func (m *meter) count(ev runner.Event) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	switch {
-	case ev.Round != "" && ev.Kind == "state.running":
+	if ev.Round != "" && !m.rounds[ev.Round] {
+		if m.rounds == nil {
+			m.rounds = map[string]bool{}
+		}
+		m.rounds[ev.Round] = true
 		m.usage.Rounds++
+	}
+	switch {
 	case ev.Kind == harness.EventUsage:
 		var u harness.Usage
 		if json.Unmarshal(ev.Data, &u) == nil {
