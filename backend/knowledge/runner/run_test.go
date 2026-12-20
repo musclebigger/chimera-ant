@@ -12,10 +12,12 @@ var (
 	budget = Budget{Layers: 5, Rounds: 100, Duration: time.Hour, Stall: 2}
 )
 
-func item(object, cause string) Item { return Item{Object: ObjectID(object), Cause: cause} }
+func item(object string, causes ...string) Item {
+	return Item{Object: ObjectID(object), Causes: causes}
+}
 
-func task(object, task, cause string) Item {
-	return Item{Object: ObjectID(object), Task: task, Cause: cause}
+func todo(object, task string, causes ...string) Item {
+	return Item{Object: ObjectID(object), Task: task, Causes: causes}
 }
 
 func chg(id, object, digest string) Change {
@@ -23,6 +25,14 @@ func chg(id, object, digest string) Change {
 }
 
 func scope(items ...Item) Scope { return Scope{Items: items} }
+
+// sameItems reports whether got and want are the same tasks, with the same
+// causes, in the same order.
+func sameItems(got, want []Item) bool {
+	return slices.EqualFunc(got, want, func(a, b Item) bool {
+		return a.Object == b.Object && a.Task == b.Task && slices.Equal(a.Causes, b.Causes)
+	})
+}
 
 func newRun(t *testing.T, first Scope) *Run {
 	t.Helper()
@@ -75,21 +85,21 @@ func TestRunGoesOnWithWhatIsCalledFor(t *testing.T) {
 		Changes: []Change{chg("c1", "concept:refund", "a")},
 		// n1 for the same cause was given to a layer already; n1 affected by
 		// another change is new; n3 is called for twice.
-		Impacts:   []Item{item("n1", "new"), task("n1", "classify", "c1"), task("n3", "classify", "c1"), task("n3", "classify", "c1")},
-		Signals:   []Item{task("index:payments", "abstract", "signal:cross-domain:r7")},
-		Proposals: []Item{task("n2", "consolidate", "proposal:p1")},
+		Impacts:   []Item{item("n1", "new"), todo("n1", "classify", "c1"), todo("n3", "classify", "c1"), todo("n3", "classify", "c1")},
+		Signals:   []Item{todo("index:payments", "abstract", "signal:cross-domain:r7")},
+		Proposals: []Item{todo("n2", "consolidate", "proposal:p1")},
 	}, time.Minute)
-	want := []Item{task("n1", "classify", "c1"), task("n3", "classify", "c1"),
-		task("index:payments", "abstract", "signal:cross-domain:r7"), task("n2", "consolidate", "proposal:p1")}
-	if next == nil || next.Whole || !slices.Equal(next.Items, want) {
+	want := []Item{todo("n1", "classify", "c1"), todo("n3", "classify", "c1"),
+		todo("index:payments", "abstract", "signal:cross-domain:r7"), todo("n2", "consolidate", "proposal:p1")}
+	if next == nil || next.Whole || !sameItems(next.Items, want) {
 		t.Fatalf("next = %+v, want %+v", next, want)
 	}
 	l := r.Layers()
 	if len(l) != 2 || l[1].Number != 2 || l[1].Since != "v2" || l[1].Closed || r.since() != "v2" {
 		t.Fatalf("layers %+v", l)
 	}
-	if d := l[0].Decision; !d.Continue || d.Items != 6 || d.AlreadyOrganized != 2 || d.NewChanges != 1 {
-		t.Errorf("decision %+v: want 6 items called for, 2 left out", d)
+	if d := l[0].Decision; !d.Continue || d.Items != 6 || d.Merged != 1 || d.AlreadyOrganized != 1 || d.NewChanges != 1 {
+		t.Errorf("decision %+v: want 6 items called for, the second n3 merged, n1 for its first cause left out", d)
 	}
 	// What a layer was given is not given again.
 	if next := idle(t, r, Outcome{Version: "v3", Changes: []Change{chg("c2", "n3", "b")}, Proposals: want}, 2*time.Minute); next != nil {
@@ -100,13 +110,56 @@ func TestRunGoesOnWithWhatIsCalledFor(t *testing.T) {
 	}
 }
 
+func TestRunGivesATaskOnce(t *testing.T) {
+	r := newRun(t, scope(item("n1", "new"), item("n2", "new")))
+	// Two agents propose relating n2, and a change affects it for the same
+	// task: one task, with all three causes.
+	next := idle(t, r, Outcome{Version: "v2", Changes: []Change{chg("c1", "n1", "a")},
+		Impacts:   []Item{todo("n2", "relate", "c1")},
+		Proposals: []Item{todo("n2", "relate", "proposal:P1"), todo("n2", "relate", "proposal:P2"), todo("n2", "abstract", "proposal:P2")},
+	}, time.Minute)
+	want := []Item{todo("n2", "relate", "c1", "proposal:P1", "proposal:P2"), todo("n2", "abstract", "proposal:P2")}
+	if next == nil || !sameItems(next.Items, want) {
+		t.Fatalf("next = %+v, want %+v", next, want)
+	}
+	if d := r.Layers()[0].Decision; d.Merged != 2 || d.AlreadyOrganized != 0 {
+		t.Errorf("decision %+v: want two merged", d)
+	}
+}
+
+func TestRunGivesATaskAgainOnlyWhenItsInputChanged(t *testing.T) {
+	r := newRun(t, scope(todo("n1", "classify", "c0")))
+	next := idle(t, r, Outcome{Version: "v2", Changes: []Change{chg("c1", "n1", "a")},
+		// Proposed again, and affected again by the change it was given for:
+		// its input did not change.
+		Proposals: []Item{todo("n1", "classify", "proposal:P3")},
+		Impacts:   []Item{todo("n1", "classify", "c0"), todo("n2", "relate", "c1")},
+	}, time.Minute)
+	if next == nil || !sameItems(next.Items, []Item{todo("n2", "relate", "c1")}) {
+		t.Fatalf("next = %+v: n1 was given again with its input unchanged", next)
+	}
+	if d := r.Layers()[0].Decision; d.AlreadyOrganized != 2 {
+		t.Errorf("decision %+v: want n1 left out twice", d)
+	}
+	// A new change affects n1, and a new signal calls for it: it is given
+	// again, for the new causes only.
+	next = idle(t, r, Outcome{Version: "v3", Changes: []Change{chg("c5", "concept:refund", "b")},
+		Impacts:   []Item{todo("n1", "classify", "c0", "c5")},
+		Signals:   []Item{todo("n1", "classify", "signal:unclassified:n1")},
+		Proposals: []Item{todo("n2", "relate", "proposal:P4")},
+	}, 2*time.Minute)
+	if next == nil || !sameItems(next.Items, []Item{todo("n1", "classify", "c5", "signal:unclassified:n1")}) {
+		t.Fatalf("next = %+v: want n1 again for its new causes, and n2, proposed again, left out", next)
+	}
+}
+
 func TestRunOrganizesWhatACorrectionAffects(t *testing.T) {
 	r := newRun(t, scope(item("n1", "new")))
 	// A person corrected n4's concept while the run went on: the correction
 	// is among the layer's changes, and what it affects goes to the next layer.
 	correction := Change{ID: "c7", Object: "n4", Kind: "corrected", Digest: "concept:chargeback"}
-	next := idle(t, r, Outcome{Version: "v2", Changes: []Change{correction}, Impacts: []Item{task("n4", "classify", "c7"), task("n5", "relate", "c7")}}, time.Minute)
-	if next == nil || !slices.Equal(next.Items, []Item{task("n4", "classify", "c7"), task("n5", "relate", "c7")}) {
+	next := idle(t, r, Outcome{Version: "v2", Changes: []Change{correction}, Impacts: []Item{todo("n4", "classify", "c7"), todo("n5", "relate", "c7")}}, time.Minute)
+	if next == nil || !sameItems(next.Items, []Item{todo("n4", "classify", "c7"), todo("n5", "relate", "c7")}) {
 		t.Fatalf("next = %+v", next)
 	}
 }
@@ -138,7 +191,7 @@ func TestRunIsForcedWithoutProgress(t *testing.T) {
 	if next != nil || r.State() != Forced || e.Reason != NoProgress || e.Version != "v5" {
 		t.Fatalf("next %+v, state %s, exit %+v", next, r.State(), e)
 	}
-	if !slices.Equal(e.Remaining.Items, []Item{item("n1", "c4")}) {
+	if !sameItems(e.Remaining.Items, []Item{item("n1", "c4")}) {
 		t.Errorf("remaining %+v: want what was left to organize", e.Remaining)
 	}
 	if d := r.Layers()[3].Decision; d.Continue || d.RepeatedChanges != 1 || d.NewChanges != 0 {
@@ -155,7 +208,7 @@ func TestRunIsForcedAtItsLimits(t *testing.T) {
 		idle(t, r, Outcome{Version: "v2", Changes: []Change{chg("c1", "n0", "a")}, Impacts: []Item{item("n1", "c1")}}, time.Minute)
 		idle(t, r, Outcome{Version: "v3", Changes: []Change{chg("c2", "n1", "a")}, Impacts: []Item{item("n2", "c2")}}, 2*time.Minute)
 		e := r.Exit()
-		if r.State() != Forced || e.Reason != OutOfLayers || !slices.Equal(e.Remaining.Items, []Item{item("n2", "c2")}) {
+		if r.State() != Forced || e.Reason != OutOfLayers || !sameItems(e.Remaining.Items, []Item{item("n2", "c2")}) {
 			t.Fatalf("state %s, exit %+v", r.State(), e)
 		}
 	})
@@ -206,7 +259,7 @@ func TestRunIsForcedAtItsLimits(t *testing.T) {
 func TestRunIsInterrupted(t *testing.T) {
 	r := newRun(t, scope(item("n1", "new"), item("n2", "new")))
 	out := Outcome{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}, Impacts: []Item{item("n2", "new"), item("n3", "c1")},
-		Proposals: []Item{task("n2", "relate", "p1")}, Unresolved: []Unresolved{{ID: "u1"}}}
+		Proposals: []Item{todo("n2", "relate", "p1")}, Unresolved: []Unresolved{{ID: "u1"}}}
 	if err := r.Interrupt(out, Usage{Rounds: 40, Tokens: 9000}, OutOfRounds, "40 rounds", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +268,8 @@ func TestRunIsInterrupted(t *testing.T) {
 		t.Fatalf("state %s, exit %+v", r.State(), e)
 	}
 	// What the layer was given and what it called for, each once.
-	want := []Item{item("n1", "new"), item("n2", "new"), item("n3", "c1"), task("n2", "relate", "p1")}
-	if !slices.Equal(e.Remaining.Items, want) {
+	want := []Item{item("n1", "new"), item("n2", "new"), item("n3", "c1"), todo("n2", "relate", "p1")}
+	if !sameItems(e.Remaining.Items, want) {
 		t.Errorf("remaining %+v, want %+v", e.Remaining.Items, want)
 	}
 	if l := r.Layers()[0]; !l.Closed || l.Decision.Note != "40 rounds" {
@@ -284,7 +337,7 @@ func TestRunIsTakenUpFromItsRecord(t *testing.T) {
 	// first cause is not given again, and the same change makes no progress.
 	next := idle(t, again, Outcome{Version: "v3", Changes: []Change{chg("c9", "n1", "a")},
 		Impacts: []Item{item("n1", "new"), item("n2", "c1"), item("n4", "c9")}}, 2*time.Minute)
-	if next == nil || !slices.Equal(next.Items, []Item{item("n4", "c9")}) {
+	if next == nil || !sameItems(next.Items, []Item{item("n4", "c9")}) {
 		t.Fatalf("next %+v", next)
 	}
 	if again.Record().Stalled != 1 {

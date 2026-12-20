@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestStartRunsLayersUntilTheRunEnds(t *testing.T) {
 	if run.State() != Waiting || run.Exit().Version != "v3" {
 		t.Fatalf("state %s, exit %+v", run.State(), run.Exit())
 	}
-	if len(s.scopes) != 2 || !slices.Equal(s.scopes[1].Items, []Item{item("n3", "c1")}) || s.limits != (Limits{Rounds: budget.Rounds}) {
+	if len(s.scopes) != 2 || !sameItems(s.scopes[1].Items, []Item{item("n3", "c1")}) || s.limits != (Limits{Rounds: budget.Rounds}) {
 		t.Errorf("the space was given %+v within %+v", s.scopes, s.limits)
 	}
 	if u := run.Exit().Used; u != (Usage{Rounds: 6, Tokens: 2000}) {
@@ -180,7 +181,7 @@ func TestStartForcesARunTheSpaceStopped(t *testing.T) {
 			}
 			// What the layer made take effect is read even so, and what
 			// it was given and what it called for are kept for later.
-			if e.Version != "v2" || !slices.Equal(e.Remaining.Items, []Item{item("n1", "new"), item("n2", "c1")}) {
+			if e.Version != "v2" || !sameItems(e.Remaining.Items, []Item{item("n1", "new"), item("n2", "c1")}) {
 				t.Errorf("exit %+v", e)
 			}
 			if got := k.states(); got[len(got)-1] != Forced {
@@ -207,7 +208,7 @@ func TestStartKeepsWhatItCannotRead(t *testing.T) {
 	if run.State() != Forced || e.Reason != Failed || e.Version != "v1" {
 		t.Fatalf("state %s, exit %+v", run.State(), e)
 	}
-	if !slices.Equal(e.Remaining.Items, []Item{item("n1", "new")}) {
+	if !sameItems(e.Remaining.Items, []Item{item("n1", "new")}) {
 		t.Errorf("remaining %+v: what the layer was given must be kept", e.Remaining)
 	}
 }
@@ -275,7 +276,7 @@ func TestStartEndsARunLeftRunning(t *testing.T) {
 	if run.State() != Forced || e.Reason != Abandoned || e.Version != "v2" || len(s.scopes) != 0 {
 		t.Fatalf("state %s, exit %+v, the space was given %+v", run.State(), e, s.scopes)
 	}
-	if !slices.Equal(e.Remaining.Items, []Item{item("n1", "new"), item("n2", "c1")}) {
+	if !sameItems(e.Remaining.Items, []Item{item("n1", "new"), item("n2", "c1")}) {
 		t.Errorf("remaining %+v", e.Remaining)
 	}
 	if k.records["r1"].State != Forced {
@@ -303,7 +304,7 @@ func TestResumeTakesUpWhatARunLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Previous() != "r1" || next.State() != Completed || !slices.Equal(s.scopes[1].Items, []Item{item("n2", "c1")}) {
+	if next.Previous() != "r1" || next.State() != Completed || !sameItems(s.scopes[1].Items, []Item{item("n2", "c1")}) {
 		t.Fatalf("resumed run %+v, the space was given %+v", next.Record(), s.scopes)
 	}
 	for name, try := range map[string]func() error{
@@ -335,4 +336,139 @@ func TestStartFailsWhenTheRecordCannotBeKept(t *testing.T) {
 	if _, err := newRunner(&knowledge{}, &space{}).Start(context.Background(), "", scope(item("n1", "new"))); err == nil {
 		t.Error("a run without an ID started")
 	}
+}
+
+// stuck is a Knowledge Runtime that stops answering, heeding no context:
+// Outcome when stuckOutcome is set, and SaveRun from the save with the number
+// stuckSave on, counting from 1. What it holds back is let go when the test
+// ends.
+type stuck struct {
+	*knowledge
+	stuckOutcome bool
+	stuckSave    int
+	saves        int
+	release      chan struct{}
+}
+
+func newStuck(t *testing.T, k *knowledge) *stuck {
+	s := &stuck{knowledge: k, release: make(chan struct{})}
+	t.Cleanup(func() { close(s.release) })
+	return s
+}
+
+func (s *stuck) Outcome(ctx context.Context, run, since string) (Outcome, error) {
+	if s.stuckOutcome {
+		<-s.release
+	}
+	return s.knowledge.Outcome(ctx, run, since)
+}
+
+func (s *stuck) SaveRun(ctx context.Context, r RunRecord) error {
+	s.knowledge.mu.Lock()
+	s.saves++
+	n := s.saves
+	s.knowledge.mu.Unlock()
+	if s.stuckSave > 0 && n >= s.stuckSave {
+		<-s.release
+	}
+	return s.knowledge.SaveRun(ctx, r)
+}
+
+// startWithin runs Start and fails the test unless it returns within limit.
+func startWithin(t *testing.T, rn *Runner, limit time.Duration) (*Run, error) {
+	t.Helper()
+	type result struct {
+		run *Run
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		run, err := rn.Start(context.Background(), "r1", scope(item("n1", "new")))
+		done <- result{run, err}
+	}()
+	select {
+	case r := <-done:
+		return r.run, r.err
+	case <-time.After(limit):
+		t.Fatalf("Start did not return within %s", limit)
+		return nil, nil
+	}
+}
+
+func TestStartReturnsWhenRuntimeIsStuck(t *testing.T) {
+	t.Run("keeping how the run ended", func(t *testing.T) {
+		// The space failed; keeping the forced run gets no answer.
+		k := newStuck(t, &knowledge{outcomes: []Outcome{{Version: "v2"}}})
+		k.stuckSave = 2
+		rn := newRunner(k.knowledge, &space{work: func(context.Context, int) error { return errors.New("endpoint down") }})
+		rn.Knowledge = k
+		rn.CallTimeout = 50 * time.Millisecond
+		run, err := startWithin(t, rn, 2*time.Second)
+		if !errors.Is(err, ErrRuntimeTimeout) {
+			t.Fatalf("err = %v, want ErrRuntimeTimeout: the run must not be reported kept", err)
+		}
+		if run == nil || run.State() != Forced {
+			t.Errorf("the run as it stands: %+v", run)
+		}
+		if got := k.states(); got[len(got)-1] != Running {
+			t.Errorf("records kept %v: the forced run was not kept", got)
+		}
+	})
+	t.Run("reading what the layer made take effect", func(t *testing.T) {
+		// Outcome never answers: the layer's idle fails, the space with it,
+		// and finishing cannot read the outcome either, but keeps the run.
+		k := newStuck(t, &knowledge{})
+		k.stuckOutcome = true
+		rn := newRunner(k.knowledge, &space{})
+		rn.Knowledge = k
+		rn.CallTimeout = 50 * time.Millisecond
+		run, err := startWithin(t, rn, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := run.Exit()
+		if run.State() != Forced || e.Reason != Failed || !strings.Contains(e.Detail, "unknown") ||
+			!sameItems(e.Remaining.Items, []Item{item("n1", "new")}) {
+			t.Fatalf("state %s, exit %+v", run.State(), e)
+		}
+		if got := k.states(); got[len(got)-1] != Forced {
+			t.Errorf("records kept %v", got)
+		}
+	})
+	t.Run("when the run's own context is done", func(t *testing.T) {
+		// Cancelled from outside; finishing still gets its own time, and no
+		// more.
+		k := newStuck(t, &knowledge{})
+		k.stuckSave = 2
+		ctx, cancel := context.WithCancel(context.Background())
+		rn := newRunner(k.knowledge, &space{work: func(context.Context, int) error { cancel(); return context.Canceled }})
+		rn.Knowledge = k
+		rn.CallTimeout = 50 * time.Millisecond
+		done := make(chan error, 1)
+		go func() { _, err := rn.Start(ctx, "r1", scope(item("n1", "new"))); done <- err }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrRuntimeTimeout) {
+				t.Errorf("err = %v, want ErrRuntimeTimeout", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Start did not return")
+		}
+	})
+	t.Run("reading the run's record", func(t *testing.T) {
+		rn := newRunner(&knowledge{}, &space{})
+		rn.Knowledge = stuckLoad{newStuck(t, &knowledge{})}
+		rn.CallTimeout = 50 * time.Millisecond
+		if _, err := startWithin(t, rn, 2*time.Second); !errors.Is(err, ErrRuntimeTimeout) {
+			t.Errorf("err = %v, want ErrRuntimeTimeout", err)
+		}
+	})
+}
+
+// stuckLoad never answers LoadRun.
+type stuckLoad struct{ *stuck }
+
+func (s stuckLoad) LoadRun(context.Context, string) (RunRecord, bool, error) {
+	<-s.release
+	return RunRecord{}, false, nil
 }

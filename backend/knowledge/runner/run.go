@@ -43,8 +43,8 @@ type Run struct {
 	exit     Exit
 
 	// Derived from the layers.
-	seenItems   map[Item]bool   // given to a layer already
-	seenChanges map[string]bool // made already, by object, kind and digest
+	given       map[task]map[string]bool // the tasks given to a layer, with the causes they were given for
+	seenChanges map[string]bool          // made already, by object, kind and digest
 }
 
 // NewRun starts a run with id, organizing first from the semantic version
@@ -63,7 +63,7 @@ func NewRun(id, previous string, first Scope, version string, budget Budget, now
 		return nil, err
 	}
 	r := &Run{id: id, previous: previous, budget: budget, started: now, state: Running,
-		seenItems: map[Item]bool{}, seenChanges: map[string]bool{}}
+		given: map[task]map[string]bool{}, seenChanges: map[string]bool{}}
 	r.open(first, version, now)
 	return r, nil
 }
@@ -101,8 +101,19 @@ func (r *Run) used() Usage {
 
 func (r *Run) open(scope Scope, version string, now time.Time) {
 	r.layers = append(r.layers, Layer{Number: len(r.layers) + 1, Scope: scope, Since: version, Started: now})
+	r.remember(scope)
+}
+
+// remember notes the tasks of scope as given, with their causes.
+func (r *Run) remember(scope Scope) {
 	for _, i := range scope.Items {
-		r.seenItems[i] = true
+		k := taskOf(i)
+		if r.given[k] == nil {
+			r.given[k] = map[string]bool{}
+		}
+		for _, c := range i.Causes {
+			r.given[k][c] = true
+		}
 	}
 }
 
@@ -111,9 +122,13 @@ func (r *Run) open(scope Scope, version string, now time.Time) {
 // next layer, or nil if the run is over, as Exit then tells.
 //
 // What a layer calls for is the objects its changes affect, the signals of
-// the semantic indexes, and what the Semantic Agents propose. The run goes on
-// while some of it was not given to a layer before, or Knowledge Runtime asks
-// to widen to all of the semantic layer. It ends Completed or Waiting,
+// the semantic indexes, and what the Semantic Agents propose. One task called
+// for by several sources is given once, with all its causes. A task given to
+// a layer before is given again only when its input changed since: a change
+// not seen before affects its object, or a signal not seen before calls for
+// it; a proposal alone does not give it again. The run goes on while there is
+// a task to give, or Knowledge Runtime asks to widen to all of the semantic
+// layer. It ends Completed or Waiting,
 // depending on whether items are left open, once nothing is left to organize.
 // It is forced to stop when layers in a row make no change not made before,
 // or when it reaches its limit of layers, time or tokens; used is what the run
@@ -131,10 +146,9 @@ func (r *Run) OnIdle(out Outcome, used Usage, now time.Time) (*Scope, error) {
 	} else {
 		r.stalled++
 	}
-	called := slices.Concat(out.Impacts, out.Signals, out.Proposals)
-	next := Scope{Whole: out.Widen, Items: r.unseen(called)}
-	d.Items = len(called)
-	d.AlreadyOrganized = len(called) - len(next.Items)
+	next := Scope{Whole: out.Widen}
+	next.Items, d.Merged, d.AlreadyOrganized = r.toGive(out)
+	d.Items = len(out.Impacts) + len(out.Signals) + len(out.Proposals)
 
 	switch {
 	case next.empty():
@@ -189,12 +203,8 @@ func (r *Run) Interrupt(out Outcome, used Usage, reason Reason, detail string, n
 	}
 	cur := r.current()
 	cur.close(out, used, now)
-	remaining := Scope{Whole: cur.Scope.Whole || out.Widen, Items: slices.Clone(cur.Scope.Items)}
-	for _, i := range slices.Concat(out.Impacts, out.Signals, out.Proposals) {
-		if !slices.Contains(remaining.Items, i) {
-			remaining.Items = append(remaining.Items, i)
-		}
-	}
+	remaining := Scope{Whole: cur.Scope.Whole || out.Widen,
+		Items: merge(slices.Concat(cur.Scope.Items, out.Impacts, out.Signals, out.Proposals))}
 	cur.Decision = Decision{Note: detail}
 	r.force(reason, detail, out, remaining, used)
 	return nil
@@ -232,12 +242,69 @@ func changeKey(c Change) string {
 	return fmt.Sprintf("%q %q %q", c.Object, c.Kind, c.Digest)
 }
 
-// unseen returns the items not given to a layer before, each once, in order.
-func (r *Run) unseen(items []Item) []Item {
+// toGive returns the tasks the outcome calls for that are to be given to the
+// next layer, each once with its causes, in the order they first come; how
+// many of what was called for were merged into a task called for by another
+// source; and how many were left out, a task given before whose input had
+// not changed.
+func (r *Run) toGive(out Outcome) (items []Item, merged, already int) {
+	var order []task
+	causes := map[task][]string{}
+	consider := func(i Item, changesInput bool) {
+		k := taskOf(i)
+		var fresh []string
+		for _, c := range i.Causes {
+			if !r.given[k][c] && !slices.Contains(fresh, c) {
+				fresh = append(fresh, c)
+			}
+		}
+		if _, before := r.given[k]; before && (!changesInput || len(fresh) == 0) {
+			already++
+			return
+		}
+		if _, ok := causes[k]; ok {
+			merged++
+		} else {
+			order = append(order, k)
+		}
+		for _, c := range fresh {
+			if !slices.Contains(causes[k], c) {
+				causes[k] = append(causes[k], c)
+			}
+		}
+	}
+	for _, i := range out.Impacts {
+		consider(i, true)
+	}
+	for _, i := range out.Signals {
+		consider(i, true)
+	}
+	for _, i := range out.Proposals {
+		consider(i, false)
+	}
+	for _, k := range order {
+		items = append(items, Item{Object: k.object, Task: k.task, Causes: causes[k]})
+	}
+	return items, merged, already
+}
+
+// merge makes items one per task, with the causes of all its items, in the
+// order the tasks first come.
+func merge(items []Item) []Item {
 	var out []Item
+	at := map[task]int{}
 	for _, i := range items {
-		if !r.seenItems[i] && !slices.Contains(out, i) {
-			out = append(out, i)
+		k := taskOf(i)
+		n, ok := at[k]
+		if !ok {
+			at[k] = len(out)
+			out = append(out, Item{Object: i.Object, Task: i.Task})
+			n = len(out) - 1
+		}
+		for _, c := range i.Causes {
+			if !slices.Contains(out[n].Causes, c) {
+				out[n].Causes = append(out[n].Causes, c)
+			}
 		}
 	}
 	return out
@@ -286,11 +353,9 @@ func RestoreRun(rec RunRecord) (*Run, error) {
 	}
 	r := &Run{id: rec.ID, previous: rec.Previous, budget: rec.Budget, started: rec.Started, state: rec.State,
 		layers: slices.Clone(rec.Layers), stalled: rec.Stalled, exit: rec.Exit,
-		seenItems: map[Item]bool{}, seenChanges: map[string]bool{}}
+		given: map[task]map[string]bool{}, seenChanges: map[string]bool{}}
 	for _, l := range r.layers {
-		for _, i := range l.Scope.Items {
-			r.seenItems[i] = true
-		}
+		r.remember(l.Scope)
 		for _, c := range l.Outcome.Changes {
 			r.seenChanges[changeKey(c)] = true
 		}

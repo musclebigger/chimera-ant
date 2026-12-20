@@ -69,7 +69,7 @@ func newSpace(t *testing.T, classifier, relater *member) *Space {
 			}
 			var s []string
 			for _, it := range items {
-				s = append(s, fmt.Sprintf("%s(%s)", it.Object, it.Cause))
+				s = append(s, fmt.Sprintf("%s(%s)", it.Object, strings.Join(it.Causes, "+")))
 			}
 			return topic + ": " + strings.Join(s, ", ")
 		},
@@ -80,7 +80,7 @@ func TestOrganizePutsEachLayerOnTheBus(t *testing.T) {
 	classifier, relater := &member{}, &member{}
 	s := newSpace(t, classifier, relater)
 	layers := []*krunner.Scope{
-		{Items: []krunner.Item{{Object: "n3", Task: "classify", Cause: "c1"}}},
+		{Items: []krunner.Item{{Object: "n3", Task: "classify", Causes: []string{"c1"}}}},
 		{Whole: true},
 		nil,
 	}
@@ -93,7 +93,7 @@ func TestOrganizePutsEachLayerOnTheBus(t *testing.T) {
 		return next, nil
 	}
 	first := krunner.Scope{Items: []krunner.Item{
-		{Object: "n1", Cause: "new"}, {Object: "n2", Task: "classify", Cause: "new"}, {Object: "n4", Task: "relate", Cause: "p1"},
+		{Object: "n1", Causes: []string{"new"}}, {Object: "n2", Task: "classify", Causes: []string{"new"}}, {Object: "n4", Task: "relate", Causes: []string{"p1"}},
 	}}
 	used, err := s.Organize(context.Background(), "run-1", first, krunner.Limits{Rounds: 20}, idle)
 	if err != nil {
@@ -128,10 +128,10 @@ func TestOrganizePutsEachLayerOnTheBus(t *testing.T) {
 func TestOrganizeTellsWhenTheRoundsRunOut(t *testing.T) {
 	s := newSpace(t, &member{}, &member{})
 	idle := func(context.Context, krunner.Usage) (*krunner.Scope, error) {
-		return &krunner.Scope{Items: []krunner.Item{{Object: "n9", Cause: "again"}}}, nil
+		return &krunner.Scope{Items: []krunner.Item{{Object: "n9", Causes: []string{"again"}}}}, nil
 	}
 	// Each layer takes three rounds: the entry, then the two members.
-	used, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Cause: "new"}}}, krunner.Limits{Rounds: 5}, idle)
+	used, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}}}, krunner.Limits{Rounds: 5}, idle)
 	if !errors.Is(err, krunner.ErrRoundsExhausted) || used.Rounds != 5 {
 		t.Fatalf("err = %v, used %+v; want ErrRoundsExhausted after 5 rounds", err, used)
 	}
@@ -143,10 +143,10 @@ func TestOrganizeStopsWhenTheTokensRunOut(t *testing.T) {
 	var told []krunner.Usage
 	idle := func(_ context.Context, used krunner.Usage) (*krunner.Scope, error) {
 		told = append(told, used)
-		return &krunner.Scope{Items: []krunner.Item{{Object: "n9", Cause: fmt.Sprint(len(told))}}}, nil
+		return &krunner.Scope{Items: []krunner.Item{{Object: "n9", Causes: []string{fmt.Sprint(len(told))}}}}, nil
 	}
 	// Each layer uses 8000 tokens: the run goes beyond 20000 in its third.
-	used, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Cause: "new"}}},
+	used, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}}},
 		krunner.Limits{Rounds: 100, Tokens: 20000}, idle)
 	if !errors.Is(err, krunner.ErrTokensExhausted) {
 		t.Fatalf("err = %v, want ErrTokensExhausted", err)
@@ -161,14 +161,14 @@ func TestOrganizeFailsWhenKnowledgeRunnerDoes(t *testing.T) {
 	idle := func(context.Context, krunner.Usage) (*krunner.Scope, error) {
 		return nil, errors.New("database locked")
 	}
-	_, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Cause: "new"}}}, krunner.Limits{Rounds: 20}, idle)
+	_, err := s.Organize(context.Background(), "run-1", krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}}}, krunner.Limits{Rounds: 20}, idle)
 	if err == nil || errors.Is(err, krunner.ErrRoundsExhausted) {
 		t.Fatalf("err = %v, want the collaboration failed", err)
 	}
 }
 
 func TestOrganizeRefusesWhatItCannotRun(t *testing.T) {
-	first := krunner.Scope{Items: []krunner.Item{{Object: "n1", Cause: "new"}}}
+	first := krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}}}
 	noIdle := func(context.Context, krunner.Usage) (*krunner.Scope, error) { return nil, nil }
 	for name, change := range map[string]func(*Space){
 		"no entry":       func(s *Space) { s.Entry = "" },

@@ -26,17 +26,27 @@ type Change struct {
 	Digest string
 }
 
-// Item is something for a layer to organize: an object, the organization
-// task it calls for when that is known, and where it comes from.
+// Item is an organization task for a layer: an object, what to do with it
+// when that is known, and where the task comes from. An object and a task
+// make one task, however many sources call for it.
 type Item struct {
 	Object ObjectID
 	// Task is classify, consolidate, relate or abstract; empty leaves it to
 	// the space.
 	Task string
-	// Cause is the change, signal or proposal the item comes from: the same
-	// object for another cause is another item.
-	Cause string
+	// Causes are the changes, signals and proposals the task comes from.
+	// Knowledge Runtime tells each with one cause; Knowledge Runner merges
+	// the causes of one task.
+	Causes []string
 }
+
+// task identifies an organization task: its object and what to do with it.
+type task struct {
+	object ObjectID
+	task   string
+}
+
+func taskOf(i Item) task { return task{i.Object, i.Task} }
 
 // Unresolved is something the run's organization could not settle and that is
 // still open: it waits for evidence, for outside input or for a later run.

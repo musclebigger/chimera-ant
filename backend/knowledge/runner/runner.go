@@ -17,13 +17,25 @@ type Runner struct {
 	Budget    Budget
 	// Now tells the time; nil means time.Now.
 	Now func() time.Time
+	// CallTimeout caps how long each call to Knowledge Runtime may take; 0
+	// means DefaultCallTimeout. A call that takes longer fails with
+	// ErrRuntimeTimeout, even if Knowledge Runtime does not heed its context,
+	// so a run never hangs on Knowledge Runtime.
+	CallTimeout time.Duration
 
 	mu     sync.Mutex
 	active map[string]bool // runs going on in this Runner
 }
 
+// DefaultCallTimeout is the CallTimeout of a Runner that sets none.
+const DefaultCallTimeout = 30 * time.Second
+
 // ErrActive is returned for a run that is going on in this Runner already.
 var ErrActive = errors.New("runner: the run is going on already")
+
+// ErrRuntimeTimeout is wrapped by the error of a call to Knowledge Runtime
+// that did not answer within CallTimeout.
+var ErrRuntimeTimeout = errors.New("runner: Knowledge Runtime did not answer in time")
 
 func (rn *Runner) now() time.Time {
 	if rn.Now != nil {
@@ -43,7 +55,13 @@ func (rn *Runner) now() time.Time {
 // with what it had yet to do, and returned.
 //
 // Start fails only when the run cannot be started, or its record cannot be
-// kept, which leaves the kept record behind the run.
+// kept, which leaves the kept record behind the run: the run returned with
+// such an error stands as it is in memory, not as it is kept.
+//
+// Start returns in finite time whatever Knowledge Runtime does: within the
+// budget's Duration for the run, then at most two calls' CallTimeout to find
+// out what the last layer made take effect and keep how the run ended, even
+// when ctx is done.
 func (rn *Runner) Start(ctx context.Context, id string, first Scope) (*Run, error) {
 	return rn.start(ctx, id, "", first)
 }
@@ -54,7 +72,7 @@ func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error)
 	if rn.Knowledge == nil {
 		return nil, errors.New("runner: Knowledge is required")
 	}
-	rec, ok, err := rn.Knowledge.LoadRun(ctx, previous)
+	rec, ok, err := rn.load(ctx, previous)
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("runner: read run %s: %w", previous, err)
@@ -77,7 +95,7 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 	}
 	defer rn.release(id)
 
-	rec, ok, err := rn.Knowledge.LoadRun(ctx, id)
+	rec, ok, err := rn.load(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("runner: read run %s: %w", id, err)
 	}
@@ -92,7 +110,7 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 		return run, nil
 	}
 
-	version, err := rn.Knowledge.Version(ctx)
+	version, err := bounded(ctx, rn.callTimeout(), rn.Knowledge.Version)
 	if err != nil {
 		return nil, fmt.Errorf("runner: read the semantic version: %w", err)
 	}
@@ -100,7 +118,7 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 	if err != nil {
 		return nil, err
 	}
-	if err := rn.Knowledge.SaveRun(ctx, run.Record()); err != nil {
+	if err := rn.save(ctx, run); err != nil {
 		return nil, fmt.Errorf("runner: keep run %s: %w", id, err)
 	}
 
@@ -108,7 +126,7 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 	defer cancel()
 	var saveErr error
 	idle := func(ctx context.Context, used Usage) (*Scope, error) {
-		out, err := rn.Knowledge.Outcome(ctx, id, run.since())
+		out, err := rn.outcome(ctx, run)
 		if err != nil {
 			return nil, fmt.Errorf("runner: read what layer %d made take effect: %w", len(run.layers), err)
 		}
@@ -116,7 +134,7 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 		if err != nil {
 			return nil, err
 		}
-		if err := rn.Knowledge.SaveRun(ctx, run.Record()); err != nil {
+		if err := rn.save(ctx, run); err != nil {
 			saveErr = fmt.Errorf("runner: keep run %s: %w", id, err)
 			return nil, saveErr
 		}
@@ -134,10 +152,11 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 }
 
 // interrupt finds out what the run's current layer made take effect,
-// whatever stopped it, and keeps the run as forced.
+// whatever stopped it, and keeps the run as forced. It does so even when ctx
+// is done, each call within CallTimeout.
 func (rn *Runner) interrupt(ctx context.Context, run *Run, used Usage, reason Reason, detail string) (*Run, error) {
 	bg := context.WithoutCancel(ctx)
-	out, err := rn.Knowledge.Outcome(bg, run.ID(), run.since())
+	out, err := rn.outcome(bg, run)
 	if err != nil {
 		detail += fmt.Sprintf("; what the layer made take effect is unknown: %v", err)
 		out = Outcome{}
@@ -145,10 +164,70 @@ func (rn *Runner) interrupt(ctx context.Context, run *Run, used Usage, reason Re
 	if err := run.Interrupt(out, used, reason, detail, rn.now()); err != nil {
 		return run, err
 	}
-	if err := rn.Knowledge.SaveRun(bg, run.Record()); err != nil {
+	if err := rn.save(bg, run); err != nil {
 		return run, fmt.Errorf("runner: keep run %s: %w", run.ID(), err)
 	}
 	return run, nil
+}
+
+func (rn *Runner) callTimeout() time.Duration {
+	if rn.CallTimeout > 0 {
+		return rn.CallTimeout
+	}
+	return DefaultCallTimeout
+}
+
+// The calls to Knowledge Runtime, each within CallTimeout.
+
+func (rn *Runner) load(ctx context.Context, id string) (RunRecord, bool, error) {
+	type found struct {
+		rec RunRecord
+		ok  bool
+	}
+	f, err := bounded(ctx, rn.callTimeout(), func(ctx context.Context) (found, error) {
+		rec, ok, err := rn.Knowledge.LoadRun(ctx, id)
+		return found{rec, ok}, err
+	})
+	return f.rec, f.ok, err
+}
+
+func (rn *Runner) outcome(ctx context.Context, run *Run) (Outcome, error) {
+	id, since := run.ID(), run.since()
+	return bounded(ctx, rn.callTimeout(), func(ctx context.Context) (Outcome, error) {
+		return rn.Knowledge.Outcome(ctx, id, since)
+	})
+}
+
+func (rn *Runner) save(ctx context.Context, run *Run) error {
+	rec := run.Record()
+	_, err := bounded(ctx, rn.callTimeout(), func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, rn.Knowledge.SaveRun(ctx, rec)
+	})
+	return err
+}
+
+// bounded calls f with a context that ends within limit, and returns when f
+// does or the context ends, whichever comes first: a call that does not heed
+// its context is left behind, its result dropped.
+func bounded[T any](ctx context.Context, limit time.Duration, f func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, ErrRuntimeTimeout)
+	defer cancel()
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := f(ctx)
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-ctx.Done():
+		var zero T
+		return zero, context.Cause(ctx)
+	}
 }
 
 func (rn *Runner) claim(id string) bool {

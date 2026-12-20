@@ -29,9 +29,11 @@ type Decision struct {
 	// before in the run, and those made before.
 	NewChanges, RepeatedChanges int
 	// Items counts what the layer called for, impacts, signals and
-	// proposals; AlreadyOrganized how many of them a layer was given before,
-	// and so were left out.
-	Items, AlreadyOrganized int
+	// proposals; Merged how many of them were a task called for by another
+	// source too, and merged into it; AlreadyOrganized how many were a task a
+	// layer was given before whose input had not changed since, and so were
+	// left out.
+	Items, Merged, AlreadyOrganized int
 	// Note says why in words.
 	Note string
 }
