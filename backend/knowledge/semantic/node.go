@@ -98,6 +98,7 @@ func NewNode(id string, domain *Domain, kind NodeKind, statement string, sources
 func (n *Node) Live() bool { return n.State == Unclassified || n.State == Classified }
 
 // Classify classifies the node under concept, a live concept of its domain.
+// Classifying it under the concept it is classified under changes nothing.
 func (n *Node) Classify(c *Concept, at Stamp) error {
 	switch {
 	case !n.Live():
@@ -107,7 +108,7 @@ func (n *Node) Classify(c *Concept, at Stamp) error {
 	case c.Domain != n.Domain:
 		return fmt.Errorf("%w: concept %s is of domain %s, node %s of domain %s", ErrInvalid, c.ID, c.Domain, n.ID, n.Domain)
 	case n.Concept == c.ID:
-		return fmt.Errorf("%w: node %s is classified under %s already", ErrState, n.ID, c.ID)
+		return nil
 	}
 	n.State, n.Concept, n.Updated = Classified, c.ID, at
 	return nil

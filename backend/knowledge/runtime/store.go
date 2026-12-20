@@ -38,6 +38,20 @@ type Reader interface {
 	// EvidenceOf returns the evidence attached to the node or the relation,
 	// invalidated evidence included.
 	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+
+	// The Semantic Change Log.
+
+	// Version returns the current semantic version: the latest a request
+	// committed, InitialVersion before any did.
+	Version() (Version, error)
+	// RequestByKey returns the request last recorded under the idempotency
+	// key, failed or not.
+	RequestByKey(key string) (*Request, error)
+	// Requests returns the requests the filter selects, in the order they
+	// were recorded.
+	Requests(f RequestFilter) ([]*Request, error)
+	// Changes returns the changes the filter selects, in their order.
+	Changes(f ChangeFilter) ([]Change, error)
 }
 
 // Tx reads and writes the objects in a transaction.
@@ -50,6 +64,9 @@ type Tx interface {
 	// Save writes an object of the semantic layer that exists, as it now
 	// is. Work is never saved again.
 	Save(obj any) error
+	// Record records a change request and the changes it committed, and
+	// gives each change its ID. Nothing recorded is ever changed.
+	Record(req *Request, changes []Change) error
 }
 
 // Ref names an object.

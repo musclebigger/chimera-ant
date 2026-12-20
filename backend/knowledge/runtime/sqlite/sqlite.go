@@ -3,10 +3,12 @@
 // backend builds without cgo.
 //
 // Each kind of object has a table: the object itself as JSON, and its
-// references as columns that foreign keys hold to what they refer to. Beside
-// Knowledge Runtime's checks, the database refuses on its own what must never
-// happen: deleting an object, changing work once written, and moving
-// evidence or a node's sources.
+// references as columns that foreign keys hold to what they refer to. The
+// Semantic Change Log has two: change requests, and the changes they
+// committed. Beside Knowledge Runtime's checks, the database refuses on its
+// own what must never happen: deleting an object, changing work once written,
+// moving evidence or a node's sources, changing the log, and two requests
+// committing one version.
 package sqlite
 
 import (
@@ -84,6 +86,16 @@ CREATE TABLE IF NOT EXISTS indexes (
 	state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS index_nodes (
 	idx TEXT NOT NULL REFERENCES indexes(id), node TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (idx, node));
+CREATE TABLE IF NOT EXISTS change_requests (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL, run TEXT,
+	status TEXT NOT NULL CHECK (status IN ('committed', 'no_op', 'rejected', 'failed')),
+	version INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS change_requests_by_key ON change_requests (key) WHERE status <> 'failed';
+CREATE UNIQUE INDEX IF NOT EXISTS change_requests_by_version ON change_requests (version) WHERE status = 'committed';
+CREATE TABLE IF NOT EXISTS changes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL REFERENCES change_requests(id),
+	version INTEGER NOT NULL, kind TEXT NOT NULL, object TEXT NOT NULL, type TEXT NOT NULL, before TEXT, after TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 ` + guards
 
 // guards are the triggers by which the database refuses on its own what
@@ -92,10 +104,10 @@ CREATE TABLE IF NOT EXISTS index_nodes (
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "indexes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "indexes", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
-	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations"} {
+	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_changed BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, '%s are never changed'); END;\n", t, t, t)
 	}
 	b.WriteString(`CREATE TRIGGER IF NOT EXISTS evidence_stays BEFORE UPDATE ON evidence
@@ -104,6 +116,9 @@ var guards = func() string {
 CREATE TRIGGER IF NOT EXISTS relation_ends_stay BEFORE UPDATE ON relations
 	WHEN NEW.type IS NOT OLD.type OR NEW.from_node IS NOT OLD.from_node OR NEW.to_node IS NOT OLD.to_node
 	BEGIN SELECT RAISE(ABORT, 'a relation''s type and ends are never changed'); END;
+CREATE TRIGGER IF NOT EXISTS changes_are_committed BEFORE INSERT ON changes
+	WHEN NOT EXISTS (SELECT 1 FROM change_requests WHERE id = NEW.request AND status = 'committed' AND version = NEW.version)
+	BEGIN SELECT RAISE(ABORT, 'a change is of the version its request committed'); END;
 `)
 	return b.String()
 }()
@@ -429,6 +444,139 @@ func (t *txn) indexNodes(x *semantic.Index) error {
 	}
 	for _, n := range x.Nodes {
 		if err := t.exec("INSERT INTO index_nodes (idx, node) VALUES (?, ?)", x.ID, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requests returns the change requests where selects, in the order they were
+// recorded.
+func (t *txn) requests(where string, args ...any) ([]*runtime.Request, error) {
+	rows, err := t.q.QueryContext(t.ctx, "SELECT body FROM change_requests"+where+" ORDER BY seq", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []*runtime.Request
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		var r runtime.Request
+		if err := json.Unmarshal([]byte(body), &r); err != nil {
+			return nil, fmt.Errorf("sqlite: change request: %w", err)
+		}
+		all = append(all, &r)
+	}
+	return all, rows.Err()
+}
+
+// Version implements runtime.Reader.
+func (t *txn) Version() (runtime.Version, error) {
+	var v sql.NullInt64
+	if err := t.q.QueryRowContext(t.ctx, "SELECT max(version) FROM change_requests WHERE status = 'committed'").Scan(&v); err != nil {
+		return 0, err
+	}
+	if !v.Valid {
+		return runtime.InitialVersion, nil
+	}
+	return runtime.Version(v.Int64), nil
+}
+
+// RequestByKey implements runtime.Reader.
+func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
+	found, err := t.requests(" WHERE key = ?", key)
+	if err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, fmt.Errorf("%w: change request under key %s", semantic.ErrNotFound, key)
+	}
+	return found[len(found)-1], nil
+}
+
+// Requests implements runtime.Reader.
+func (t *txn) Requests(f runtime.RequestFilter) ([]*runtime.Request, error) {
+	var where []string
+	var args []any
+	if f.Run != "" {
+		where, args = append(where, "run = ?"), append(args, f.Run)
+	}
+	if f.Status != "" {
+		where, args = append(where, "status = ?"), append(args, f.Status)
+	}
+	return t.requests(clause(where), args...)
+}
+
+// Changes implements runtime.Reader.
+func (t *txn) Changes(f runtime.ChangeFilter) ([]runtime.Change, error) {
+	where, args := []string{"c.version > ?"}, []any{f.Since}
+	if f.Request != "" {
+		where, args = append(where, "c.request = ?"), append(args, f.Request)
+	}
+	if f.Run != "" {
+		where, args = append(where, "r.run = ?"), append(args, f.Run)
+	}
+	if f.Kind != "" {
+		where, args = append(where, "c.kind = ?"), append(args, f.Kind)
+	}
+	if f.Object != "" {
+		where, args = append(where, "c.object = ?"), append(args, f.Object)
+	}
+	rows, err := t.q.QueryContext(t.ctx, `SELECT c.id, c.request, c.version, c.kind, c.object, c.type, c.before, c.after
+		FROM changes c JOIN change_requests r ON r.id = c.request`+clause(where)+" ORDER BY c.id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []runtime.Change
+	for rows.Next() {
+		var c runtime.Change
+		var before sql.NullString
+		var after string
+		if err := rows.Scan(&c.ID, &c.Request, &c.Version, &c.Kind, &c.Object, &c.Type, &before, &after); err != nil {
+			return nil, err
+		}
+		if before.Valid {
+			c.Before = json.RawMessage(before.String)
+		}
+		c.After = json.RawMessage(after)
+		all = append(all, c)
+	}
+	return all, rows.Err()
+}
+
+func clause(where []string) string {
+	if len(where) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(where, " AND ")
+}
+
+// Record implements runtime.Tx.
+func (t *txn) Record(req *runtime.Request, changes []runtime.Change) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if err := t.exec("INSERT INTO change_requests (id, key, run, status, version, body) VALUES (?, ?, ?, ?, ?, ?)",
+		req.ID, req.Key, null(req.Run), req.Status, req.Version, body); err != nil {
+		return err
+	}
+	for i := range changes {
+		c := &changes[i]
+		var before any
+		if c.Before != nil {
+			before = string(c.Before)
+		}
+		res, err := t.q.ExecContext(t.ctx, "INSERT INTO changes (request, version, kind, object, type, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			c.Request, c.Version, c.Kind, c.Object, c.Type, before, string(c.After))
+		if err != nil {
+			return err
+		}
+		if c.ID, err = res.LastInsertId(); err != nil {
 			return err
 		}
 	}

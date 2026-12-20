@@ -43,7 +43,7 @@ func NewIndex(id string, domain *Domain, parent *Index, scope string, at Stamp) 
 }
 
 // SetNodes makes nodes, live nodes of the index's domain, the nodes it
-// organizes.
+// organizes. Setting the nodes it organizes changes nothing.
 func (x *Index) SetNodes(nodes []*Node, at Stamp) error {
 	if !x.Live() {
 		return fmt.Errorf("%w: index %s is invalidated", ErrState, x.ID)
@@ -59,6 +59,9 @@ func (x *Index) SetNodes(nodes []*Node, at Stamp) error {
 		if !slices.Contains(ids, n.ID) {
 			ids = append(ids, n.ID)
 		}
+	}
+	if slices.Equal(ids, x.Nodes) {
+		return nil
 	}
 	x.Nodes, x.Updated = ids, at
 	return nil
