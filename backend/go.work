@@ -9,6 +9,7 @@ use (
 	./components/prompt
 	./components/workspace
 	./host
+	./knowledge
 )
 
 // The modules require each other at v0.0.0. Once an outside module is in the
