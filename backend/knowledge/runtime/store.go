@@ -1,0 +1,59 @@
+package runtime
+
+import (
+	"context"
+
+	"knowledge/production"
+	"knowledge/semantic"
+)
+
+// Store keeps the objects of Knowledge Runtime. It is the storage only: what
+// may be written, by whom, is Runtime's to check.
+type Store interface {
+	// Update runs f in one transaction: everything f writes takes effect
+	// together if f returns nil, and nothing does otherwise.
+	Update(ctx context.Context, f func(Tx) error) error
+	// View runs f on a consistent view of the objects.
+	View(ctx context.Context, f func(Reader) error) error
+	Close() error
+}
+
+// Reader reads the objects. Each getter fails with an error that wraps
+// semantic.ErrNotFound for an ID it does not hold.
+type Reader interface {
+	Work(id string) (*production.Work, error)
+	Domain(id string) (*semantic.Domain, error)
+	Concept(id string) (*semantic.Concept, error)
+	RelationType(id string) (*semantic.RelationType, error)
+	Node(id string) (*semantic.Node, error)
+	Relation(id string) (*semantic.Relation, error)
+	Evidence(id string) (*semantic.Evidence, error)
+	Index(id string) (*semantic.Index, error)
+	// Referrers returns the live objects that refer to the object: what
+	// would be left referring to something no longer in effect if it were
+	// invalidated.
+	Referrers(kind semantic.ObjectKind, id string) ([]Ref, error)
+	// MergedInto returns the nodes merged into the node.
+	MergedInto(node string) ([]*semantic.Node, error)
+	// EvidenceOf returns the evidence attached to the node or the relation,
+	// invalidated evidence included.
+	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+}
+
+// Tx reads and writes the objects in a transaction.
+type Tx interface {
+	Reader
+	// Insert writes a new object: a *production.Work or one of the
+	// semantic layer's. It fails with an error that wraps
+	// semantic.ErrExists if one of its kind has its ID.
+	Insert(obj any) error
+	// Save writes an object of the semantic layer that exists, as it now
+	// is. Work is never saved again.
+	Save(obj any) error
+}
+
+// Ref names an object.
+type Ref struct {
+	Kind semantic.ObjectKind
+	ID   string
+}

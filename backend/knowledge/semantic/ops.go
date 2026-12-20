@@ -1,0 +1,120 @@
+package semantic
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Op is an operation on the semantic layer. There is no generic create, read,
+// update and delete: each kind of object has the operations below, each
+// allowed to some callers only. Knowledge Runtime applies operations in
+// batches, each batch at once or not at all.
+type Op interface {
+	// Verb says what the operation does.
+	Verb() string
+	// Allowed lists the roles that may perform it.
+	Allowed() []Role
+}
+
+var (
+	organizers = []Role{RoleSemanticAgents}
+	correctors = []Role{RoleSemanticAgents, RoleHuman}
+)
+
+// CreateDomain creates a semantic domain.
+type CreateDomain struct{ ID, Name, Description string }
+
+// DefineConcept defines a concept of a domain.
+type DefineConcept struct{ ID, Domain, Name, Definition string }
+
+// DefineRelationType defines a type of relation.
+type DefineRelationType struct{ ID, Name, Definition string }
+
+// AddNode adds a node, made out of the candidates it comes from or drawn
+// from other nodes.
+type AddNode struct {
+	ID, Domain  string
+	Kind        NodeKind
+	Statement   string
+	Sources     []Source
+	DerivedFrom []string
+}
+
+// ClassifyNode classifies a node under a concept.
+type ClassifyNode struct{ Node, Concept string }
+
+// MergeNodes merges nodes standing for the same real entity into their
+// canonical node.
+type MergeNodes struct {
+	Into  string
+	Nodes []string
+}
+
+// Relate relates one node to another.
+type Relate struct {
+	ID, Type, From, To string
+	Basis              []string
+}
+
+// AttachEvidence attaches evidence to a node or a relation: one of Node and
+// Relation is set. The evidence is a field the source candidate rests on; its
+// version, and its location unless Location says, are the work's.
+type AttachEvidence struct {
+	ID, Node, Relation    string
+	Source                Source
+	Field                 Field
+	Location, Quote, Hash string
+}
+
+// CreateIndex creates an index of a domain, under another or under none.
+type CreateIndex struct{ ID, Domain, Parent, Scope string }
+
+// SetIndexNodes sets the nodes an index organizes.
+type SetIndexNodes struct {
+	Index string
+	Nodes []string
+}
+
+// Invalidate invalidates an object, which stays for history.
+type Invalidate struct {
+	Kind   ObjectKind
+	ID     string
+	Reason string
+}
+
+func (CreateDomain) Verb() string       { return "create domain" }
+func (DefineConcept) Verb() string      { return "define concept" }
+func (DefineRelationType) Verb() string { return "define relation type" }
+func (AddNode) Verb() string            { return "add node" }
+func (ClassifyNode) Verb() string       { return "classify node" }
+func (MergeNodes) Verb() string         { return "merge nodes" }
+func (Relate) Verb() string             { return "relate" }
+func (AttachEvidence) Verb() string     { return "attach evidence" }
+func (CreateIndex) Verb() string        { return "create index" }
+func (SetIndexNodes) Verb() string      { return "set index nodes" }
+func (Invalidate) Verb() string         { return "invalidate" }
+
+// Organizing the semantic layer is the Semantic Agents'; a person may correct
+// what they organized. Workers and Task Agents may do none of it.
+func (CreateDomain) Allowed() []Role       { return organizers }
+func (DefineConcept) Allowed() []Role      { return organizers }
+func (DefineRelationType) Allowed() []Role { return organizers }
+func (AddNode) Allowed() []Role            { return organizers }
+func (ClassifyNode) Allowed() []Role       { return correctors }
+func (MergeNodes) Allowed() []Role         { return correctors }
+func (Relate) Allowed() []Role             { return correctors }
+func (AttachEvidence) Allowed() []Role     { return organizers }
+func (CreateIndex) Allowed() []Role        { return organizers }
+func (SetIndexNodes) Allowed() []Role      { return organizers }
+func (Invalidate) Allowed() []Role         { return correctors }
+
+// Permit checks that caller states who it is and may perform op.
+func Permit(caller Caller, op Op) error {
+	if err := caller.validate(); err != nil {
+		return err
+	}
+	if !slices.Contains(op.Allowed(), caller.Role) {
+		return fmt.Errorf("%w: %s %s may not %s", ErrForbidden, caller.Role, caller.Name, op.Verb())
+	}
+	return nil
+}

@@ -29,12 +29,12 @@ const worker = [
 
 const work = [
   ['产出位置', [
-    ['每个 Worker 一个自己的产出位置', 'todo', ''],
-    ['只有验收通过的工作才写入', 'todo', ''],
+    ['每个 Worker 一个自己的产出位置', 'done', 'Worker 只能写自己的 Work（#3，backend/knowledge/production）'],
+    ['只有验收通过的工作才写入', 'done', '写入要带 Task Agents 的验收；写入后不可改，数据库也拒绝改写（#3）'],
   ]],
   ['内容', [
-    ['wiki 节点：Fact、Entity、局部 Claim，附查询语句和原始记录编号', 'todo', ''],
-    ['字段可被语义层引用为 evidence', 'todo', ''],
+    ['wiki 节点：Fact、Entity、局部 Claim，附查询语句和原始记录编号', 'partial', '候选节点带类别、陈述、所依据的字段（数据源、字段、位置、来源版本）、初始分类提案和不确定性（#3）；Worker 按 Node Contract 产出还没有接上'],
+    ['字段可被语义层引用为 evidence', 'done', '证据必须是候选节点所依据的字段（#3）'],
   ]],
 ]
 
@@ -198,8 +198,8 @@ const objectProgress = {
   17: worker,
   9: [
     ['两层', [
-      ['语义知识层', 'todo', ''],
-      ['知识产出层', 'todo', ''],
+      ['语义知识层', 'partial', '六类对象的存储、唯一写入口（一批操作原子生效）、读取与追溯（#3，backend/knowledge/runtime）；变更记录、版本等在 #18、#11'],
+      ['知识产出层', 'done', 'Worker 写入验收过的 Work（#3）'],
     ]],
     ['对外', [
       ['供 Task Agents 读取问数', 'todo', ''],
@@ -209,15 +209,19 @@ const objectProgress = {
   ],
   42: [
     ['六类核心对象', [
-      ['Semantic Domain', 'todo', ''],
-      ['Ontology', 'todo', ''],
-      ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'todo', ''],
-      ['Node', 'todo', ''],
-      ['Relation', 'todo', ''],
-      ['Evidence（来源、位置、原文引用或哈希、来源版本）', 'todo', ''],
+      ['Semantic Domain', 'done', '#3，backend/knowledge/semantic'],
+      ['Ontology', 'partial', '概念与关系类型的存储，带版本，不预置任何业务类型（#3）；起草与按版本生效在 #7'],
+      ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'partial', '父 Index、Node 引用、语义范围（#3）；统计、覆盖概念、未解决问题等组织状态在 #4'],
+      ['Node', 'done', '未分类、已分类、归并进统一节点、失效；稳定身份，追溯到多个候选节点（#3）'],
+      ['Relation', 'done', '类型须是 Ontology 定义过的，可跨语义域（#3）'],
+      ['Evidence（来源、位置、原文引用或哈希、来源版本）', 'partial', '存储，不可改，只能失效；来源版本取自 Work 的字段引用，调用方给不了别的（#3）；有效性与重新验证在 #5'],
     ]],
     ['追溯', [
-      ['每条语义追溯到知识产出层的具体字段', 'todo', ''],
+      ['每条语义追溯到知识产出层的具体字段', 'done', 'Runtime.Trace：节点及归并进来的节点 → Worker、Work、候选节点、字段与证据；综合结论 → 所依据的节点（#3）'],
+    ]],
+    ['写入约束', [
+      ['没有通用增删改查：每类对象有自己的操作和允许的发起者', 'done', '#3；调用方传参声明身份'],
+      ['一批操作全部生效或一条都不写；对象只失效不删除，仍被引用时拒绝失效', 'done', '#3；数据库的外键与触发器是第二道防线'],
     ]],
   ],
   45: work,
@@ -374,6 +378,7 @@ const krRun = '2026-12-20 #8 功能测试：真的 Knowledge Runner 在真模型
 const krRun2 = '2026-12-20 #8 功能测试（加上 Token 预算后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-200954'
 const krTokensRun = '2026-12-20 #8 功能测试：10 万 token 预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfTokens/20261220-201518'
 const krResumeRun = '2026-12-20 #8 功能测试：被打断后接着做，backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261220-201948'
+const rtRun = '2026-12-20 #3 功能测试：语义空间的变更经真的 Knowledge Runtime 落库，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-221407'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -393,6 +398,7 @@ export const sediment = {
       ['共用一份变更请求格式后，成员提交的 45 条变更只有 1 条被拒（重复提交已有的关系），格式问题消失。格式和工作约定写在所有成员共用的 protocol 提示词里，各成员的提示词只写职责。', krRun],
       ['语义空间要能读语义层的最新版本、能回到原始数据核对证据：成员经 semview 读语义层 34 次、经 taskenv 查数据 100 次。归并 Crossfit_Hanna 的依据是两个独立数据源用同一商户键关联，并核对了 MCC；名字相近的 Golfclub_Baron_Friso 没有被误并。', krRun],
       ['语义空间把单个 agent 靠不住的术语问题沉淀成了带出处的结论：DABstep 的「欺诈」按金额比率算，单个 agent 两次只答对一次；语义空间里，按笔数算的说法（N-03）被标为和手册定义相矛盾，并形成综合结论 S-FraudManualDefinition 说明两种口径。后续任务直接引用它即可。', krRun],
+      ['本体真由成员自己定义时，它们会建出自己的语义域和关系类型，不一定是示例里那几种：13 个候选节点，成员定义了 4 个语义域、4 种关系类型（defined_by、depends_on、governed_by、qualifies）和 10 个概念；按笔数算欺诈的说法没有建成"矛盾"，而是建成受手册定义约束、被另一说法限定，再用综合结论说明两种口径。测试和指标不能按业务关系的名字下判断，要看语义是否成立。', rtRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
@@ -444,6 +450,10 @@ export const sediment = {
       ['变更请求的去重要由 Runtime 做，不能靠 Agent 自觉：关联在别人已经提交过之后，又提交了同一条关系（N-01 supports N-04），被确定性校验拒绝。', krRun],
       ['一个新概念影响哪些节点，要等同一批变更全部生效后再算：替身第一版在概念生效那一刻就算，把同一批里紧接着就归了类的节点也算进去，下一层会白白再分类一遍。', '2026-12-20 #8 单元测试 TestKnowledgeChecksChangeRequests'],
       ['Index 状态信号要有阈值或聚合：替身对每条跨概念的关系都发一个抽象信号，15 条关系里有 11 条触发，第 2 层几乎全是抽象任务。真 Runtime 的信号（#4）要按 Index 汇总，或者设阈值。', krRun],
+      ['真的 Runtime 上，确定性校验拦住的正是该拦的：抽象成员在综合结论里引用了已经归并的节点，被拒 4 次（要引用统一实体）。可拒绝结果没有回到提交者那里，成员是自己重读语义层才发现、改成引用统一实体后提交成功的。真系统要把每个变更请求的处理结果回给提交者（#18）。', rtRun],
+      ['能从已有记录派生的值，就不该让调用方再填一次：证据的来源版本第一版由调用方填写，只核对了字段名，结果能写进一个 Work 里不存在的版本，按它追不回原字段。已改为字段用"数据源加字段名"指明，版本和位置从 Work 的字段引用派生；同一候选节点重复引用同一字段在写入时拒绝，免得派生出不确定的版本。', '2026-12-20 PR #24 复审'],
+      ['一个操作改变了对象的状态，所有引用它的对象都要在同一事务里跟着变，或者拒绝这个操作：归并第一版只改了被归并的节点，活跃索引仍引用这个已不活跃的节点，而索引自己的写入口本来就拒绝这种成员。已改为归并时在同一批操作里把索引改为组织统一节点，做不到就整次归并失败。', '2026-12-20 PR #24 复审'],
+      ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },
   44: workerSpace,

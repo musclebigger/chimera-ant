@@ -1,0 +1,436 @@
+// Package sqlite keeps Knowledge Runtime in a SQLite database: it implements
+// the runtime's Store. It uses the pure Go driver modernc.org/sqlite, so the
+// backend builds without cgo.
+//
+// Each kind of object has a table: the object itself as JSON, and its
+// references as columns that foreign keys hold to what they refer to. Beside
+// Knowledge Runtime's checks, the database refuses on its own what must never
+// happen: deleting an object, changing work once written, and moving
+// evidence or a node's sources.
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	_ "modernc.org/sqlite"
+
+	"knowledge/production"
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// Store is Knowledge Runtime's store in a SQLite database.
+type Store struct{ db *sql.DB }
+
+var _ runtime.Store = (*Store)(nil)
+
+// Open opens the database at path, creating it and its tables if need be.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// One connection: writes are serialized, and every transaction sees
+	// the foreign keys on.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+var schema = `
+CREATE TABLE IF NOT EXISTS works (
+	id TEXT PRIMARY KEY, worker TEXT NOT NULL, task TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS candidates (
+	work TEXT NOT NULL REFERENCES works(id), id TEXT NOT NULL, PRIMARY KEY (work, id));
+CREATE TABLE IF NOT EXISTS domains (
+	id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS concepts (
+	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id), state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS relation_types (
+	id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS nodes (
+	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id),
+	concept TEXT REFERENCES concepts(id), merged_into TEXT REFERENCES nodes(id),
+	state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS node_sources (
+	node TEXT NOT NULL REFERENCES nodes(id), work TEXT NOT NULL, candidate TEXT NOT NULL,
+	PRIMARY KEY (node, work, candidate), FOREIGN KEY (work, candidate) REFERENCES candidates(work, id));
+CREATE TABLE IF NOT EXISTS node_derivations (
+	node TEXT NOT NULL REFERENCES nodes(id), source TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (node, source));
+CREATE TABLE IF NOT EXISTS relations (
+	id TEXT PRIMARY KEY, type TEXT NOT NULL REFERENCES relation_types(id),
+	from_node TEXT NOT NULL REFERENCES nodes(id), to_node TEXT NOT NULL REFERENCES nodes(id),
+	state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence (
+	id TEXT PRIMARY KEY, node TEXT REFERENCES nodes(id), relation TEXT REFERENCES relations(id),
+	work TEXT NOT NULL, candidate TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL,
+	FOREIGN KEY (work, candidate) REFERENCES candidates(work, id),
+	CHECK ((node IS NULL) <> (relation IS NULL)));
+CREATE TABLE IF NOT EXISTS indexes (
+	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id), parent TEXT REFERENCES indexes(id),
+	state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS index_nodes (
+	idx TEXT NOT NULL REFERENCES indexes(id), node TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (idx, node));
+` + guards
+
+// guards are the triggers by which the database refuses on its own what
+// must never happen. The nodes an index organizes are its current state, and
+// may be replaced; nothing else is ever deleted.
+var guards = func() string {
+	var b strings.Builder
+	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
+		"node_sources", "node_derivations", "relations", "evidence", "indexes"} {
+		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
+	}
+	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations"} {
+		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_changed BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, '%s are never changed'); END;\n", t, t, t)
+	}
+	b.WriteString(`CREATE TRIGGER IF NOT EXISTS evidence_stays BEFORE UPDATE ON evidence
+	WHEN NEW.node IS NOT OLD.node OR NEW.relation IS NOT OLD.relation OR NEW.work IS NOT OLD.work OR NEW.candidate IS NOT OLD.candidate
+	BEGIN SELECT RAISE(ABORT, 'evidence is never moved'); END;
+CREATE TRIGGER IF NOT EXISTS relation_ends_stay BEFORE UPDATE ON relations
+	WHEN NEW.type IS NOT OLD.type OR NEW.from_node IS NOT OLD.from_node OR NEW.to_node IS NOT OLD.to_node
+	BEGIN SELECT RAISE(ABORT, 'a relation''s type and ends are never changed'); END;
+`)
+	return b.String()
+}()
+
+// Update implements runtime.Store.
+func (s *Store) Update(ctx context.Context, f func(runtime.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := f(&txn{ctx: ctx, q: tx}); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// View implements runtime.Store.
+func (s *Store) View(ctx context.Context, f func(runtime.Reader) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return f(&txn{ctx: ctx, q: tx})
+}
+
+type txn struct {
+	ctx context.Context
+	q   *sql.Tx
+}
+
+// get reads the object with id from table: what names its kind in errors.
+func get[T any](t *txn, table, what, id string) (*T, error) {
+	var body string
+	err := t.q.QueryRowContext(t.ctx, "SELECT body FROM "+table+" WHERE id = ?", id).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s %s", semantic.ErrNotFound, what, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v T
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		return nil, fmt.Errorf("sqlite: %s %s: %w", what, id, err)
+	}
+	return &v, nil
+}
+
+func (t *txn) Work(id string) (*production.Work, error) {
+	return get[production.Work](t, "works", "work", id)
+}
+
+func (t *txn) Domain(id string) (*semantic.Domain, error) {
+	return get[semantic.Domain](t, "domains", "domain", id)
+}
+
+func (t *txn) Concept(id string) (*semantic.Concept, error) {
+	return get[semantic.Concept](t, "concepts", "concept", id)
+}
+
+func (t *txn) RelationType(id string) (*semantic.RelationType, error) {
+	return get[semantic.RelationType](t, "relation_types", "relation type", id)
+}
+
+func (t *txn) Node(id string) (*semantic.Node, error) {
+	return get[semantic.Node](t, "nodes", "node", id)
+}
+
+func (t *txn) Relation(id string) (*semantic.Relation, error) {
+	return get[semantic.Relation](t, "relations", "relation", id)
+}
+
+func (t *txn) Evidence(id string) (*semantic.Evidence, error) {
+	return get[semantic.Evidence](t, "evidence", "evidence", id)
+}
+
+func (t *txn) Index(id string) (*semantic.Index, error) {
+	return get[semantic.Index](t, "indexes", "index", id)
+}
+
+// referrers are, for each kind, the queries for the live objects that refer
+// to one of it.
+var referrers = map[semantic.ObjectKind][]struct {
+	kind  semantic.ObjectKind
+	query string
+}{
+	semantic.KindDomain: {
+		{semantic.KindConcept, "SELECT id FROM concepts WHERE domain = ? AND state = 'active'"},
+		{semantic.KindNode, "SELECT id FROM nodes WHERE domain = ? AND state IN ('unclassified', 'classified')"},
+		{semantic.KindIndex, "SELECT id FROM indexes WHERE domain = ? AND state = 'active'"},
+	},
+	semantic.KindConcept: {
+		{semantic.KindNode, "SELECT id FROM nodes WHERE concept = ? AND state = 'classified'"},
+	},
+	semantic.KindRelationType: {
+		{semantic.KindRelation, "SELECT id FROM relations WHERE type = ? AND state = 'active'"},
+	},
+	semantic.KindNode: {
+		{semantic.KindRelation, "SELECT id FROM relations WHERE ? IN (from_node, to_node) AND state = 'active'"},
+		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_nodes n ON n.idx = i.id WHERE n.node = ? AND i.state = 'active'"},
+		{semantic.KindNode, "SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified')"},
+	},
+	semantic.KindIndex: {
+		{semantic.KindIndex, "SELECT id FROM indexes WHERE parent = ? AND state = 'active'"},
+	},
+}
+
+func (t *txn) Referrers(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) {
+	var refs []runtime.Ref
+	for _, r := range referrers[kind] {
+		ids, err := t.ids(r.query, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range ids {
+			refs = append(refs, runtime.Ref{Kind: r.kind, ID: x})
+		}
+	}
+	return refs, nil
+}
+
+func (t *txn) ids(query string, args ...any) ([]string, error) {
+	rows, err := t.q.QueryContext(t.ctx, query+" ORDER BY 1", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
+	ids, err := t.ids("SELECT id FROM nodes WHERE merged_into = ?", node)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []*semantic.Node
+	for _, id := range ids {
+		n, err := t.Node(id)
+		if err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, nil
+}
+
+func (t *txn) EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error) {
+	column := map[semantic.ObjectKind]string{semantic.KindNode: "node", semantic.KindRelation: "relation"}[kind]
+	if column == "" {
+		return nil, fmt.Errorf("%w: evidence is attached to nodes and relations, not to a %s", semantic.ErrInvalid, kind)
+	}
+	ids, err := t.ids("SELECT id FROM evidence WHERE "+column+" = ?", id)
+	if err != nil {
+		return nil, err
+	}
+	var all []*semantic.Evidence
+	for _, x := range ids {
+		e, err := t.Evidence(x)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, e)
+	}
+	return all, nil
+}
+
+func (t *txn) exec(query string, args ...any) error {
+	_, err := t.q.ExecContext(t.ctx, query, args...)
+	return err
+}
+
+func null(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// Insert implements runtime.Tx.
+func (t *txn) Insert(obj any) error {
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	exists := func(table, what, id string) error {
+		var n int
+		if err := t.q.QueryRowContext(t.ctx, "SELECT count(*) FROM "+table+" WHERE id = ?", id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s %s", semantic.ErrExists, what, id)
+		}
+		return nil
+	}
+	switch o := obj.(type) {
+	case *production.Work:
+		if err := exists("works", "work", o.ID); err != nil {
+			return err
+		}
+		if err := t.exec("INSERT INTO works (id, worker, task, body) VALUES (?, ?, ?, ?)", o.ID, o.Worker, o.Task, body); err != nil {
+			return err
+		}
+		for _, c := range o.Candidates {
+			if err := t.exec("INSERT INTO candidates (work, id) VALUES (?, ?)", o.ID, c.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *semantic.Domain:
+		if err := exists("domains", "domain", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO domains (id, state, body) VALUES (?, ?, ?)", o.ID, o.State, body)
+	case *semantic.Concept:
+		if err := exists("concepts", "concept", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO concepts (id, domain, state, body) VALUES (?, ?, ?, ?)", o.ID, o.Domain, o.State, body)
+	case *semantic.RelationType:
+		if err := exists("relation_types", "relation type", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO relation_types (id, state, body) VALUES (?, ?, ?)", o.ID, o.State, body)
+	case *semantic.Node:
+		if err := exists("nodes", "node", o.ID); err != nil {
+			return err
+		}
+		if err := t.exec("INSERT INTO nodes (id, domain, concept, merged_into, state, body) VALUES (?, ?, ?, ?, ?, ?)",
+			o.ID, o.Domain, null(o.Concept), null(o.MergedInto), o.State, body); err != nil {
+			return err
+		}
+		for _, s := range o.Sources {
+			if err := t.exec("INSERT INTO node_sources (node, work, candidate) VALUES (?, ?, ?)", o.ID, s.Work, s.Candidate); err != nil {
+				return err
+			}
+		}
+		for _, d := range o.DerivedFrom {
+			if err := t.exec("INSERT INTO node_derivations (node, source) VALUES (?, ?)", o.ID, d); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *semantic.Relation:
+		if err := exists("relations", "relation", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO relations (id, type, from_node, to_node, state, body) VALUES (?, ?, ?, ?, ?, ?)",
+			o.ID, o.Type, o.From, o.To, o.State, body)
+	case *semantic.Evidence:
+		if err := exists("evidence", "evidence", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO evidence (id, node, relation, work, candidate, state, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			o.ID, null(o.Node), null(o.Relation), o.Source.Work, o.Source.Candidate, o.State, body)
+	case *semantic.Index:
+		if err := exists("indexes", "index", o.ID); err != nil {
+			return err
+		}
+		if err := t.exec("INSERT INTO indexes (id, domain, parent, state, body) VALUES (?, ?, ?, ?, ?)",
+			o.ID, o.Domain, null(o.Parent), o.State, body); err != nil {
+			return err
+		}
+		return t.indexNodes(o)
+	}
+	return fmt.Errorf("sqlite: cannot insert a %T", obj)
+}
+
+// Save implements runtime.Tx. It writes what may change of an object: its
+// state and its body, and a node's concept and canonical node; what an
+// object refers to otherwise never changes.
+func (t *txn) Save(obj any) error {
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	switch o := obj.(type) {
+	case *semantic.Domain:
+		return t.update("UPDATE domains SET state = ?, body = ? WHERE id = ?", "domain", o.ID, o.State, body, o.ID)
+	case *semantic.Concept:
+		return t.update("UPDATE concepts SET state = ?, body = ? WHERE id = ?", "concept", o.ID, o.State, body, o.ID)
+	case *semantic.RelationType:
+		return t.update("UPDATE relation_types SET state = ?, body = ? WHERE id = ?", "relation type", o.ID, o.State, body, o.ID)
+	case *semantic.Node:
+		return t.update("UPDATE nodes SET concept = ?, merged_into = ?, state = ?, body = ? WHERE id = ?", "node", o.ID,
+			null(o.Concept), null(o.MergedInto), o.State, body, o.ID)
+	case *semantic.Relation:
+		return t.update("UPDATE relations SET state = ?, body = ? WHERE id = ?", "relation", o.ID, o.State, body, o.ID)
+	case *semantic.Evidence:
+		return t.update("UPDATE evidence SET state = ?, body = ? WHERE id = ?", "evidence", o.ID, o.State, body, o.ID)
+	case *semantic.Index:
+		if err := t.update("UPDATE indexes SET state = ?, body = ? WHERE id = ?", "index", o.ID, o.State, body, o.ID); err != nil {
+			return err
+		}
+		return t.indexNodes(o)
+	}
+	return fmt.Errorf("sqlite: cannot save a %T", obj)
+}
+
+func (t *txn) update(query, what, id string, args ...any) error {
+	res, err := t.q.ExecContext(t.ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, fmt.Errorf("%w: %s %s", semantic.ErrNotFound, what, id))
+	}
+	return nil
+}
+
+// indexNodes makes the nodes the index organizes its rows.
+func (t *txn) indexNodes(x *semantic.Index) error {
+	if err := t.exec("DELETE FROM index_nodes WHERE idx = ?", x.ID); err != nil {
+		return err
+	}
+	for _, n := range x.Nodes {
+		if err := t.exec("INSERT INTO index_nodes (idx, node) VALUES (?, ?)", x.ID, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}

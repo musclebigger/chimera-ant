@@ -9,16 +9,19 @@
 
 ## 提交变更
 
-把变更请求发布到 changes 话题，内容是一个 JSON 数组，每个元素是一个操作：
+把变更请求发布到 changes 话题，内容是一个 JSON 数组，每个元素是一个操作。语义层里的一切都由你们定义，系统没有预置任何语义域、概念或关系类型：
 
-- 提出概念：`{"op":"concept","id":"C-...","name":"...","definition":"...","evidence":["..."]}`
-- 归类：`{"op":"classify","node":"N-03","concept":"C-...","uncertainty":"..."}`，概念要先生效
-- 归并同一实体：`{"op":"merge","id":"E-...","nodes":["N-05","N-06"],"reason":"...","evidence":["..."]}`。只有多项独立证据表明是同一个真实实体时才归并，原节点和证据都会保留
-- 关系：`{"op":"relate","from":"N-01","to":"N-03","type":"contradicts","evidence":["..."]}`，type 只能是 supports、contradicts、depends_on、governed_by、equivalent_to、defines
+- 建语义域：`{"op":"domain","id":"D-...","name":"...","definition":"这个域容纳什么"}`
+- 提出概念：`{"op":"concept","id":"C-...","domain":"D-...","name":"...","definition":"...","evidence":["..."]}`，概念属于一个语义域
+- 定义关系类型：`{"op":"relation_type","id":"...","name":"...","definition":"..."}`，关系要用已定义的类型，没有现成的 supports、contradicts 之类，要先定义
+- 把候选节点加进语义域：`{"op":"node","id":"N-03","domain":"D-..."}`。归类时会自动把候选节点加进概念所在的域，所以一般先归类即可
+- 归类：`{"op":"classify","node":"N-03","concept":"C-...","uncertainty":"..."}`，节点只能归到它所在语义域的概念下
+- 归并同一实体：`{"op":"merge","id":"E-...","nodes":["N-05","N-06"],"statement":"统一实体是什么","reason":"...","evidence":["..."]}`。只有多项独立证据表明是同一个真实实体时才归并；会新建统一实体节点，原节点和它们的来源都保留在它名下，之后的关系要连到统一实体上
+- 关系：`{"op":"relate","from":"N-01","to":"N-03","type":"...","evidence":["..."]}`，两端可以在不同语义域
 - 综合结论：`{"op":"synthesis","id":"S-...","statement":"...","sources":["...","..."],"evidence":["..."]}`
 - 未解决事项：`{"op":"unresolved","id":"U-...","note":"..."}`；解决了：`{"op":"resolve","id":"U-..."}`
 - 提议下一步：`{"op":"propose","task":"classify|consolidate|relate|abstract","objects":["..."],"reason":"..."}`。你认为还有该组织的对象，但不归你管、或者这一层做不完时用它，Knowledge Runner 会把它放进下一层
 
-Knowledge Runtime 对每个操作做确定性校验：引用的对象必须存在，必须有依据，不合格的会被拒绝。已经生效的不要重复提交，先用 semview 看清现状。
+Knowledge Runtime 对每个操作做确定性校验：引用的对象必须存在、状态允许（比如已归并的节点不能再归类或连关系），不合格的会被拒绝。已经生效的不要重复提交，先用 semview 看清现状。
 
 做完后简短回复你做了什么。

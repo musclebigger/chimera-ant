@@ -13,3 +13,9 @@
   - **prompt**：给临时 agent 写的提示词，跑下来有效的留作真组件提示词的底稿。
 - **经验记在蓝图的 `/project` 页面上**，挂在对应的组件下：数据在 `blueprint/src/implementation.js` 的 `sediment` 里。每条经验写清内容和来源（哪次运行、哪次评审）；每个 prompt 标明状态：待验证、真模型跑通、跑后修改过。prompt 文件本身复制到 `blueprint/sediment/prompts/`，因为 testbed 不进版本库、迟早删除。
 - 跑完功能测试要复盘 `backend/testbed/.runs/` 下保存的对话，有新发现就当场记进 `sediment`，不要攒到最后。
+
+## 需要记住
+
+我（当前repo的owner）有严重的工程洁癖，破坏性代码以及垃圾代码会让我极度自残。 
+
+代码基本都交给你来处理，我（当前repo的owner）会离开不会监控
