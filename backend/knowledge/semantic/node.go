@@ -1,0 +1,144 @@
+package semantic
+
+import (
+	"fmt"
+	"slices"
+)
+
+// NodeKind is what kind of statement a node makes. These are kinds of
+// knowledge, not of any business: what the node is about is its concept.
+type NodeKind string
+
+const (
+	// Fact: a statement with evidence.
+	Fact NodeKind = "fact"
+	// Entity: a thing in the world, such as an organization or a person.
+	Entity NodeKind = "entity"
+	// Claim: a statement yet to be verified.
+	Claim NodeKind = "claim"
+	// Synthesis: a conclusion drawn from other nodes.
+	Synthesis NodeKind = "synthesis"
+)
+
+// Source is a candidate node of the knowledge production layer that a node
+// comes from: a Worker's work, and the candidate in it.
+type Source struct {
+	Work      string
+	Candidate string
+}
+
+// Node is a node of the semantic layer: a statement the Semantic Agents
+// organized out of what the Workers produced. It is not a Worker's candidate
+// node, which stays in the production layer as a fact of production; it
+// traces back to the candidates it comes from, and its identity is stable.
+type Node struct {
+	ID        string
+	Domain    string
+	Kind      NodeKind
+	Statement string
+	// State is Unclassified, Classified, Merged or Invalidated.
+	State State
+	// Concept is the concept the node is classified under.
+	Concept string `json:",omitempty"`
+	// MergedInto is the canonical node of a merged node.
+	MergedInto string `json:",omitempty"`
+	// Sources are the candidates the node comes from; DerivedFrom the nodes
+	// a synthesis is drawn from.
+	Sources     []Source `json:",omitempty"`
+	DerivedFrom []string `json:",omitempty"`
+	Created     Stamp
+	Updated     Stamp
+	Invalidated *Invalidation `json:",omitempty"`
+}
+
+// NewNode returns a new, unclassified node of domain. A fact, an entity or a
+// claim comes from at least one candidate; a synthesis is drawn from at
+// least two live nodes. Knowledge Runtime checks that the candidates exist.
+func NewNode(id string, domain *Domain, kind NodeKind, statement string, sources []Source, derivedFrom []*Node, at Stamp) (*Node, error) {
+	if err := firstError(required("a node's ID", id), required("a node's statement", statement)); err != nil {
+		return nil, err
+	}
+	if !domain.Live() {
+		return nil, fmt.Errorf("%w: domain %s is invalidated", ErrState, domain.ID)
+	}
+	n := &Node{ID: id, Domain: domain.ID, Kind: kind, Statement: statement, State: Unclassified, Created: at, Updated: at}
+	for _, s := range sources {
+		if s.Work == "" || s.Candidate == "" {
+			return nil, fmt.Errorf("%w: a node's source names a work and a candidate", ErrInvalid)
+		}
+		if !slices.Contains(n.Sources, s) {
+			n.Sources = append(n.Sources, s)
+		}
+	}
+	for _, d := range derivedFrom {
+		if !d.Live() {
+			return nil, fmt.Errorf("%w: node %s is %s", ErrState, d.ID, d.State)
+		}
+		if !slices.Contains(n.DerivedFrom, d.ID) {
+			n.DerivedFrom = append(n.DerivedFrom, d.ID)
+		}
+	}
+	switch kind {
+	case Fact, Entity, Claim:
+		if len(n.Sources) == 0 {
+			return nil, fmt.Errorf("%w: a %s node comes from at least one candidate", ErrInvalid, kind)
+		}
+	case Synthesis:
+		if len(n.DerivedFrom) < 2 {
+			return nil, fmt.Errorf("%w: a synthesis is drawn from at least two nodes", ErrInvalid)
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown node kind %q", ErrInvalid, kind)
+	}
+	return n, nil
+}
+
+// Live reports whether the node is in effect: neither merged nor
+// invalidated.
+func (n *Node) Live() bool { return n.State == Unclassified || n.State == Classified }
+
+// Classify classifies the node under concept, a live concept of its domain.
+func (n *Node) Classify(c *Concept, at Stamp) error {
+	switch {
+	case !n.Live():
+		return fmt.Errorf("%w: node %s is %s", ErrState, n.ID, n.State)
+	case !c.Live():
+		return fmt.Errorf("%w: concept %s is invalidated", ErrState, c.ID)
+	case c.Domain != n.Domain:
+		return fmt.Errorf("%w: concept %s is of domain %s, node %s of domain %s", ErrInvalid, c.ID, c.Domain, n.ID, n.Domain)
+	case n.Concept == c.ID:
+		return fmt.Errorf("%w: node %s is classified under %s already", ErrState, n.ID, c.ID)
+	}
+	n.State, n.Concept, n.Updated = Classified, c.ID, at
+	return nil
+}
+
+// MergeInto makes the node one with canonical, a live node standing for the
+// same real entity: the node stays, with its sources and evidence, merged
+// into canonical. New relations go to canonical; the relations made before
+// stay as they were (moving them to canonical, and undoing a merge, are #6's).
+func (n *Node) MergeInto(canonical *Node, at Stamp) error {
+	switch {
+	case n.ID == canonical.ID:
+		return fmt.Errorf("%w: node %s cannot be merged into itself", ErrInvalid, n.ID)
+	case !n.Live():
+		return fmt.Errorf("%w: node %s is %s", ErrState, n.ID, n.State)
+	case !canonical.Live():
+		return fmt.Errorf("%w: node %s is %s", ErrState, canonical.ID, canonical.State)
+	}
+	n.State, n.MergedInto, n.Updated = Merged, canonical.ID, at
+	return nil
+}
+
+// Invalidate ends the node. Knowledge Runtime refuses it while live
+// relations or indexes refer to it.
+func (n *Node) Invalidate(inv Invalidation) error {
+	if err := required("the reason for invalidating node "+n.ID, inv.Reason); err != nil {
+		return err
+	}
+	if n.State == Invalidated {
+		return fmt.Errorf("%w: node %s is invalidated already", ErrState, n.ID)
+	}
+	n.State, n.Invalidated, n.Updated = Invalidated, &inv, inv.Stamp
+	return nil
+}

@@ -1,22 +1,25 @@
 // Package semantic is the semantic knowledge layer (blueprint object 42): the
-// six kinds of objects the semantic space is made of, and the deterministic
-// checks on them.
+// six kinds of objects the semantic space is made of, what each allows, and
+// the deterministic checks on them. The system schema holds no business: no
+// entity type, no attribute and no relation type of any domain is preset;
+// the ontology the Semantic Agents define says them.
 //
-//   - Domain: a semantic domain.
-//   - Ontology and Concept: the concepts in effect, by version; a concept is
-//     drafted, takes effect, and may be superseded.
-//   - Index: the state of organization only, never full text: child indexes
-//     and node references, semantic scope, concepts covered, unresolved
-//     items, statistics.
-//   - Node: Fact, Entity, Claim and Synthesis; Canonical, the single identity
-//     of one real entity, keeping the original nodes, aliases and evidence,
-//     and undoable.
-//   - Relation: supports, contradicts, depends_on, governed_by, equivalent_to
-//     and so on, across domains too.
-//   - Evidence: where a statement comes from, down to a field of the
-//     knowledge production layer: source, location, quote or hash, and the
-//     source's version, so that it can be traced and verified again.
-//   - Unresolved: what could not be settled, open until resolved or deferred.
+//   - Domain: a space of knowledge its concepts, nodes and indexes belong to.
+//   - Ontology: the concepts of each domain and the relation types, each at
+//     a version, never overwritten (drafting and versioned activation: #7).
+//   - Index: the state of organization of part of a domain, never full text:
+//     its parent and the nodes it organizes (the rest of its state: #4).
+//   - Node: a fact, an entity, a claim or a synthesis, organized out of the
+//     Workers' candidates, which it traces back to; unclassified, classified,
+//     merged into its canonical node, or invalidated.
+//   - Relation: between two nodes, of a type the ontology defines, across
+//     domains too.
+//   - Evidence: a field of a candidate a node or a relation rests on, where
+//     in the source, the quote or the hash, and the source's version; never
+//     changed (its validity: #5).
 //
-// Every other package of the domain uses these types; this one uses none.
+// There is no generic create, read, update and delete: each kind has its own
+// operations (Op), each allowed to some callers (Role) only, and objects are
+// invalidated, never deleted. Every other package of the domain uses these
+// types; this one uses none of them.
 package semantic

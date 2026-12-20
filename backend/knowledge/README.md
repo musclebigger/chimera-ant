@@ -8,12 +8,21 @@ Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，
 
 | 包 | 组件 | 蓝图 | issue | 状态 |
 |---|---|---|---|---|
-| [runner](runner/) | Knowledge Runner：一次 Semantic Run 的递归控制与退出；首次构建、旁路整理的触发；运行事实 | issue 提议，放在 Knowledge Runtime 一侧 | #8 #9 #10 #19 | 包说明；#8 开发中 |
-| [semantic](semantic/) | 语义知识层：Domain、Ontology 与 Concept、Index、Node 与统一实体标识、Relation、Evidence、未解决事项；确定性校验 | 对象 42 | #3 #4 #5 #6 #7 | 包说明 |
-| [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #5 | 包说明 |
-| [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #7 #10 #11 #13 #14 #18 | 包说明 |
+| [runner](runner/) | Knowledge Runner：一次 Semantic Run 的递归控制与退出；首次构建、旁路整理的触发；运行事实 | issue 提议，放在 Knowledge Runtime 一侧 | #8 #9 #10 #19 | #8 已实现 |
+| [semantic](semantic/) | 语义知识层：Domain、Ontology（概念与关系类型）、Index、Node、Relation、Evidence；每类对象的操作与允许的发起者；确定性校验 | 对象 42 | #3 #4 #5 #6 #7 | #3 已实现 |
+| [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #3 #5 | #3 已实现 |
+| [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #3 #7 #10 #11 #13 #14 #18 | #3 已实现（写入口、读取、追溯、存储） |
 
-每个包现在只有包说明（`doc.go`），写明它是什么、包含哪些对象；对象做到对应的 issue 时再写。存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。
+存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。
+
+## 语义对象与存储（#3）
+
+- **两层，两种对象**：知识产出层的 Work 由 Worker 自己写进自己的产出位置，必须带着 Task Agents 对这份工作的验收（`production.Acceptance`），写入后不可改。语义层的六类对象由 Semantic Agents 组织；Node 不等于候选节点，它追溯到一个或多个候选节点（`semantic.Source`），归并时原节点和来源都保留在统一的节点名下。
+- **调用方声明身份**：每次写入都带 `semantic.Caller`（角色加名字）。Worker 只能写自己的 Work；语义层只有 Semantic Agents 能组织，人可以纠正（归类、归并、关联、失效）；Task Agents 什么都不写。身份是否属实，等以后有认证再管。
+- **系统 Schema 不带业务**：不预置业务实体类型，关系类型不写死枚举，概念和关系类型都由 Semantic Agents 定义（`DefineConcept`、`DefineRelationType`），已定义的不会被覆盖。Fact、Entity、Claim、Synthesis 是认知类别，不是业务类型。
+- **没有通用增删改查**：语义层只有 `Runtime.Apply` 一个写入口，一批操作逐条校验（发起者、字段、引用是否存在、对象状态是否允许），全部生效或一条都不写。对象只失效、不删除；还有活着的对象引用它时，拒绝失效。#18 会在这个写入口外面加上变更请求和实际 Diff，#11 加上版本。
+- **数据库自己也拒绝**：外键保证引用存在；触发器禁止删除任何对象，禁止改写 Work 和候选节点，禁止挪动证据、节点来源和关系的两端。
+- **追溯**：`Runtime.Trace` 从一个 Node 追到它和归并进来的节点所来自的 Worker、Work、候选节点和字段，以及它们的证据；综合结论追到它所依据的节点。
 
 ## Knowledge Runner：一次 Semantic Run（#8）
 
