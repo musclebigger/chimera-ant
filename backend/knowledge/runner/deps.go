@@ -98,16 +98,21 @@ type Knowledge interface {
 	// since the semantic version since, and what that calls for.
 	Outcome(ctx context.Context, run, since string) (Outcome, error)
 	// Begin assigns the next generation of the run with the given ID,
-	// atomically: greater than every generation assigned to the run before.
-	// Each attempt at a run begins with it, and stamps every record it gives
-	// to keep with its generation.
+	// atomically: greater than every generation assigned to the run before,
+	// whatever the clocks say. Each attempt at a run begins with it, and
+	// stamps every record it gives to keep with its generation.
 	Begin(ctx context.Context, run string) (int64, error)
-	// SaveRun keeps the run's record only if the record's generation is the
-	// latest that Begin assigned to the run, and the record is newer than the
-	// one kept (RunRecord.Newer); otherwise it keeps the one kept and fails
-	// with an error that wraps ErrStaleRecord. A write that comes late, or
-	// from an earlier attempt at the run, never undoes a newer one, whatever
-	// the clocks say.
+	// SaveRun keeps the run's record only if it is newer than the one kept
+	// (RunRecord.Newer); otherwise it keeps the one kept and fails with an
+	// error that wraps ErrStaleRecord.
+	//
+	// That is all the ordering a run's records need. A write that lands late
+	// comes from an attempt that had its generation; a retry begins only
+	// after that attempt gave up, so its generation is greater, and its
+	// records win whether the late write lands before or after them. An
+	// attempt that gave up on Begin writes nothing, so a late Begin, whatever
+	// generation it takes, keeps no one out: SaveRun must not refuse a record
+	// for a generation assigned after it.
 	SaveRun(ctx context.Context, r RunRecord) error
 	// LoadRun returns the record kept for the run with the given ID, and
 	// whether there is one.
@@ -141,8 +146,7 @@ type Space interface {
 }
 
 // ErrStaleRecord is wrapped by the error of Knowledge.SaveRun given a record
-// of an earlier generation than the run's latest, or not newer than the one
-// kept.
+// not newer than the one kept.
 var ErrStaleRecord = errors.New("runner: a newer record of the run is kept")
 
 // ErrRoundsExhausted and ErrTokensExhausted are wrapped by the error of a

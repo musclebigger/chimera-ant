@@ -51,15 +51,15 @@ func (k *knowledge) Outcome(_ context.Context, run, since string) (Outcome, erro
 	return out, nil
 }
 
-// SaveRun keeps r only if it is of the run's latest generation and newer
-// than the record kept, as Knowledge.SaveRun must.
+// SaveRun keeps r only if it is newer than the record kept, as
+// Knowledge.SaveRun must.
 func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if len(k.saved)+1 == k.failSave {
 		return errors.New("disk full")
 	}
-	if kept, ok := k.records[r.ID]; r.Generation != k.gens[r.ID] || ok && !r.Newer(kept) {
+	if kept, ok := k.records[r.ID]; ok && !r.Newer(kept) {
 		return fmt.Errorf("run %s, generation %d revision %d: %w", r.ID, r.Generation, r.Revision, ErrStaleRecord)
 	}
 	k.saved = append(k.saved, r)
@@ -587,11 +587,11 @@ func TestALateWriteDoesNotUndoANewerRecordWhenTheClockGoesBack(t *testing.T) {
 	}
 }
 
-// TestALateWriteIsFencedOffByANewerAttempt: the first attempt's save lands
-// once the second attempt has begun and before it kept anything. Nothing of
-// the second attempt is kept yet to compare with; the generation it was
-// assigned fences the late write off all the same.
-func TestALateWriteIsFencedOffByANewerAttempt(t *testing.T) {
+// TestALateWriteLandingFirstIsOverwritten: the first attempt's save lands
+// once the second attempt has begun and before it kept anything, so it is
+// kept for a moment; the second attempt's records, of a greater generation,
+// overwrite it, and the run is kept as the second attempt ended it.
+func TestALateWriteLandingFirstIsOverwritten(t *testing.T) {
 	l := &late{knowledge: &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}}}},
 		hold: make(chan struct{}), landed: make(chan error, 1)}
 	var lateErr error
@@ -611,8 +611,8 @@ func TestALateWriteIsFencedOffByANewerAttempt(t *testing.T) {
 	if err != nil || run.State() != Completed {
 		t.Fatalf("second attempt: %v, %+v", err, run)
 	}
-	if !errors.Is(lateErr, ErrStaleRecord) {
-		t.Errorf("the late write: %v, want it fenced off", lateErr)
+	if lateErr != nil {
+		t.Errorf("the late write, landing first: %v", lateErr)
 	}
 	if kept, ok, _ := l.LoadRun(context.Background(), "r1"); !ok || kept.State != Completed || kept.Generation != 2 {
 		t.Errorf("the kept record: %s, generation %d", kept.State, kept.Generation)
@@ -638,5 +638,56 @@ func TestStartOrganizesTheMergedFirstLayer(t *testing.T) {
 	}
 	if run.Record().Generation != 1 {
 		t.Errorf("generation %d, want the one Knowledge Runtime assigned", run.Record().Generation)
+	}
+}
+
+// slowBegin is a Knowledge Runtime whose first Begin answers only when hold
+// is closed, heeding no context, and closes begun once it has.
+type slowBegin struct {
+	*knowledge
+	hold   chan struct{}
+	begun  chan struct{}
+	begins int
+}
+
+func (s *slowBegin) Begin(ctx context.Context, run string) (int64, error) {
+	s.knowledge.mu.Lock()
+	s.begins++
+	first := s.begins == 1
+	s.knowledge.mu.Unlock()
+	if !first {
+		return s.knowledge.Begin(ctx, run)
+	}
+	<-s.hold
+	gen, err := s.knowledge.Begin(ctx, run)
+	close(s.begun)
+	return gen, err
+}
+
+// TestALateBeginDoesNotStopARetry: the first attempt's Begin gets no answer
+// in time, so the attempt gives up; the run is started again and goes on;
+// meanwhile the first Begin is answered, late, with a greater generation.
+// The attempt that gave up writes nothing, so it must not keep the retry
+// from keeping its records: the retry completes, and its record is kept.
+func TestALateBeginDoesNotStopARetry(t *testing.T) {
+	k := &slowBegin{knowledge: &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}}}},
+		hold: make(chan struct{}), begun: make(chan struct{})}
+	retrying := &space{work: func(context.Context, int) error {
+		close(k.hold) // the late Begin is answered while the retry runs
+		<-k.begun
+		return nil
+	}}
+	rn := newRunner(k.knowledge, retrying)
+	rn.Knowledge = k
+	rn.CallTimeout = 50 * time.Millisecond
+	if _, err := rn.Start(context.Background(), "r1", scope(item("n1", "new"))); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("first attempt: err = %v, want ErrRuntimeTimeout", err)
+	}
+	run, err := rn.Start(context.Background(), "r1", scope(item("n1", "new")))
+	if err != nil || run.State() != Completed {
+		t.Fatalf("the retry: %v, %+v", err, run)
+	}
+	if kept, ok, _ := k.LoadRun(context.Background(), "r1"); !ok || kept.State != Completed {
+		t.Errorf("the kept record says %s: the late Begin kept the retry's records out", kept.State)
 	}
 }
