@@ -53,7 +53,8 @@ func (s *Store) adopt(ctx context.Context) error {
 		return err
 	}
 	v++
-	req := &runtime.Request{ID: fmt.Sprintf("CR-baseline-%d", v), Kind: runtime.Baseline, Key: fmt.Sprintf("baseline-%d", v),
+	// No one submits a baseline: it has no key, and takes none of a request.
+	req := &runtime.Request{ID: fmt.Sprintf("CR-baseline-%d", v), Kind: runtime.Baseline,
 		Reason: "objects written without the change log, adopted as they are", Submitted: time.Now().UTC(),
 		Status: runtime.Committed, Version: v}
 	for i := range changes {

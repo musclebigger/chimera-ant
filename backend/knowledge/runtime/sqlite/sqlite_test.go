@@ -166,3 +166,69 @@ func TestObjectsWrittenWithoutTheLogAreAdopted(t *testing.T) {
 		t.Errorf("version %d, %v: want the two baselines only", v, err)
 	}
 }
+
+// TestABaselineTakesNoRequestsKey: a request submitted under whatever key a
+// baseline might be named by keeps its key, and a database of the code of #18
+// still opens and adopts what the log lacks.
+func TestABaselineTakesNoRequestsKey(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the code of #18 made it: the key index over every key.
+	if _, err := s.db.Exec(`DROP INDEX change_requests_by_submitted_key;
+		CREATE UNIQUE INDEX change_requests_by_key ON change_requests (key) WHERE status <> 'failed'`); err != nil {
+		t.Fatal(err)
+	}
+	agents := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}
+	req := runtime.ChangeRequest{Key: "baseline-1", Ops: []semantic.Op{semantic.ClassifyNode{Node: "N9", Concept: "C9"}}}
+	rt := runtime.New(s)
+	if _, err := rt.Submit(ctx, agents, req); !runtime.IsNotFound(err) {
+		t.Fatalf("a request on nothing: %v", err)
+	}
+	d, _ := semantic.NewDomain("D1", "payments", "", semantic.Stamp{By: agents, At: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)})
+	body, _ := json.Marshal(d)
+	if _, err := s.db.Exec(`INSERT INTO domains (id, state, body) VALUES (?, ?, ?)`, d.ID, d.State, body); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("open with a request under key baseline-1: %v", err)
+	}
+	rt = runtime.New(s)
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		_, err := snap.Domain("D1")
+		return err
+	}); err != nil {
+		t.Errorf("D1 at the latest version: %v", err)
+	}
+	rc, err := rt.Submit(ctx, agents, req)
+	if err == nil || !rc.Replayed || rc.Request.Status != runtime.Rejected || rc.Request.Kind != runtime.Organization {
+		t.Errorf("the request under key baseline-1 submitted again: %+v, %v", rc.Request, err)
+	}
+	// A second baseline takes no key of the first either.
+	d.Description = "changed past the log"
+	body, _ = json.Marshal(d)
+	if _, err := s.db.Exec(`UPDATE domains SET body = ? WHERE id = ?`, body, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatalf("open for a second baseline: %v", err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		got, err := snap.Domain("D1")
+		if err == nil && (got.Description != d.Description || snap.Version() != 2) {
+			t.Errorf("D1 %+v at version %d", got, snap.Version())
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+}

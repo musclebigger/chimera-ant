@@ -50,9 +50,6 @@ type Snapshot interface {
 	// EvidenceOf returns the evidence attached to the node or the relation,
 	// invalidated evidence included.
 	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
-	// Work returns work of the knowledge production layer, which is never
-	// changed once written.
-	Work(id string) (*production.Work, error)
 }
 
 // At runs f on the semantic layer as it was at version v: a committed version,
@@ -68,8 +65,26 @@ func (rt *Runtime) TraceAt(ctx context.Context, v Version, node string) (Trace, 
 	var t Trace
 	err := rt.store.Snapshot(ctx, v, func(s Snapshot) error {
 		var err error
-		t, err = trace(s, node, map[string]bool{})
+		t, err = trace(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, node, map[string]bool{})
 		return err
 	})
 	return t, err
+}
+
+// tracedAt is what tracing at a version reads: the snapshot, and the work its
+// nodes come from. Work is not of a version; the work a node at a version
+// comes from was written before it, and is never changed.
+type tracedAt struct {
+	Snapshot
+	rt  *Runtime
+	ctx context.Context
+}
+
+func (t tracedAt) Work(id string) (*production.Work, error) {
+	var w *production.Work
+	err := t.rt.store.View(t.ctx, func(r Reader) (err error) {
+		w, err = r.Work(id)
+		return err
+	})
+	return w, err
 }

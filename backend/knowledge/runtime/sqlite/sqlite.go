@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS change_requests (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL, run TEXT,
 	status TEXT NOT NULL CHECK (status IN ('committed', 'no_op', 'rejected', 'failed')),
 	version INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS change_requests_by_key ON change_requests (key) WHERE status <> 'failed';
+DROP INDEX IF EXISTS change_requests_by_key;
+CREATE UNIQUE INDEX IF NOT EXISTS change_requests_by_submitted_key ON change_requests (key) WHERE status <> 'failed' AND key <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS change_requests_by_version ON change_requests (version) WHERE status = 'committed';
 CREATE TABLE IF NOT EXISTS changes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL REFERENCES change_requests(id),

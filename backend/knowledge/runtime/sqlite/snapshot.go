@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"knowledge/production"
 	"knowledge/runtime"
 	"knowledge/semantic"
 )
@@ -141,5 +140,3 @@ func (s *snapshot) EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.
 	}
 	return where[semantic.Evidence](s, semantic.KindEvidence, field, id)
 }
-
-func (s *snapshot) Work(id string) (*production.Work, error) { return s.t.Work(id) }

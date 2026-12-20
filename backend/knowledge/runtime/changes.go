@@ -89,11 +89,13 @@ const (
 
 // Request is a change request as the log keeps it, with what came of it.
 type Request struct {
-	ID       string
-	Kind     RequestKind
-	Caller   semantic.Caller
-	Run      string `json:",omitempty"`
-	Key      string
+	ID     string
+	Kind   RequestKind
+	Caller semantic.Caller
+	Run    string `json:",omitempty"`
+	// Key is the idempotency key it was submitted under; a baseline, which
+	// no one submits, has none.
+	Key      string `json:",omitempty"`
 	Base     Version
 	Reason   string   `json:",omitempty"`
 	Evidence []string `json:",omitempty"`
