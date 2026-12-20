@@ -36,6 +36,10 @@ type Request struct {
 	// use, located as commands run by Env see them. A harness whose agent
 	// confines itself to its working directory lets it reach them.
 	Dirs []Dir
+	// Tools are servers of tools the run may use besides the agent's own,
+	// such as the query interface an external test task brings. A harness that
+	// cannot give its agent tools fails a request that has some, permanently.
+	Tools []Tool
 	// Conversation says whether the run's conversation is kept for a later
 	// run to continue. The zero value discards it.
 	Conversation Conversation
@@ -92,6 +96,39 @@ type Dir struct {
 	Path  string
 	Write bool // false: read only
 }
+
+// Tool is a server of tools speaking the Model Context Protocol over stdio,
+// which the agent starts and may call every tool of. Command is located as
+// commands run by Env see it; Env is added to the server's environment.
+type Tool struct {
+	Name    string // what the agent knows the server as; see ValidToolName
+	Command string
+	Args    []string
+	Env     map[string]string
+}
+
+// ValidToolName reports whether name may name a Tool: one or more ASCII
+// letters, digits, - and _, which every agent accepts in its tool names.
+func ValidToolName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrToolsUnsupported is wrapped by a harness that cannot give its agent the
+// tools a request has. It is permanent.
+var ErrToolsUnsupported error = toolsUnsupported{}
+
+type toolsUnsupported struct{}
+
+func (toolsUnsupported) Error() string        { return "harness: this agent cannot be given tools" }
+func (toolsUnsupported) Is(target error) bool { return target == ErrPermanent }
 
 // Kinds of the events harnesses report as a run goes on.
 const (

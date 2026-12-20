@@ -73,6 +73,18 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 			args = append(args, "--continue")
 		}
 	}
+	if len(req.Tools) > 0 {
+		config, allowed, err := mcpConfig(req.Tools)
+		if err != nil {
+			return harness.Response{}, err
+		}
+		if err := req.Env.WriteFile("mcp.json", config); err != nil {
+			return harness.Response{}, err
+		}
+		// Only these servers, and every tool of each; the agent's own tools
+		// keep their usual permissions.
+		args = append(args, "--mcp-config", req.Env.Path("mcp.json"), "--strict-mcp-config", "--allowedTools", strings.Join(allowed, ","))
+	}
 	for _, d := range req.Dirs {
 		// Claude Code's file tools stay inside the working directory and the
 		// directories added here.
@@ -96,6 +108,31 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		return harness.Response{}, err
 	}
 	return finalResult(stdout)
+}
+
+// mcpConfig returns the --mcp-config file that starts tools, and the names
+// that allow every tool of each server.
+func mcpConfig(tools []harness.Tool) ([]byte, []string, error) {
+	type server struct {
+		Type    string            `json:"type"`
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env,omitempty"`
+	}
+	servers := map[string]server{}
+	var allowed []string
+	for _, t := range tools {
+		if !harness.ValidToolName(t.Name) {
+			return nil, nil, fmt.Errorf("claudecode: %w: tool server name %q", harness.ErrPermanent, t.Name)
+		}
+		if _, ok := servers[t.Name]; ok {
+			return nil, nil, fmt.Errorf("claudecode: %w: two tool servers named %q", harness.ErrPermanent, t.Name)
+		}
+		servers[t.Name] = server{Type: "stdio", Command: t.Command, Args: append([]string{}, t.Args...), Env: t.Env}
+		allowed = append(allowed, "mcp__"+t.Name)
+	}
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	return data, allowed, err
 }
 
 // reporter returns what reports each line of the stream-json output as it

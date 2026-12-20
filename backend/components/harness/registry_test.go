@@ -56,3 +56,11 @@ func TestEmitWithoutListener(t *testing.T) {
 		t.Fatalf("events %v", got)
 	}
 }
+
+func TestValidToolName(t *testing.T) {
+	for name, want := range map[string]bool{"taskenv": true, "task-env_2": true, "": false, "task env": false, "任务": false, "a.b": false} {
+		if got := harness.ValidToolName(name); got != want {
+			t.Errorf("ValidToolName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

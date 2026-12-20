@@ -19,6 +19,7 @@ type seen struct {
 	conv   harness.Conversation
 	home   string
 	prompt string
+	tools  []harness.Tool
 }
 
 // recording registers name as a harness that replies with reply and records
@@ -39,7 +40,7 @@ func (rec *recording) agent(t *testing.T, reg *harness.Registry, name string, re
 		round := len(rec.runs[name])
 		rec.runs[name] = append(rec.runs[name], seen{
 			input: string(req.Input), conv: req.Conversation,
-			home: req.Env.(*fakeEnv).setup.Home, prompt: req.SystemPrompt,
+			home: req.Env.(*fakeEnv).setup.Home, prompt: req.SystemPrompt, tools: req.Tools,
 		})
 		return harness.Response{Output: []byte(reply(round))}, nil
 	}))
@@ -184,5 +185,41 @@ func TestMalformedTeamFailsBuild(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("topics outside a bus were accepted")
+	}
+}
+
+// TestRoundsGetTheirInstancesTools: an instance's rounds get the tool servers
+// bound to it, and no other instance's.
+func TestRoundsGetTheirInstancesTools(t *testing.T) {
+	var rec recording
+	reg := harness.NewRegistry()
+	rec.agent(t, reg, "worker", func(int) string { return "ok" })
+	rec.agent(t, reg, "lead", func(int) string { return "ok" })
+	query := harness.Tool{Name: "taskenv", Command: "/bin/taskenv", Args: []string{"/data/dabstep"}}
+	u := build(t, factory.Assembly{Harnesses: reg, Tools: map[string][]harness.Tool{"worker": {query}}})
+	for _, name := range []string{"worker", "lead"} {
+		round := collaboration.Round{ID: "c." + name, Agent: name, Input: "go", Conversation: "c-" + name, Entry: name}
+		if _, err := u.RunRound(context.Background(), round, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rec.of("worker")[0].tools; len(got) != 1 || got[0].Name != "taskenv" || got[0].Args[0] != "/data/dabstep" {
+		t.Errorf("the worker's round got tools %+v", got)
+	}
+	if got := rec.of("lead")[0].tools; len(got) != 0 {
+		t.Errorf("the lead's round got tools %+v: none are bound to it", got)
+	}
+}
+
+func TestMalformedToolsFailBuild(t *testing.T) {
+	for what, tools := range map[string][]harness.Tool{
+		"bad name":   {{Name: "task env", Command: "x"}},
+		"same name":  {{Name: "a", Command: "x"}, {Name: "a", Command: "y"}},
+		"no command": {{Name: "a"}},
+	} {
+		_, err := factory.Build(factory.Assembly{Workspace: fakeWorkspace{}, Harnesses: harness.NewRegistry(), Tools: map[string][]harness.Tool{"w": tools}})
+		if err == nil {
+			t.Errorf("%s: accepted", what)
+		}
 	}
 }

@@ -49,6 +49,10 @@ type Assembly struct {
 	// without a policy can access no part of the workspace and contact no
 	// one.
 	Policies map[string]permission.Policy
+	// Tools gives a harness instance, by registered name, servers of tools its
+	// runs may use, such as the query interface of an external test task.
+	// Instances not listed get none.
+	Tools map[string][]harness.Tool
 	// Style is how the instances work together in a collaboration (see
 	// Unit.Collaborate), and Topics are the topics of a collaboration.Bus.
 	Style  collaboration.Style
@@ -66,6 +70,7 @@ type Unit struct {
 	prompts  map[string]string // harness name -> composed system prompt
 	team     collaboration.Team
 	policies map[string]permission.Policy
+	tools    map[string][]harness.Tool
 }
 
 // Build puts a together.
@@ -102,6 +107,22 @@ func Build(a Assembly) (*Unit, error) {
 		policies[name] = p
 		contacts[name] = p.Contacts
 	}
+	tools := make(map[string][]harness.Tool, len(a.Tools))
+	for name, list := range a.Tools {
+		seen := map[string]bool{}
+		for _, t := range list {
+			switch {
+			case !harness.ValidToolName(t.Name):
+				return nil, fmt.Errorf("factory: tools of %q: %q is not a valid tool server name", name, t.Name)
+			case seen[t.Name]:
+				return nil, fmt.Errorf("factory: tools of %q: two servers named %q", name, t.Name)
+			case t.Command == "":
+				return nil, fmt.Errorf("factory: tools of %q: server %q has no command", name, t.Name)
+			}
+			seen[t.Name] = true
+		}
+		tools[name] = slices.Clone(list)
+	}
 	team := collaboration.Team{
 		Style:        a.Style,
 		Contacts:     contacts,
@@ -118,6 +139,7 @@ func Build(a Assembly) (*Unit, error) {
 		prompts:  prompts,
 		team:     team,
 		policies: policies,
+		tools:    tools,
 	}, nil
 }
 
@@ -158,6 +180,7 @@ func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(ki
 		Input:        []byte(r.Input),
 		SystemPrompt: joinPrompts(u.prompts[r.Agent], u.team.Guide(r.Agent, r.Entry)),
 		Env:          env,
+		Tools:        u.tools[r.Agent],
 		Conversation: harness.Keep,
 	}
 	if r.Continue {

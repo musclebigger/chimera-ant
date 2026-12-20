@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -94,5 +95,13 @@ func TestDirectBypassesTheProxy(t *testing.T) {
 		if direct != set || direct && got != "ark.example.com" {
 			t.Errorf("direct %v: NO_PROXY %q (set: %v)", direct, got, set)
 		}
+	}
+}
+
+func TestToolsAreRefused(t *testing.T) {
+	env := &envtest.Env{}
+	_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{Env: env, Tools: []harness.Tool{{Name: "taskenv", Command: "x"}}})
+	if !errors.Is(err, harness.ErrToolsUnsupported) || !errors.Is(err, harness.ErrPermanent) || len(env.Calls) != 0 {
+		t.Fatalf("%v after %d calls: want ErrToolsUnsupported, permanent, before running", err, len(env.Calls))
 	}
 }

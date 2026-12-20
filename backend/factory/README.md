@@ -34,6 +34,9 @@ u, _ := factory.Build(factory.Assembly{
         },
         "reviewer": {Files: permission.Grants{{Path: ".", Access: permission.Read}}},
     },
+    Tools: map[string][]harness.Tool{ // harness 实例名 → 运行时额外能用的工具服务，比如任务包带来的查询接口
+        "reviewer": {{Name: "taskenv", Command: "/path/to/taskenv", Args: []string{"/path/to/package"}}},
+    },
     Style:     collaboration.Messages, // 协作风格；总线还要填 Topics
     MaxRounds: 30, // 一次协作里所有 agent 加起来最多运行 30 轮；0 表示 50
 })
@@ -61,6 +64,7 @@ Unit 有三个方法：
 ## 组装规则
 
 - **system prompt**：`Bind` 把片段按顺序拼好，绑定到 harness 实例上；在哪个实例上运行，就带上那个实例的 prompt（追加到 agent 内置 prompt 之后），后面是协作说明。没有绑定的实例不追加。prompt 在 `Build` 时一次拼好，绑定了不存在的片段会直接让 `Build` 报错；改了片段文件，需要重新 `Build` 才生效。
+- **工具**：`Tools` 给实例配的工具服务，在该实例的每一轮都放进 `harness.Request.Tools`；没有配的实例不带工具。`Build` 校验每个实例的列表：名字合法（`harness.ValidToolName`）、不重名、`Command` 不为空，否则报错。harness 不支持工具时，那一轮返回它的永久失败。
 - **workspace**：每次运行在 workspace 上打开一个只挂载授权路径的执行环境（只读授权挂成只读），交给 harness，运行结束后关闭。
 - **权限**：实例的策略就是它的权限，不管是谁派的活；没有策略的实例看不到 workspace 的任何部分，也不能联系别人。`Files(名字)` 返回实例在 workspace 里的访问范围（清理过的路径），供执行方实现写权限互斥（见 [runner](../runner/)）；factory 自己不排队，同时调用几次就同时跑几次。
 - **按名字解析的时机**：真正运行时才去注册表里查，所以 `Build` 之后再登记的 harness 也能用。

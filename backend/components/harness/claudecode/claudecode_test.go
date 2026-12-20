@@ -2,6 +2,8 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -127,6 +129,72 @@ func TestDirectBypassesTheProxy(t *testing.T) {
 		got, set := env.Calls[0].Vars["NO_PROXY"]
 		if direct != set || direct && got != "ark.example.com" {
 			t.Errorf("direct %v: NO_PROXY %q (set: %v)", direct, got, set)
+		}
+	}
+}
+
+// TestToolsAreGivenOverMCP: each tool server goes into an MCP config of its
+// own, only those servers are loaded, and every tool of each is allowed.
+func TestToolsAreGivenOverMCP(t *testing.T) {
+	env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+	_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{
+		Env: env,
+		Tools: []harness.Tool{
+			{Name: "taskenv", Command: "/bin/taskenv", Args: []string{"/data/dabstep"}, Env: map[string]string{"LIMIT": "200"}},
+			{Name: "notes", Command: "/bin/notes"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := env.Calls[0].Args
+	if got := envtest.Values(args, "--mcp-config"); !slices.Equal(got, []string{"scratch/mcp.json"}) {
+		t.Fatalf("--mcp-config %q", got)
+	}
+	if !slices.Contains(args, "--strict-mcp-config") {
+		t.Errorf("args %q: want only the given servers loaded", args)
+	}
+	if got := envtest.Values(args, "--allowedTools"); !slices.Equal(got, []string{"mcp__taskenv,mcp__notes"}) {
+		t.Errorf("--allowedTools %q", got)
+	}
+	var config struct {
+		MCPServers map[string]struct {
+			Type, Command string
+			Args          []string
+			Env           map[string]string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(env.Files["mcp.json"], &config); err != nil {
+		t.Fatal(err)
+	}
+	s := config.MCPServers["taskenv"]
+	if s.Type != "stdio" || s.Command != "/bin/taskenv" || !slices.Equal(s.Args, []string{"/data/dabstep"}) || s.Env["LIMIT"] != "200" {
+		t.Errorf("taskenv server %+v", s)
+	}
+	if n := config.MCPServers["notes"]; n.Command != "/bin/notes" || n.Args == nil {
+		t.Errorf("notes server %+v: want its command and an empty argument list", n)
+	}
+}
+
+func TestNoToolsNoMCP(t *testing.T) {
+	env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+	if _, err := (Harness{Model: "m"}).Run(context.Background(), harness.Request{Env: env}); err != nil {
+		t.Fatal(err)
+	}
+	if args := env.Calls[0].Args; slices.Contains(args, "--mcp-config") || slices.Contains(args, "--allowedTools") {
+		t.Fatalf("args %q: a run without tools loads none", args)
+	}
+}
+
+func TestMalformedToolsFail(t *testing.T) {
+	for what, tools := range map[string][]harness.Tool{
+		"bad name":  {{Name: "task env", Command: "x"}},
+		"same name": {{Name: "a", Command: "x"}, {Name: "a", Command: "y"}},
+	} {
+		env := &envtest.Env{}
+		_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{Env: env, Tools: tools})
+		if !errors.Is(err, harness.ErrPermanent) || len(env.Calls) != 0 {
+			t.Errorf("%s: %v after %d calls: want a permanent failure before running", what, err, len(env.Calls))
 		}
 	}
 }

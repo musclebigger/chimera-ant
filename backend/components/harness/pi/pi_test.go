@@ -135,3 +135,11 @@ func TestDirectBypassesTheProxy(t *testing.T) {
 		}
 	}
 }
+
+func TestToolsAreRefused(t *testing.T) {
+	env := &envtest.Env{}
+	_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{Env: env, Tools: []harness.Tool{{Name: "taskenv", Command: "x"}}})
+	if !errors.Is(err, harness.ErrToolsUnsupported) || !errors.Is(err, harness.ErrPermanent) || len(env.Calls) != 0 {
+		t.Fatalf("%v after %d calls: want ErrToolsUnsupported, permanent, before running", err, len(env.Calls))
+	}
+}
