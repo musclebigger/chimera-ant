@@ -72,8 +72,8 @@ const objectProgress = {
       ['组装编辑界面', 'partial', 'frontend 有组装编辑和测试运行页面，但仍在调用已删除的部署、改动对比和数仓接口。'],
     ]],
     ['「组装 Agents」', [
-      ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/factory'],
-      ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/factory）'],
+      ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/components/factory'],
+      ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/components/factory）'],
       ['组装 Task Agents 空间', 'todo', ''],
       ['组装 Semantic Agents 空间', 'todo', ''],
       ['组装 Worker 运行组空间', 'todo', ''],
@@ -88,6 +88,7 @@ const objectProgress = {
       ['实例注册表', 'done', 'backend/components/harness/registry.go'],
       ['取消时结束整个进程树', 'done', ''],
       ['上报进度事件：文字、工具调用和结果', 'partial', 'pi、claude-code 上报文字和工具；codex 只上报文字。'],
+      ['上报一次运行用掉的 token', 'partial', 'claude-code 上报（harness.EventUsage）；codex、pi 还没有。'],
       ['接上任务带来的工具（stdio 上的 MCP 服务，如任务包的查询接口）', 'partial', 'claude-code 支持（Request.Tools，--mcp-config --strict-mcp-config）；codex、pi 带工具的请求返回 ErrToolsUnsupported。'],
     ]],
     ['记忆管理', [
@@ -102,7 +103,7 @@ const objectProgress = {
     ['片段', [
       ['片段存储与增删改', 'done', 'backend/host/fragments.go'],
       ['按序拼接成 system prompt', 'done', 'backend/components/prompt'],
-      ['绑定到实例', 'done', 'backend/factory'],
+      ['绑定到实例', 'done', 'backend/components/factory'],
       ['发布时冻结片段内容', 'done', 'backend/host/assemble.go'],
     ]],
     ['按任务加载', [
@@ -140,9 +141,9 @@ const objectProgress = {
   ],
   7: [
     ['执行', [
-      ['执行一组 agent 的协作，逐轮调度', 'done', 'backend/runner'],
+      ['执行一组 agent 的协作，逐轮调度', 'done', 'backend/agents/runner'],
       ['并发上限', 'done', 'runner.Options.Concurrency'],
-      ['workspace 写权限互斥', 'done', 'backend/runner/locks.go'],
+      ['workspace 写权限互斥', 'done', 'backend/agents/runner/locks.go'],
       ['取消与超时', 'done', ''],
       ['测试运行：在 workspace 副本里跑，保留全过程', 'done', 'backend/host/testrun.go'],
     ]],
@@ -184,7 +185,8 @@ const objectProgress = {
       ['归并 Consolidation', 'todo', ''],
       ['关联 Relationship', 'todo', ''],
       ['抽象 Abstraction', 'todo', ''],
-      ['任务类型由派发的任务契约决定', 'todo', ''],
+      ['任务类型由派发的任务契约决定', 'partial', 'backend/agents/semanticagents 按层把对象按任务类型发到对应话题；四类任务的契约与提示词还在临时测试底座里'],
+      ['为 Knowledge Runner 运行语义空间：总线入口不调用模型，总线安静时问 Runner 下一步', 'done', 'backend/agents/semanticagents（#8）'],
     ]],
     ['Ontology', [
       ['首次依据首轮产出起草并直接生效', 'todo', ''],
@@ -291,15 +293,20 @@ objectProgress['knowledge-runner'] = [
     ['人工纠正：语义 Agent 运行中随最新版本嵌入；非运行时作为触发事件', 'todo', '和产品讨论已定，issue 里还没有写（#8、#10、#13 待补）。'],
   ]],
   ['内层递归', [
-    ['按 Index 状态继续创建组织任务', 'todo', '#8'],
-    ['资源上限、重复与无进展检测、确定性退出', 'todo', '#8'],
+    ['按层运行：层内由 Semantic Agents 接力，总线安静时由 Runner 决定下一层', 'done', '#8，backend/knowledge/runner（Run、Runner），语义空间一侧 backend/agents/semanticagents'],
+    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断，Runtime 还没有，测试用临时替身'],
+    ['运行中的人工纠正随最新版本被读到，影响到的对象进入下一层', 'done', '#8'],
+    ['三类退出：正常完成、等待、强制退出（无进展、层数、轮数、时间、取消、失败、遗留），留下原因、未解决项和没做完的范围', 'done', '#8'],
+    ['每层记录 Runner 的判断：是否继续、新旧变更、去重', 'done', '#8'],
+    ['同一 Run ID 幂等；从已结束的运行接着做', 'done', '#8，Start、Resume'],
+    ['资源记录与 Token 预算：每层记下已用的轮数和 token，超过预算即强制退出', 'done', '#8；token 由 harness 上报，目前只有 claude-code 上报'],
   ]],
   ['组织任务', [
     ['四类组织任务的派发与生命周期', 'todo', '#6'],
     ['纠正后调度修复任务、创建重新验证任务', 'todo', '#13、#14'],
   ]],
   ['运行事实', [
-    ['稳定的 Run ID 与运行状态', 'todo', '#15、#16、#19'],
+    ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
     ['记录每次运行绑定的语义版本', 'todo', '#11'],
     ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
   ]],
@@ -363,11 +370,16 @@ const semanticRun2 = '2026-12-20 真模型运行（入口换成 Knowledge Runner
 const semanticRun = '2026-12-20 真模型运行（事件驱动版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-124149'
 const taskRun = '2026-12-20 真模型运行，backend/testbed/.runs/TestE2ETaskSpace/20261220-123410'
 const toolRuns = '2026-12-20 真模型运行，带 DABstep 查询工具的单个 Claude Code agent，backend/testbed/.runs/TestE2ETaskEnvTool/'
+const krRun = '2026-12-20 #8 功能测试：真的 Knowledge Runner 在真模型的语义空间上，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-195838'
+const krRun2 = '2026-12-20 #8 功能测试（加上 Token 预算后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-200954'
+const krTokensRun = '2026-12-20 #8 功能测试：10 万 token 预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfTokens/20261220-201518'
+const krResumeRun = '2026-12-20 #8 功能测试：被打断后接着做，backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261220-201948'
+const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
     space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；分类、归并、关联、抽象按订阅的事件接力；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
-    prompts: [['semantic/classifier.md', 'verified'], ['semantic/consolidator.md', 'verified'],
-      ['semantic/relater.md', 'verified'], ['semantic/abstractor.md', 'verified']],
+    prompts: [['semantic/protocol.md', 'verified'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
+      ['semantic/relater.md', 'revised'], ['semantic/abstractor.md', 'revised']],
     lessons: [
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
       ['由一个 agent 决定派给谁，容易过度派发：第一版里任务只要求分类和归并，入口却把分类、归并、关联、抽象四个话题全发了，四个成员都跑了一遍。', '2026-12-20 真模型运行（第一版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-123212'],
@@ -378,6 +390,10 @@ export const sediment = {
       ['事件驱动让成员互审：归并第二次被分类结果唤醒时，没有重复提交已有结论，而是审查分类新提出的概念，并否决了两个：「疑似关联方」是两个实体间的关系状态，不是一类实体；「期末集中确认收入」是异常线索，不是与「主营业务收入」同层的业务概念。Ontology 的新概念经这样的交叉审查，比单个成员说了算可靠。', semanticRun2],
       ['成员提案冲突时，谁来裁决还没有着落：分类提议新概念，归并否决，归并把决定「留给 Knowledge Runtime」。但 Knowledge Runtime 不做语义判断（#18），事件驱动的空间里又没有主控。冲突的提案怎么收敛，要在 Ontology 起草与生效（#7）和变更记录（#18）里定下来。', semanticRun2],
       ['变更请求需要统一的格式：成员都自发用 JSON 提交，但字段各不相同。要有一份所有成员共用的变更请求格式（#18 的 Semantic Change Request），Knowledge Runtime 才能统一校验。', semanticRun],
+      ['共用一份变更请求格式后，成员提交的 45 条变更只有 1 条被拒（重复提交已有的关系），格式问题消失。格式和工作约定写在所有成员共用的 protocol 提示词里，各成员的提示词只写职责。', krRun],
+      ['语义空间要能读语义层的最新版本、能回到原始数据核对证据：成员经 semview 读语义层 34 次、经 taskenv 查数据 100 次。归并 Crossfit_Hanna 的依据是两个独立数据源用同一商户键关联，并核对了 MCC；名字相近的 Golfclub_Baron_Friso 没有被误并。', krRun],
+      ['语义空间把单个 agent 靠不住的术语问题沉淀成了带出处的结论：DABstep 的「欺诈」按金额比率算，单个 agent 两次只答对一次；语义空间里，按笔数算的说法（N-03）被标为和手册定义相矛盾，并形成综合结论 S-FraudManualDefinition 说明两种口径。后续任务直接引用它即可。', krRun],
+      ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
   'knowledge-runner': {
@@ -387,6 +403,18 @@ export const sediment = {
       ['触发语义组织就是往总线上放事件：Knowledge Runner 不需要调用模型，也不进语义 Agent 空间做判断，它只把新的候选节点（或纠正、变更）作为事件放上总线，并在总线安静下来后得知这次组织结束。testbed 里它的替身就是一段不调用模型的代码。', '2026-12-20 评审 testbed 语义空间的事件驱动版'],
       ['一次语义组织的结果不在协作的回答里：事件驱动的语义空间中，入口看不到变更请求，它的最终回答只说明注入了什么。Knowledge Runner 判断一次运行的结果（有无变化、处理了什么），要读 Knowledge Runtime 收到的变更请求，而不是读协作的回答。', semanticRun],
       ['一次运行的轮数由事件决定，事先定不下来：同样 8 个候选节点，事件接力下归并被唤醒了两次，总共 4 分多钟。Knowledge Runner 的资源上限和超时要按事件接力的深度来设，而不是按成员个数。', semanticRun],
+      ['按层递归在真 agent 上跑通：13 个候选节点，第 1 层生效 36 条变更；第 2 层只组织第 1 层要求的 11 项（归并影响到的两个节点、9 条跨概念关系）；第 3 层的 2 项没有再产生变更，以「等待」结束，剩下 3 条要外部确认的未解决事项。共 3 层、4 分钟，在预算之内。去重起了作用：第 3 层要求组织的 11 项里有 9 项组织过，被去掉。', krRun],
+      ['「提议下一步」用不用因运行而异：第一次运行成员一条提议也没有，下一层全靠 Runtime 的影响和信号；重跑时三层分别提了 4、6、1 条，第 3 层的输入一部分来自提议。Runner 不能只靠提议决定继续与否，三个来源都要有。', krRun + '；' + krRun2],
+      ['任务身份是（对象、任务），不能把来源算进去：两个成员各自提议关联 N-12、N-01、N-11，提议编号不同，第一版按（对象、任务、原因）去重，就派了两次。已改为同一任务只派一次、来源合并保留；组织过的任务只在输入变了（新的变更影响到它，或新的信号要求它）之后才再派，单凭新提议不再派。', krRun2 + '；2026-12-20 #8 评审'],
+      ['对 Knowledge Runtime 的每次调用都要有时限，收尾也不例外：第一版收尾时去掉了取消信号，也就没有了截止时间，Runtime 一卡住，Run 就挂住。只加截止时间不够，Runtime 的实现可能不理 context，所以调用放进 goroutine，到时不再等；保存超时要报错，不能把内存里的状态当成已保存。', '2026-12-20 #8 评审'],
+      ['不再等的写入照样可能落盘，所以运行记录要条件写入，先后不能看墙钟，也不能用"最新分配的代次"去挡：复审先复现了第一次保存超时、重试完成后，旧写入迟到把 Completed 改回 Running；第一次修复用开始时刻当代次，时钟一回拨照样被覆盖；第二次修复改由 Knowledge Runtime 原子分配代次，却又让 SaveRun 只接受最新分配的代次，结果放弃了的尝试迟到的 Begin 拿走了更大的代次，把正在跑的重试挡在外面。最终的规则：代次由持久层原子分配，SaveRun 只看（代次，修订号）是否比已保存的新。放弃 Begin 的尝试什么都不写，能迟到落盘的写入，代次一定小于之后的重试。', '2026-12-20 PR #23 第二、三、四次复审'],
+      ['验收测试要从真正的入口走：首层去重第一次只做在了运行记录里，测试也只测了 Run 对象，实际交给语义空间的仍是原始列表；改为从 Runner.Start 断言语义空间实际收到什么。每个修复都要先确认测试在没修时会失败。', '2026-12-20 PR #23 第三次复审'],
+      ['"要不要再派"和"记录哪些来源"要分开判断，第一层也要合并：复审发现第一层同一任务仍会派两次，而任务因新变更重派时，同一层的提议被当成"已组织过"丢掉了。', '2026-12-20 PR #23 复审'],
+      ['用量要按协作计费的口径来数：语义空间第一版按「开始运行」事件数轮次，预算用完时，已经计入预算但还没来得及运行就被取消的轮次被漏数，单元测试偶发少算 1 轮。改为每个出现过的轮次都算，因为每个已启动的轮次至少会报告它怎么结束的。', '2026-12-20 #8 单元测试 TestOrganizeTellsWhenTheRoundsRunOut 的偶发失败'],
+      ['被打断的层要把交给它的对象全部留下：3 轮的预算在第一波就用完，接收变更的那一轮被截掉，0 条生效。Runner 按退出规则留下了全部 13 个对象，供以后的运行接着做。如果只留下「它影响到的」，这 13 个节点就丢了。', krRoundsRun],
+      ['留下的范围真的接得上：被 3 轮预算打断的运行留下 13 个节点，Resume 开的新运行从这 13 个开始，3 层、16 轮、87 万 token 后以「等待」结束，记录里连着前一次运行。接续不需要重新扫描语义层。', krResumeRun],
+      ['资源大头在核对证据，不在语义判断：一次运行里成员调用 taskenv 120 次（查询 100 次）。#8 的预算除了轮次、时间和 token，计算预算还应当包括任务包的查询次数。', krRun],
+      ['Token 预算要按百万级来设，并且要能在层中途停下：13 个候选节点的一次运行用了 214 万 token（4 层、28 轮），第 1 层就占 120 万，其中多数是缓存读取。10 万 token 的预算在第一波的 3 轮里就被超过（用了 22 万），语义空间立即取消协作，13 个对象全部留给以后。如果只在层与层之间检查，超出会大得多。', krRun2 + '；' + krTokensRun],
     ],
   },
   48: {
@@ -407,6 +435,15 @@ export const sediment = {
       ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
       ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],
       ['工具由任务带来，不是 harness 的权限：agent 只拿到任务包的三个工具（list_sources、query、read_document），不需要开放 shell 或写文件。harness 要做的只是把任务带来的工具接给 agent，并只允许这些工具（Claude Code 用 --strict-mcp-config，不读用户自己配置的 MCP）。', '2026-12-20 实现 harness 的 Request.Tools'],
+    ],
+  },
+  9: {
+    space: 'testbed 的 Knowledge Runtime 替身（knowledge.go）：内存里的语义层，校验成员的变更请求，一批生效为一个版本，告诉 Knowledge Runner 实际生效的变更、影响、Index 信号和提议，并把语义层写成快照供成员读取',
+    prompts: [],
+    lessons: [
+      ['变更请求的去重要由 Runtime 做，不能靠 Agent 自觉：关联在别人已经提交过之后，又提交了同一条关系（N-01 supports N-04），被确定性校验拒绝。', krRun],
+      ['一个新概念影响哪些节点，要等同一批变更全部生效后再算：替身第一版在概念生效那一刻就算，把同一批里紧接着就归了类的节点也算进去，下一层会白白再分类一遍。', '2026-12-20 #8 单元测试 TestKnowledgeChecksChangeRequests'],
+      ['Index 状态信号要有阈值或聚合：替身对每条跨概念的关系都发一个抽象信号，15 条关系里有 11 条触发，第 2 层几乎全是抽象任务。真 Runtime 的信号（#4）要按 Index 汇总，或者设阈值。', krRun],
     ],
   },
   44: workerSpace,

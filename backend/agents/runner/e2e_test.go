@@ -43,7 +43,7 @@ const (
 // e2eRegistry registers every configured harness and returns the registry.
 func e2eRegistry(t *testing.T) *harness.Registry {
 	t.Helper()
-	env := loadEnv(t, "../.env")
+	env := loadEnv(t, "../../.env")
 	reg := harness.NewRegistry()
 	if configured(t, "claude", env, "CC_BASE_URL", "CC_MODEL", "CC_API_KEY") {
 		register(t, reg, "claude-code", claudecode.Harness{

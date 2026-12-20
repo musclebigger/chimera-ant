@@ -141,7 +141,25 @@ const (
 	// EventToolResult reports what a tool call returned. Its data is the
 	// JSON of a ToolResult.
 	EventToolResult = "tool.result"
+	// EventUsage reports the tokens a run used, once its agent tells them.
+	// Its data is the JSON of a Usage.
+	EventUsage = "usage"
 )
+
+// Usage is the tokens a run used.
+type Usage struct {
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	// CacheReadTokens and CacheWriteTokens are input tokens read from and
+	// written to the prompt cache, counted apart from InputTokens.
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+}
+
+// Total is every token the run processed, input, cached input and output.
+func (u Usage) Total() int64 {
+	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens
+}
 
 // ToolCall is a tool the agent called.
 type ToolCall struct {
@@ -192,6 +210,11 @@ func (r Request) EmitToolResult(res ToolResult) {
 		res.Truncated, res.Output = len(res.Output)-cut, res.Output[:cut]
 	}
 	r.emitJSON(EventToolResult, res)
+}
+
+// EmitUsage reports the tokens the run used as an EventUsage.
+func (r Request) EmitUsage(u Usage) {
+	r.emitJSON(EventUsage, u)
 }
 
 func (r Request) emitJSON(kind string, v any) {

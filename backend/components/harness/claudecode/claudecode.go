@@ -136,13 +136,21 @@ func mcpConfig(tools []harness.Tool) ([]byte, []string, error) {
 }
 
 // reporter returns what reports each line of the stream-json output as it
-// comes: the text and the tool calls of each "assistant" event, and the tool
-// results a "user" event brings back, named after their calls.
+// comes: the text and the tool calls of each "assistant" event, the tool
+// results a "user" event brings back, named after their calls, and the tokens
+// the "result" event tells the run used.
 func reporter(req harness.Request) func(line []byte) {
 	names := map[string]string{} // tool call ID -> tool name
 	return func(line []byte) {
 		var ev struct {
-			Type    string `json:"type"`
+			Type string `json:"type"`
+			// A result event tells the tokens the whole run used.
+			Usage *struct {
+				InputTokens         int64 `json:"input_tokens"`
+				OutputTokens        int64 `json:"output_tokens"`
+				CacheReadTokens     int64 `json:"cache_read_input_tokens"`
+				CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
 			Message struct {
 				Content []struct {
 					Type string `json:"type"`
@@ -177,6 +185,11 @@ func reporter(req harness.Request) func(line []byte) {
 					names[c.ID] = c.Name
 					req.EmitToolCall(harness.ToolCall{ID: c.ID, Name: c.Name, Input: c.Input})
 				}
+			}
+		case "result":
+			if u := ev.Usage; u != nil {
+				req.EmitUsage(harness.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+					CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheCreationTokens})
 			}
 		case "user":
 			for _, c := range ev.Message.Content {

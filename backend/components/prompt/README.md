@@ -32,4 +32,4 @@ lib.Names()                                                // 所有片段名，
 
 ## 怎么交给 agent
 
-prompt 层只负责拼出文本。哪个 harness 实例用哪些片段，在 factory 里绑定；拼出来的文本会**追加**到 agent 内置的 system prompt 后面，见 [factory](../../factory/)。
+prompt 层只负责拼出文本。哪个 harness 实例用哪些片段，在 factory 里绑定；拼出来的文本会**追加**到 agent 内置的 system prompt 后面，见 [factory](../factory/)。

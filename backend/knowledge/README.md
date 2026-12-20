@@ -1,0 +1,48 @@
+# knowledge
+
+Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，以及在它们之上做语义组织的 Knowledge Runner。整个域是一个 Go module，域里每个组件是一个包。
+
+包按组件和依赖划分：语义对象是大家都引用的类型；Knowledge Runtime 只依赖存储；Knowledge Runner 只依赖它自己声明的接口，不依赖 agent 的东西，跑语义空间的那一侧在 [agents/semanticagents](../agents/semanticagents/) 里实现这些接口。每个包里一个领域对象一个文件，对象带着自己的状态和改变状态的方法，非法的状态迁移被拒绝；状态是存下来的数据，重启后加载出来接着走。
+
+## 组件
+
+| 包 | 组件 | 蓝图 | issue | 状态 |
+|---|---|---|---|---|
+| [runner](runner/) | Knowledge Runner：一次 Semantic Run 的递归控制与退出；首次构建、旁路整理的触发；运行事实 | issue 提议，放在 Knowledge Runtime 一侧 | #8 #9 #10 #19 | 包说明；#8 开发中 |
+| [semantic](semantic/) | 语义知识层：Domain、Ontology 与 Concept、Index、Node 与统一实体标识、Relation、Evidence、未解决事项；确定性校验 | 对象 42 | #3 #4 #5 #6 #7 | 包说明 |
+| [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #5 | 包说明 |
+| [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #7 #10 #11 #13 #14 #18 | 包说明 |
+
+每个包现在只有包说明（`doc.go`），写明它是什么、包含哪些对象；对象做到对应的 issue 时再写。存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。
+
+## Knowledge Runner：一次 Semantic Run（#8）
+
+一次运行分成若干**层**：一层从把范围交给语义空间开始，到语义空间安静下来为止。层内由 Semantic Agents 自己接力，做语义判断；层与层之间由 Runner 决定，不判断语义、不调用模型。
+
+- **继续**：从 Knowledge Runtime 读这一层的结果（`Outcome`）：实际生效的变更（人在运行中做的纠正也在其中），以及它要求组织的三类来源——变更影响到的对象（由 Runtime 的追溯判断）、语义索引的状态信号（未分类节点积累、跨域关系等，蓝图关系 70）、Semantic Agents 提议下一步组织的对象。一个对象加一种组织任务（分类、归并、关联、抽象）是**一个任务**：几个来源要求同一个任务，只交一次，所有来源都记在这一项里，第一层也一样。交给过某一层的任务，只有在它的输入变了之后才再交：有没见过的变更影响到它，或者有没见过的信号要求它；单凭一条新的提议不会再交。"交不交"和"记哪些来源"分开判断：一个任务要交时，同一层里所有没见过的来源（提议也算）都记在它名下。Runtime 要求全局校验时，下一层覆盖整个语义层。
+- **正常结束**：没有要继续的，未解决事项为空是 `Completed`，还有未解决事项是 `Waiting`，留下这些事项。
+- **强制退出**（`Forced`）：连续几层没有做出以前没做过的变更（比如合并、撤销、再合并）；层数、时间、轮数、token 用完；被取消；语义空间或 Runtime 出错；运行被发现停在"运行中"（比如进程重启，`Abandoned`）。都留下原因、未解决事项，以及还没做完的范围；被中途打断的层，交给它的和它要求组织的都留下，因为不知道它做完了哪些。
+- **判断记录**：每层留下 Runner 的判断（`Decision`）：是否继续、新变更与重复变更各几条、要求组织几项、其中几项与别的来源合并、几项组织过且输入没变而被去掉、为什么。
+- **不会卡在 Runtime 上**：每次调用 Knowledge Runtime 都有时限（`Runner.CallTimeout`，默认 30 秒），到时就不再等，即使 Runtime 的实现不理会 context，返回包着 `ErrRuntimeTimeout` 的错误。运行结束或被打断后的收尾（读这一层的结果、保存怎么结束的）在不被取消的 context 上进行，最多两次调用的时限。保存失败时 `Start` 返回错误，同时返回的运行只是内存里的状态，不代表已经保存。
+- **迟到的写入盖不掉新的记录**：超时的保存可能之后才落盘。每次尝试运行时，先向 Knowledge Runtime 要一个代次（`Knowledge.Begin`，由持久层原子分配，比这个运行以前的代次都大，与时钟无关）；这次尝试保存的每条记录都带着这个代次和递增的修订号。`Knowledge.SaveRun` 只接受比已保存的更新的记录（`RunRecord.Newer`），否则返回包着 `ErrStaleRecord` 的错误。能迟到落盘的写入，一定来自一次拿到了代次的尝试；重试在它放弃之后才开始，代次更大，所以不论旧写入落在新记录之前还是之后、时钟是否回拨，最后保存的都是新尝试的记录。放弃了 `Begin` 的尝试什么都不写，所以迟到的 `Begin` 拿走再大的代次也挡不住别人：`SaveRun` 不能因为"后来又分配过代次"而拒绝记录。收尾遗留运行也算一次新尝试，同样先要代次。
+- **派发的就是记录的**：交给语义空间的第一层，就是 Run 记录的、合并过同一任务的那一份。
+- **幂等与接续**：同一个 Run ID 再次 `Start`，已结束的原样返回、不再运行；同一个 Runner 里正在运行的拒绝（`ErrActive`）；记录停在"运行中"而没有在运行的，收尾为 `Abandoned`。`Resume` 用一次已结束运行留下的范围开一次新运行，记录里连着前一次。
+
+- **资源记录与预算**：语义空间每次安静时报告这次运行已用的轮数和 token，记在每一层（`Layer.Used`）和退出里（`Exit.Used`）。`Budget` 限制层数、轮数、时间、无进展的层数和 token；token 由 harness 上报（`harness.EventUsage`，目前只有 Claude Code 上报），`Budget.Tokens` 为 0 表示不限，留给不上报用量的 agent。层中途超过 token 预算，语义空间立即停下。
+
+`Run` 是聚合对象：状态只能通过 `OnIdle`、`Interrupt` 改变，状态不允许的迁移被拒绝；它只做判断，不碰 IO。`Runner` 执行 Run 的决定，每一步之后把 `RunRecord` 交给 Runtime 保存；`RestoreRun` 从记录接着走。Runner 需要的 Runtime 能力（`Knowledge`）和语义空间（`Space`）是它自己声明的接口；语义空间由 [agents/semanticagents](../agents/semanticagents/) 实现。
+
+## 依赖
+
+```
+runner  ──声明接口──▶  由 runtime、agents/semanticagents 实现
+runtime ──▶ semantic、production、存储接口 ◀── runtime/sqlite 实现
+```
+
+`knowledge` 不引用 `agents` 和 `components`；host 把它们接起来。
+
+## 测试
+
+```sh
+cd backend/knowledge && go test ./...
+```

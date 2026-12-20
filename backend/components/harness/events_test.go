@@ -30,3 +30,16 @@ func TestEmitToolEventsWithoutListener(t *testing.T) {
 	harness.Request{}.EmitToolCall(harness.ToolCall{ID: "1", Name: "bash", Input: json.RawMessage(`{}`)})
 	harness.Request{}.EmitToolResult(harness.ToolResult{ID: "1", Name: "bash"})
 }
+
+func TestUsage(t *testing.T) {
+	u := harness.Usage{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 30, CacheWriteTokens: 400}
+	if u.Total() != 433 {
+		t.Errorf("Total = %d, want every token counted", u.Total())
+	}
+	var got []harness.Event
+	harness.Request{Events: func(e harness.Event) { got = append(got, e) }}.EmitUsage(u)
+	if len(got) != 1 || got[0].Kind != harness.EventUsage ||
+		string(got[0].Data) != `{"input_tokens":1,"output_tokens":2,"cache_read_tokens":30,"cache_write_tokens":400}` {
+		t.Errorf("events %+v", got)
+	}
+}

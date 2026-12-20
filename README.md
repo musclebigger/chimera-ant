@@ -25,10 +25,13 @@
 chimera-ant/
 ├── backend/            Go 后端（多模块 workspace）
 │   ├── host/           HTTP 服务层
-│   ├── runner/         运行层
-│   ├── factory/        组装层
-│   └── components/     互不依赖的基础组件
-│       ├── collaboration/
+│   ├── agents/         Agent Runtime 域
+│   │   ├── runner/     运行层
+│   │   └── semanticagents/  Semantic Agents 空间
+│   ├── knowledge/      Knowledge Runtime 域
+│   └── components/     组件管理域
+│       ├── factory/    组装层
+│       ├── collaboration/    以下是互不依赖的基础组件
 │       ├── harness/
 │       ├── prompt/
 │       ├── permission/
@@ -39,20 +42,22 @@ chimera-ant/
 
 ## 后端架构
 
-Go 后端分四层，每层是独立的 Go module，由 `backend/go.work` 串起来。
+Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge` 是 Knowledge Runtime 域，`components` 是组件管理域，`host` 是 HTTP 服务。代码分四层，每层是独立的 Go module，由 `backend/go.work` 串起来。
 
 | 目录 | 职责 | 依赖 |
 |---|---|---|
 | [host](backend/host/) | HTTP 服务：草稿、测试运行、发布、部署 | runner、factory、全部 components |
-| [runner](backend/runner/) | 运行：协调 Unit 每一轮执行；写冲突排队，支持取消与超时 | factory、collaboration、permission |
-| [factory](backend/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
+| [agents/runner](backend/agents/runner/) | 运行：协调 Unit 每一轮执行；写冲突排队，支持取消与超时 | factory、collaboration、permission |
+| [agents/semanticagents](backend/agents/semanticagents/) | Semantic Agents 空间：为 Knowledge Runner 运行语义空间（总线入口） | runner、factory、collaboration、harness、knowledge |
+| [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner | 仅标准库 |
+| [components/factory](backend/components/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
 | [components/prompt](backend/components/prompt/) | system prompt 管理：片段加载与按序拼接 | 仅标准库 |
 | [components/permission](backend/components/permission/) | 权限：运行时可读写路径与可联系对象（能力模型） | 仅标准库 |
 | [components/workspace](backend/components/workspace/) | 工作空间：agent 运行的执行环境 | 仅标准库 |
 
-components 之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。服务运行时的数据（凭证、prompt 片段、组装配置）放在数据目录里，不进版本库，见 [host](backend/host/)。
+基础组件之间互不依赖，只在 factory 里组装到一起。host 是唯一认识具体 agent 类型（Claude Code、Codex、pi）的地方。服务运行时的数据（凭证、prompt 片段、组装配置）放在数据目录里，不进版本库，见 [host](backend/host/)。
 
 ## 快速开始
 
@@ -83,7 +88,7 @@ npm run dev
 
 1. 建目录 `backend/components/<名字>/`，在里面执行 `go mod init <名字>`；
 2. 在 `backend/go.work` 的 `use` 里加上 `./components/<名字>`，并在 `replace` 里加上 `<名字> v0.0.0 => ./components/<名字>`；
-3. 在 `backend/factory/go.mod` 里 `require <名字> v0.0.0`，由 factory 组装。component 之间不要互相依赖。
+3. 在 `backend/components/factory/go.mod` 里 `require <名字> v0.0.0`，由 factory 组装。component 之间不要互相依赖。
 
 ## 测试
 
@@ -91,7 +96,9 @@ npm run dev
 
 ```sh
 cd backend/components/collaboration && go test ./...
-cd backend/factory && go test ./...
-cd backend/runner && go test -skip E2E ./...
+cd backend/components/factory && go test ./...
+cd backend/agents/runner && go test -skip E2E ./...
+cd backend/agents/semanticagents && go test ./...
+cd backend/knowledge && go test ./...
 cd backend/host && go test -skip E2E ./...
 ```
