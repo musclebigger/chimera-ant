@@ -31,7 +31,18 @@ function dispose(group) {
   group.clear()
 }
 
-function mountScene(host, onSelect) {
+// A label's progress, when the scene shows how far the code is along the architecture (see Progress.jsx).
+function addProgress(tag, percent) {
+  const meter = document.createElement('span')
+  meter.className = 'scene-progress'
+  meter.style.setProperty('--percent', `${percent}%`)
+  meter.textContent = `${percent}%`
+  tag.append(meter)
+}
+
+// progress, when given, says how far each object and domain is: progress.object(id) and progress.scope(id)
+// return a percentage, which its label shows.
+function mountScene(host, onSelect, progress) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   renderer.domElement.setAttribute('aria-label', '可旋转的 3D 架构视图')
@@ -70,6 +81,7 @@ function mountScene(host, onSelect) {
     tag.type = 'button'
     tag.className = 'scene-layer'
     tag.textContent = name
+    if (progress) addProgress(tag, progress.scope(id))
     tag.addEventListener('click', () => onSelect(id))
     const domain = new CSS2DObject(tag)
     domain.position.set(x - width / 2 + 1.1, 0.22, z + depth / 2 - 0.35)
@@ -86,6 +98,7 @@ function mountScene(host, onSelect) {
     tag.type = 'button'
     tag.className = 'scene-layer'
     tag.textContent = name
+    if (progress) addProgress(tag, progress.scope(id))
     tag.addEventListener('click', () => onSelect(id))
     const layer = new CSS2DObject(tag)
     layer.position.set(x + width / 3, 0.22, z + depth / 2 - 0.3)
@@ -108,6 +121,8 @@ function mountScene(host, onSelect) {
     button.dataset.node = module.id
     button.className = 'scene-node'
     button.textContent = module.name
+    // A container object stands for its domain, and shows the domain's progress.
+    if (progress) addProgress(button, target === module.id ? progress.object(module.id) : progress.scope(target))
     button.addEventListener('click', () => onSelect(target))
     const label = new CSS2DObject(button)
     label.position.set(0, isAnchor ? 0.71 : 0.46, 0)
@@ -268,14 +283,14 @@ function mountScene(host, onSelect) {
   }
 }
 
-export function ArchitectureScene({ scope, relation, onSelect, onClear }) {
+export function ArchitectureScene({ scope, relation, onSelect, onClear, progress }) {
   const host = useRef(null)
   const scene = useRef(null)
   const [available, setAvailable] = useState(true)
 
   useEffect(() => {
     try {
-      scene.current = mountScene(host.current, onSelect)
+      scene.current = mountScene(host.current, onSelect, progress)
       scene.current.setView('overview', 'all', null)
     } catch {
       setAvailable(false)
@@ -284,7 +299,7 @@ export function ArchitectureScene({ scope, relation, onSelect, onClear }) {
       scene.current?.destroy()
       scene.current = null
     }
-  }, [onSelect])
+  }, [onSelect, progress])
 
   useEffect(() => scene.current?.setSelection(scope, relation), [scope, relation])
 

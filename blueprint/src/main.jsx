@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArchitectureScene } from './ArchitectureScene'
 import { SandboxPanel } from './Sandbox'
+import { ProjectApp } from './Progress.jsx'
 import { tasks } from './tasks'
 import { connections, covers, markersOf, modules, modulesInScope, places, regions, relationshipTypes, requiredParams, scopes } from './map'
 import './style.css'
@@ -252,4 +253,6 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')).render(<App />)
+// /project shows the same architecture with how far the code is along it (see Progress.jsx).
+const project = window.location.pathname.replace(/\/+$/, '') === '/project'
+createRoot(document.getElementById('root')).render(project ? <ProjectApp /> : <App />)
