@@ -15,6 +15,10 @@ type Store interface {
 	Update(ctx context.Context, f func(Tx) error) error
 	// View runs f on a consistent view of the objects.
 	View(ctx context.Context, f func(Reader) error) error
+	// Snapshot runs f on the semantic layer as it was at version v, a
+	// committed version or Latest; any other fails with an error that wraps
+	// ErrNoVersion.
+	Snapshot(ctx context.Context, v Version, f func(Snapshot) error) error
 	Close() error
 }
 

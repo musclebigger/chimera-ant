@@ -1,9 +1,15 @@
 package sqlite
 
 import (
+	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
 )
 
 // TestTheDatabaseRefusesOnItsOwn writes past Knowledge Runtime, straight to
@@ -67,5 +73,162 @@ func TestTheDatabaseRefusesOnItsOwn(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want refused (%s)", name, err, c.says)
 		}
+	}
+}
+
+// TestObjectsWrittenWithoutTheLogAreAdopted: objects written before the
+// change log began, or past it, are recorded as a baseline version when the
+// database is opened, so that snapshots have them as they are.
+func TestObjectsWrittenWithoutTheLogAreAdopted(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the code of #3 wrote them: the objects, and no change log.
+	at := semantic.Stamp{By: semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, At: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)}
+	d, _ := semantic.NewDomain("D1", "payments", "", at)
+	c, _ := semantic.NewConcept("C1", d, "merchant", "who is paid", at)
+	body := func(v any) []byte {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, q := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO domains (id, state, body) VALUES (?, ?, ?)`, []any{d.ID, d.State, body(d)}},
+		{`INSERT INTO concepts (id, domain, state, body) VALUES (?, ?, ?, ?)`, []any{c.ID, d.ID, c.State, body(c)}},
+	} {
+		if _, err := s.db.Exec(q.query, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	concept := func(v runtime.Version) (*semantic.Concept, error) {
+		var got *semantic.Concept
+		err := rt.At(ctx, v, func(snap runtime.Snapshot) (err error) {
+			got, err = snap.Concept("C1")
+			return err
+		})
+		return got, err
+	}
+	if got, err := concept(runtime.Latest); err != nil || got.Definition != "who is paid" {
+		t.Fatalf("C1 at the latest version: %+v, %v", got, err)
+	}
+	var baseline []*runtime.Request
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
+		baseline, err = r.Requests(runtime.RequestFilter{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(baseline) != 1 || baseline[0].Kind != runtime.Baseline || baseline[0].Version != 1 || baseline[0].Status != runtime.Committed {
+		t.Fatalf("requests %+v: want one baseline at version 1", baseline)
+	}
+	// Opened again, there is nothing more to adopt.
+	rt.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	// An object changed past the log is adopted as it now is.
+	if _, err := s.db.Exec(`UPDATE concepts SET body = ? WHERE id = 'C1'`, []byte(strings.Replace(string(body(c)), "who is paid", "who is paid by card", 1))); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if got, err := concept(runtime.Latest); err != nil || got.Definition != "who is paid by card" {
+		t.Errorf("C1 at the latest version: %+v, %v", got, err)
+	}
+	if got, err := concept(1); err != nil || got.Definition != "who is paid" {
+		t.Errorf("C1 at version 1: %+v, %v", got, err)
+	}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
+		v, err = r.Version()
+		return err
+	}); err != nil || v != 2 {
+		t.Errorf("version %d, %v: want the two baselines only", v, err)
+	}
+}
+
+// TestABaselineTakesNoRequestsKey: a request submitted under whatever key a
+// baseline might be named by keeps its key, and a database of the code of #18
+// still opens and adopts what the log lacks.
+func TestABaselineTakesNoRequestsKey(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the code of #18 made it: the key index over every key.
+	if _, err := s.db.Exec(`DROP INDEX change_requests_by_submitted_key;
+		CREATE UNIQUE INDEX change_requests_by_key ON change_requests (key) WHERE status <> 'failed'`); err != nil {
+		t.Fatal(err)
+	}
+	agents := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}
+	req := runtime.ChangeRequest{Key: "baseline-1", Ops: []semantic.Op{semantic.ClassifyNode{Node: "N9", Concept: "C9"}}}
+	rt := runtime.New(s)
+	if _, err := rt.Submit(ctx, agents, req); !runtime.IsNotFound(err) {
+		t.Fatalf("a request on nothing: %v", err)
+	}
+	d, _ := semantic.NewDomain("D1", "payments", "", semantic.Stamp{By: agents, At: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)})
+	body, _ := json.Marshal(d)
+	if _, err := s.db.Exec(`INSERT INTO domains (id, state, body) VALUES (?, ?, ?)`, d.ID, d.State, body); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("open with a request under key baseline-1: %v", err)
+	}
+	rt = runtime.New(s)
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		_, err := snap.Domain("D1")
+		return err
+	}); err != nil {
+		t.Errorf("D1 at the latest version: %v", err)
+	}
+	rc, err := rt.Submit(ctx, agents, req)
+	if err == nil || !rc.Replayed || rc.Request.Status != runtime.Rejected || rc.Request.Kind != runtime.Organization {
+		t.Errorf("the request under key baseline-1 submitted again: %+v, %v", rc.Request, err)
+	}
+	// A second baseline takes no key of the first either.
+	d.Description = "changed past the log"
+	body, _ = json.Marshal(d)
+	if _, err := s.db.Exec(`UPDATE domains SET body = ? WHERE id = ?`, body, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatalf("open for a second baseline: %v", err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		got, err := snap.Domain("D1")
+		if err == nil && (got.Description != d.Description || snap.Version() != 2) {
+			t.Errorf("D1 %+v at version %d", got, snap.Version())
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
 	}
 }

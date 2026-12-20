@@ -4,8 +4,8 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // architecture in map.js. Every object has its own items of progress, grouped; a domain's progress is its
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
-export const asOf = '2026-12-20'
-export const basis = 'main（b899ba2：#8 与 #3 已合并），加上 issue-18-semantic-diff 分支上的蓝图同步与 Semantic Change Log'
+export const asOf = '2026-12-21'
+export const basis = 'main（eb68229：#8、#3、#18 已合并），加上 issue-11-version-snapshots 分支上的按版本一致读取'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -198,7 +198,7 @@ const objectProgress = {
   17: worker,
   9: [
     ['两层', [
-      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；版本快照与一致性读取在 #11'],
+      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；每个已提交的版本都能按原样一致读取（#11）；Index 组织状态、证据追溯、本体起草在 #4、#5、#7'],
       ['知识产出层', 'done', 'Worker 写入验收过的 Work（#3）'],
     ]],
     ['对外', [
@@ -223,6 +223,12 @@ const objectProgress = {
       ['没有通用增删改查：每类对象有自己的操作和允许的发起者', 'done', '#3；调用方传参声明身份'],
       ['一批操作全部生效或一条都不写；对象只失效不删除，仍被引用时拒绝失效', 'done', '#3；数据库的外键与触发器是第二道防线'],
       ['语义状态只经变更请求改变：校验后原子提交，同时生成实际 Diff 和新版本；没有变化的不产生版本', 'done', '#18，Runtime.Submit'],
+    ]],
+    ['版本', [
+      ['每个已提交的版本都能按原样一致读取，不复制知识库；同一版本上多次读取结果相同', 'done', '#11，Runtime.At，由变更日志还原'],
+      ['每个语义版本绑定本体版本；来源版本记在证据上', 'done', '#11、#3'],
+      ['纠正产生新版本，历史版本不变', 'done', '#18、#11'],
+      ['长期保留与压缩、历史版本浏览', 'todo', '#11 的 P1'],
     ]],
   ],
   45: work,
@@ -304,7 +310,7 @@ objectProgress[62] = [
   ]],
   ['运行事实', [
     ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
-    ['记录每次运行绑定的语义版本', 'todo', '#11'],
+    ['记录每次运行绑定的语义版本', 'done', '#8 的运行记录里每层和退出都记着语义版本；#11 之后可按这些版本读回当时的语义层'],
     ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
   ]],
 ]
@@ -378,11 +384,12 @@ const rtResumeRun = '2026-12-20 #3 功能测试（PR #24 复审修正后，被�
 const sclRun = '2026-12-20 #18 功能测试：变更经 Runtime.Submit 记入 Semantic Change Log，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-233109'
 const sclRun2 = '2026-12-21 #18 功能测试（PR 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-000924'
 const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261221-001831'
+const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版本，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-005503 与 TestE2EKnowledgeRunnerResume/20261221-010033'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
     space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；分类、归并、关联、抽象按订阅的事件接力；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
-    prompts: [['semantic/protocol.md', 'verified'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
+    prompts: [['semantic/protocol.md', 'revised'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
       ['semantic/relater.md', 'revised'], ['semantic/abstractor.md', 'revised']],
     lessons: [
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
@@ -459,6 +466,11 @@ export const sediment = {
       ['综合结论以什么为依据，契约要说清：抽象成员把关系（R32、R50、R60）和未解决事项（U-03）当作结论的来源，被拒 4 次，因为 #3 只接受节点作为来源；它还想用一个节点做综合，也被拒。要么在协议里写明只能以两个以上节点为来源，要么让综合结论也能以关系为依据，这要在定契约时决定。', rtRun2],
       ['被打断后接着做，同一个变更请求会再提交一次：重跑里归并成员重提已经生效的综合结论 S-06、S-12，被当作「对象已存在」拒绝。重提应当返回第一次的结果，而不是一个错误，这要靠变更请求的幂等键（#18）。', rtResumeRun],
       ['实际 Diff 靠比对对象提交前后的样子，前提是没改变什么的操作不碰对象：#3 里把节点再归到它已属的概念会被当作错误拒绝，给索引设回同样的节点会刷新更新时间，按前后比对就会把「什么都没变」记成拒绝或修改。已改为这两种操作什么都不动，请求记为 no-op、不产生版本。同理，判断兜圈子的摘要要去掉时间戳，否则同一个对象变回原样也认不出来。', '2026-12-20 #18 实现时的单元测试（TestARequestThatChangesNothingMakesNoVersion、TestTheSameChangeAgainHasTheSameDigest）'],
+      ['成员写上读到的版本后，基础版本冲突检查在真实运行里起了作用：两次运行 109 个变更请求全都写了版本；有 3 个被判冲突，都是成员基于版本 0 的判断，要改的节点 N-05 在版本 20 已被归并，拦得对。成员读一次就提交一批，提交时落后十几到二十几个版本很常见，但只有改到的对象被别人改过才算冲突，所以没有误拒。', verRun],
+      ['靠日志还原状态，就要先让日志覆盖已有的数据：快照只读变更日志，日志开始之前写进库里的对象在快照里会凭空消失。已改为打开数据库时把日志里没有、或对不上的对象记成一个基线版本。做这个比对时还发现，对象存成 JSON 字节，日志存成 JSON 文本，SQLite 里二者永不相等，按原样比较会把每个对象都当成被改过。', '2026-12-21 PR 复审（#11）'],
+      ['读历史版本不该占着写入要用的连接：快照第一版在整个回调里开着读事务，SQLite 只有一个连接，读旧版本期间后台提交只能等到超时。已提交版本在日志里不会再变，快照只需固定版本号，每次读取各自查询。只在两次读取之间写入的测试覆盖不到这种重叠，要让读和写真的同时发生。', '2026-12-21 PR 复审（#11）'],
+      ['系统自己写的记录不能和调用方的记录共用一个命名空间：基线版本第一版用固定的 baseline-<版本> 当幂等键，和业务请求共用唯一索引，只要有请求碰巧用过这个键，旧库就打不开。已改为基线没有键，唯一索引只管非空的键；升级时还要换掉旧索引，否则第二个基线会和第一个撞上。', '2026-12-21 PR 再次复审（#11）'],
+      ['公开的快照接口里只能有按版本固定的读取：快照上的 Work 查询读的是实时数据，同一个快照里前后两次能查到不同结果，调用方会以为它也锁定了版本。已从快照接口移除，按版本追溯时在内部单独读节点所来自的 Work。', '2026-12-21 PR 再次复审（#11）'],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },
@@ -505,7 +517,7 @@ const relationProgress = {
   50: ['todo', '', 'Task Board 转交给 Task Agents。'],
   51: ['todo', '', '外部测试任务进入 Task Board。'],
   54: ['todo', '', 'Semantic Agents 读取 Ontology、Index、Taxonomy。'],
-  55: ['todo', '', 'Task Agents 从 Knowledge Runtime 读取知识问数。'],
+  55: ['partial', 'Knowledge Runtime 提供按版本一致读取（#11）：一次问数的多次读取用同一个版本。', 'Task Agents 接入，问数时记下所用版本、在合适的地方切换并记录。'],
   56: ['todo', '', 'Producer 提交 Skills，人决定是否产出可移植包。'],
   59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
   61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],

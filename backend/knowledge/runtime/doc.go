@@ -8,13 +8,14 @@
 // version, and take effect all at once, as a new semantic version, or not at
 // all; there is no other way to change the semantic layer. The Semantic
 // Change Log keeps every request with what came of it, and the actual changes
-// of each version, in the same transaction. Reading is by kind of object and
-// through the log, and Trace follows a node back to the Workers' candidates
-// and fields.
+// of each version, in the same transaction. Every committed version stays
+// readable as it was, through At, without copying the layer; reads at one
+// version give the same whatever is committed meanwhile. Trace and TraceAt
+// follow a node back to the Workers' candidates and fields.
 //
-// Still to come on these ways in: semantic versions read consistently (#11),
-// the changes waiting to be organized (#10), corrections from Knowledge
-// Control Plane (#13), and what a change affects (#14).
+// Still to come on these ways in: the changes waiting to be organized (#10),
+// corrections from Knowledge Control Plane (#13), and what a change affects
+// (#14).
 //
 // It depends on the semantic and production packages, and on its Store; the
 // store in a SQLite database is in package sqlite.
