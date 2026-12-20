@@ -4,8 +4,8 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // architecture in map.js. Every object has its own items of progress, grouped; a domain's progress is its
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
-export const asOf = '2026-12-20'
-export const basis = 'main（b899ba2：#8 与 #3 已合并），加上 issue-18-semantic-diff 分支上的蓝图同步与 Semantic Change Log'
+export const asOf = '2026-12-21'
+export const basis = 'main（eb68229：#8、#3、#18 已合并），加上 issue-11-version-snapshots 分支上的按版本一致读取'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -198,7 +198,7 @@ const objectProgress = {
   17: worker,
   9: [
     ['两层', [
-      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；版本快照与一致性读取在 #11'],
+      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；每个已提交的版本都能按原样一致读取（#11）；Index 组织状态、证据追溯、本体起草在 #4、#5、#7'],
       ['知识产出层', 'done', 'Worker 写入验收过的 Work（#3）'],
     ]],
     ['对外', [
@@ -223,6 +223,12 @@ const objectProgress = {
       ['没有通用增删改查：每类对象有自己的操作和允许的发起者', 'done', '#3；调用方传参声明身份'],
       ['一批操作全部生效或一条都不写；对象只失效不删除，仍被引用时拒绝失效', 'done', '#3；数据库的外键与触发器是第二道防线'],
       ['语义状态只经变更请求改变：校验后原子提交，同时生成实际 Diff 和新版本；没有变化的不产生版本', 'done', '#18，Runtime.Submit'],
+    ]],
+    ['版本', [
+      ['每个已提交的版本都能按原样一致读取，不复制知识库；同一版本上多次读取结果相同', 'done', '#11，Runtime.At，由变更日志还原'],
+      ['每个语义版本绑定本体版本；来源版本记在证据上', 'done', '#11、#3'],
+      ['纠正产生新版本，历史版本不变', 'done', '#18、#11'],
+      ['长期保留与压缩、历史版本浏览', 'todo', '#11 的 P1'],
     ]],
   ],
   45: work,
@@ -304,7 +310,7 @@ objectProgress[62] = [
   ]],
   ['运行事实', [
     ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
-    ['记录每次运行绑定的语义版本', 'todo', '#11'],
+    ['记录每次运行绑定的语义版本', 'done', '#8 的运行记录里每层和退出都记着语义版本；#11 之后可按这些版本读回当时的语义层'],
     ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
   ]],
 ]
@@ -505,7 +511,7 @@ const relationProgress = {
   50: ['todo', '', 'Task Board 转交给 Task Agents。'],
   51: ['todo', '', '外部测试任务进入 Task Board。'],
   54: ['todo', '', 'Semantic Agents 读取 Ontology、Index、Taxonomy。'],
-  55: ['todo', '', 'Task Agents 从 Knowledge Runtime 读取知识问数。'],
+  55: ['partial', 'Knowledge Runtime 提供按版本一致读取（#11）：一次问数的多次读取用同一个版本。', 'Task Agents 接入，问数时记下所用版本、在合适的地方切换并记录。'],
   56: ['todo', '', 'Producer 提交 Skills，人决定是否产出可移植包。'],
   59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
   61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],

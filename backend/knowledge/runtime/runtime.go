@@ -328,7 +328,15 @@ func (rt *Runtime) Trace(ctx context.Context, node string) (Trace, error) {
 	return t, err
 }
 
-func trace(r Reader, id string, seen map[string]bool) (Trace, error) {
+// traced is what tracing reads: the current objects, or a snapshot.
+type traced interface {
+	Work(id string) (*production.Work, error)
+	Node(id string) (*semantic.Node, error)
+	MergedInto(node string) ([]*semantic.Node, error)
+	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+}
+
+func trace(r traced, id string, seen map[string]bool) (Trace, error) {
 	if seen[id] {
 		return Trace{}, fmt.Errorf("%w: node %s derives from itself", semantic.ErrState, id)
 	}
