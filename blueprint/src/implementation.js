@@ -376,6 +376,8 @@ const rtRun = '2026-12-20 #3 功能测试：语义空间的变更经真的 Knowl
 const rtRun2 = '2026-12-20 #3 功能测试（PR #24 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-225510'
 const rtResumeRun = '2026-12-20 #3 功能测试（PR #24 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261220-230304'
 const sclRun = '2026-12-20 #18 功能测试：变更经 Runtime.Submit 记入 Semantic Change Log，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-233109'
+const sclRun2 = '2026-12-21 #18 功能测试（PR 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-000924'
+const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261221-001831'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -397,6 +399,7 @@ export const sediment = {
       ['语义空间把单个 agent 靠不住的术语问题沉淀成了带出处的结论：DABstep 的「欺诈」按金额比率算，单个 agent 两次只答对一次；语义空间里，按笔数算的说法（N-03）被标为和手册定义相矛盾，并形成综合结论 S-FraudManualDefinition 说明两种口径。后续任务直接引用它即可。', krRun],
       ['本体真由成员自己定义时，它们会建出自己的语义域和关系类型，不一定是示例里那几种：13 个候选节点，成员定义了 4 个语义域、4 种关系类型（defined_by、depends_on、governed_by、qualifies）和 10 个概念；按笔数算欺诈的说法没有建成"矛盾"，而是建成受手册定义约束、被另一说法限定，再用综合结论说明两种口径。测试和指标不能按业务关系的名字下判断，要看语义是否成立。', rtRun],
       ['语义 Agent 自己查数据发现了新事实，却没有让它成为事实的路：分类成员核对时发现两家商户的收单国在 merchants 与 payments 里互相矛盾，直接提交新建事实节点 N-14～N-16，Runtime 按规则拒绝（事实只来自验收过的 Work），它原样重提了三次，后续关联又引用这些不存在的节点被拒 6 次。语义空间要有把新发现交回 Task Agents 补做任务的出口，拒绝结果也要说出该走哪条路，而不只说不行。', rtResumeRun],
+      ['关系类型有编号也有名字，成员会拿名字当编号用：接着做的那次，关联成员用 depends_on、describes、supports 等名字提交关系，而定义好的类型编号是 RT-depends_on 等，15 条被拒里有 12 条是这个原因。拒绝时只说「没有这个关系类型」，成员看不出是写错了编号。协议要说清引用用编号，拒绝原因要列出名字相同的已定义类型。', sclResumeRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
@@ -407,6 +410,7 @@ export const sediment = {
       ['触发语义组织就是往总线上放事件：Knowledge Runner 不需要调用模型，也不进语义 Agent 空间做判断，它只把新的候选节点（或纠正、变更）作为事件放上总线，并在总线安静下来后得知这次组织结束。testbed 里它的替身就是一段不调用模型的代码。', '2026-12-20 评审 testbed 语义空间的事件驱动版'],
       ['一次语义组织的结果不在协作的回答里：事件驱动的语义空间中，入口看不到变更请求，它的最终回答只说明注入了什么。Knowledge Runner 判断一次运行的结果（有无变化、处理了什么），要读 Knowledge Runtime 收到的变更请求，而不是读协作的回答。', semanticRun],
       ['一次运行的轮数由事件决定，事先定不下来：同样 8 个候选节点，事件接力下归并被唤醒了两次，总共 4 分多钟。Knowledge Runner 的资源上限和超时要按事件接力的深度来设，而不是按成员个数。', semanticRun],
+      ['抽象可以自己喂自己：修正后重跑的那次，第 2 到第 4 层每层都只生成新的综合结论，每个新结论又是一条新变更，「没有新变更」的退出条件挡不住，一直跑到 4 层的上限。变更影响（#14）和 Index 信号（#4）不应只因为新增了综合结论，就再要求抽象一遍。', sclRun2],
       ['按层递归在真 agent 上跑通：13 个候选节点，第 1 层生效 36 条变更；第 2 层只组织第 1 层要求的 11 项（归并影响到的两个节点、9 条跨概念关系）；第 3 层的 2 项没有再产生变更，以「等待」结束，剩下 3 条要外部确认的未解决事项。共 3 层、4 分钟，在预算之内。去重起了作用：第 3 层要求组织的 11 项里有 9 项组织过，被去掉。', krRun],
       ['「提议下一步」用不用因运行而异：第一次运行成员一条提议也没有，下一层全靠 Runtime 的影响和信号；重跑时三层分别提了 4、6、1 条，第 3 层的输入一部分来自提议。Runner 不能只靠提议决定继续与否，三个来源都要有。', krRun + '；' + krRun2],
       ['任务身份是（对象、任务），不能把来源算进去：两个成员各自提议关联 N-12、N-01、N-11，提议编号不同，第一版按（对象、任务、原因）去重，就派了两次。已改为同一任务只派一次、来源合并保留；组织过的任务只在输入变了（新的变更影响到它，或新的信号要求它）之后才再派，单凭新提议不再派。', krRun2 + '；2026-12-20 #8 评审'],
