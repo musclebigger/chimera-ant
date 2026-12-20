@@ -35,7 +35,7 @@ var ErrNotRunning = errors.New("runner: the run is over")
 type Run struct {
 	id         string
 	previous   string
-	generation int64 // when this attempt at the run began
+	generation int64 // of this attempt at the run, which Knowledge Runtime assigned
 	revision   int   // how many times this attempt's record was given to keep
 	budget     Budget
 	started    time.Time
@@ -64,7 +64,7 @@ func NewRun(id, previous string, first Scope, version string, budget Budget, now
 	if err := budget.validate(); err != nil {
 		return nil, err
 	}
-	r := &Run{id: id, previous: previous, generation: now.UnixNano(), budget: budget, started: now, state: Running,
+	r := &Run{id: id, previous: previous, budget: budget, started: now, state: Running,
 		given: map[task]map[string]bool{}, seenChanges: map[string]bool{}}
 	r.open(Scope{Whole: first.Whole, Items: merge(first.Items)}, version, now)
 	return r, nil
@@ -326,8 +326,9 @@ type RunRecord struct {
 	ID       string
 	Previous string
 	// Generation and Revision order the records of a run: an attempt at the
-	// run has its own generation, later than the attempts before, and each
-	// record it gives to keep a revision higher than the last.
+	// run has its own generation, which Knowledge Runtime assigns, greater
+	// than the attempts' before; each record it gives to keep has a revision
+	// higher than the last.
 	Generation int64
 	Revision   int
 	Budget     Budget
@@ -343,6 +344,13 @@ func (r *Run) Record() RunRecord {
 	return RunRecord{ID: r.id, Previous: r.previous, Generation: r.generation, Revision: r.revision,
 		Budget: r.budget, Started: r.started, State: r.state,
 		Layers: slices.Clone(r.layers), Stalled: r.stalled, Exit: r.exit}
+}
+
+// fence makes the run an attempt of the given generation, its records
+// counted from the first revision again.
+func (r *Run) fence(generation int64) {
+	r.generation = generation
+	r.revision = 0
 }
 
 // toKeep returns the run's state to give to keep, as a new revision.

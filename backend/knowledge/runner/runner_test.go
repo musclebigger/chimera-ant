@@ -19,8 +19,19 @@ type knowledge struct {
 	since    []string
 	saved    []RunRecord
 	records  map[string]RunRecord
-	failSave int // fail the save with this number, counting from 1
+	gens     map[string]int64 // the latest generation assigned to each run
+	failSave int              // fail the save with this number, counting from 1
 	failOut  error
+}
+
+func (k *knowledge) Begin(_ context.Context, run string) (int64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.gens == nil {
+		k.gens = map[string]int64{}
+	}
+	k.gens[run]++
+	return k.gens[run], nil
 }
 
 func (k *knowledge) Version(context.Context) (string, error) { return "v1", nil }
@@ -40,15 +51,15 @@ func (k *knowledge) Outcome(_ context.Context, run, since string) (Outcome, erro
 	return out, nil
 }
 
-// SaveRun keeps r only if it is newer than the record kept, as
-// Knowledge.SaveRun must.
+// SaveRun keeps r only if it is of the run's latest generation and newer
+// than the record kept, as Knowledge.SaveRun must.
 func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if len(k.saved)+1 == k.failSave {
 		return errors.New("disk full")
 	}
-	if kept, ok := k.records[r.ID]; ok && !r.Newer(kept) {
+	if kept, ok := k.records[r.ID]; r.Generation != k.gens[r.ID] || ok && !r.Newer(kept) {
 		return fmt.Errorf("run %s, generation %d revision %d: %w", r.ID, r.Generation, r.Revision, ErrStaleRecord)
 	}
 	k.saved = append(k.saved, r)
@@ -480,11 +491,29 @@ func (s stuckLoad) LoadRun(context.Context, string) (RunRecord, bool, error) {
 
 // late is a Knowledge Runtime whose first SaveRun lands only after delay,
 // heeding no context, and reports on landed what it returned.
+//
+// With hold set, the first save lands when hold is closed instead; onBegin,
+// when set, is called as each Begin is, with its number counting from 1.
 type late struct {
 	*knowledge
-	delay  time.Duration
-	saves  int
-	landed chan error
+	delay   time.Duration
+	hold    chan struct{}
+	onBegin func(n int)
+	saves   int
+	begins  int
+	landed  chan error
+}
+
+func (l *late) Begin(ctx context.Context, run string) (int64, error) {
+	l.knowledge.mu.Lock()
+	l.begins++
+	n := l.begins
+	l.knowledge.mu.Unlock()
+	gen, err := l.knowledge.Begin(ctx, run)
+	if l.onBegin != nil {
+		l.onBegin(n)
+	}
+	return gen, err
 }
 
 func (l *late) SaveRun(ctx context.Context, r RunRecord) error {
@@ -495,7 +524,11 @@ func (l *late) SaveRun(ctx context.Context, r RunRecord) error {
 	if !first {
 		return l.knowledge.SaveRun(ctx, r)
 	}
-	time.Sleep(l.delay)
+	if l.hold != nil {
+		<-l.hold
+	} else {
+		time.Sleep(l.delay)
+	}
 	err := l.knowledge.SaveRun(ctx, r)
 	l.landed <- err
 	return err
@@ -524,5 +557,86 @@ func TestALateWriteDoesNotUndoANewerRecord(t *testing.T) {
 	kept, ok, _ := l.LoadRun(context.Background(), "r1")
 	if !ok || kept.State != Completed || kept.Generation != run.Record().Generation {
 		t.Errorf("the kept record says %s, generation %d: the late write undid the completed run", kept.State, kept.Generation)
+	}
+}
+
+// TestALateWriteDoesNotUndoANewerRecordWhenTheClockGoesBack: as above, with
+// the clock set back between the attempts. Which attempt is newer is not
+// the clocks' to say.
+func TestALateWriteDoesNotUndoANewerRecordWhenTheClockGoesBack(t *testing.T) {
+	l := &late{knowledge: &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}}}},
+		delay: 300 * time.Millisecond, landed: make(chan error, 1)}
+	rn := newRunner(l.knowledge, &space{})
+	rn.Knowledge = l
+	rn.CallTimeout = 50 * time.Millisecond
+	clock := t0.Add(time.Hour)
+	rn.Now = func() time.Time { return clock }
+	if _, err := rn.Start(context.Background(), "r1", scope(item("n1", "new"))); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("first attempt: err = %v, want ErrRuntimeTimeout", err)
+	}
+	clock = t0 // set back an hour
+	run, err := rn.Start(context.Background(), "r1", scope(item("n1", "new")))
+	if err != nil || run.State() != Completed {
+		t.Fatalf("second attempt: %v, %+v", err, run)
+	}
+	if err := <-l.landed; !errors.Is(err, ErrStaleRecord) {
+		t.Errorf("the late write: %v, want it refused as stale", err)
+	}
+	if kept, ok, _ := l.LoadRun(context.Background(), "r1"); !ok || kept.State != Completed {
+		t.Errorf("the kept record says %s: the late write undid the completed run", kept.State)
+	}
+}
+
+// TestALateWriteIsFencedOffByANewerAttempt: the first attempt's save lands
+// once the second attempt has begun and before it kept anything. Nothing of
+// the second attempt is kept yet to compare with; the generation it was
+// assigned fences the late write off all the same.
+func TestALateWriteIsFencedOffByANewerAttempt(t *testing.T) {
+	l := &late{knowledge: &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}}}},
+		hold: make(chan struct{}), landed: make(chan error, 1)}
+	var lateErr error
+	l.onBegin = func(n int) {
+		if n == 2 {
+			close(l.hold)
+			lateErr = <-l.landed
+		}
+	}
+	rn := newRunner(l.knowledge, &space{})
+	rn.Knowledge = l
+	rn.CallTimeout = 200 * time.Millisecond
+	if _, err := rn.Start(context.Background(), "r1", scope(item("n1", "new"))); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("first attempt: err = %v, want ErrRuntimeTimeout", err)
+	}
+	run, err := rn.Start(context.Background(), "r1", scope(item("n1", "new")))
+	if err != nil || run.State() != Completed {
+		t.Fatalf("second attempt: %v, %+v", err, run)
+	}
+	if !errors.Is(lateErr, ErrStaleRecord) {
+		t.Errorf("the late write: %v, want it fenced off", lateErr)
+	}
+	if kept, ok, _ := l.LoadRun(context.Background(), "r1"); !ok || kept.State != Completed || kept.Generation != 2 {
+		t.Errorf("the kept record: %s, generation %d", kept.State, kept.Generation)
+	}
+}
+
+// TestStartOrganizesTheMergedFirstLayer: what the space is given is what the
+// run keeps as its first layer, each task once.
+func TestStartOrganizesTheMergedFirstLayer(t *testing.T) {
+	k := &knowledge{}
+	s := &space{}
+	first := scope(todo("n1", "classify", "c1"), todo("n2", "relate", "c1"), todo("n1", "classify", "c2"))
+	run, err := newRunner(k, s).Start(context.Background(), "r1", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Item{todo("n1", "classify", "c1", "c2"), todo("n2", "relate", "c1")}
+	if !sameItems(s.scopes[0].Items, want) {
+		t.Errorf("the space was given %+v, want %+v", s.scopes[0].Items, want)
+	}
+	if kept := k.records["r1"].Layers[0].Scope.Items; !sameItems(kept, s.scopes[0].Items) {
+		t.Errorf("the kept first layer %+v differs from what was organized %+v", kept, s.scopes[0].Items)
+	}
+	if run.Record().Generation != 1 {
+		t.Errorf("generation %d, want the one Knowledge Runtime assigned", run.Record().Generation)
 	}
 }

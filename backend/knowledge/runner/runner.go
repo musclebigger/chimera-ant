@@ -105,6 +105,13 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 			return nil, fmt.Errorf("runner: run %s: %w", id, err)
 		}
 		if run.State() == Running {
+			// Ending it is an attempt at the run of its own, fencing off
+			// whatever the attempt that left it may still write.
+			gen, err := rn.begin(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
+			}
+			run.fence(gen)
 			return rn.interrupt(ctx, run, run.used(), Abandoned, "the run was found left running, as by a restart")
 		}
 		return run, nil
@@ -118,6 +125,11 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 	if err != nil {
 		return nil, err
 	}
+	gen, err := rn.begin(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
+	}
+	run.fence(gen)
 	if err := rn.save(ctx, run); err != nil {
 		return nil, fmt.Errorf("runner: keep run %s: %w", id, err)
 	}
@@ -140,7 +152,9 @@ func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (
 		}
 		return next, nil
 	}
-	used, spaceErr := rn.Space.Organize(limited, id, first, rn.Budget.limits(), idle)
+	// The space is given the first layer as the run kept it, its tasks
+	// merged: what is organized is what is recorded.
+	used, spaceErr := rn.Space.Organize(limited, id, run.layers[0].Scope, rn.Budget.limits(), idle)
 	if saveErr != nil {
 		return run, saveErr
 	}
@@ -189,6 +203,12 @@ func (rn *Runner) load(ctx context.Context, id string) (RunRecord, bool, error) 
 		return found{rec, ok}, err
 	})
 	return f.rec, f.ok, err
+}
+
+func (rn *Runner) begin(ctx context.Context, id string) (int64, error) {
+	return bounded(ctx, rn.callTimeout(), func(ctx context.Context) (int64, error) {
+		return rn.Knowledge.Begin(ctx, id)
+	})
 }
 
 func (rn *Runner) outcome(ctx context.Context, run *Run) (Outcome, error) {
