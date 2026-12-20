@@ -1,0 +1,299 @@
+package runner
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// State is where a Semantic Run stands.
+type State string
+
+const (
+	// Running: the run goes on.
+	Running State = "running"
+	// Completed: nothing more to organize, and nothing left open.
+	Completed State = "completed"
+	// Waiting: nothing more can be organized now, but items are left open,
+	// waiting for evidence, outside input or a later run.
+	Waiting State = "waiting"
+	// Forced: a limit was reached, there was no progress, or the run was
+	// cancelled, failed or abandoned.
+	Forced State = "forced"
+)
+
+// ErrNotRunning is returned by what only a running run can do.
+var ErrNotRunning = errors.New("runner: the run is over")
+
+// Run is one Semantic Run: the layers it went through and how it ended. It
+// decides and does nothing else: told what took effect in a layer and what
+// that calls for, it says whether there is a next layer and what it
+// organizes, or how the run ends. Its state changes only through its methods,
+// which refuse what its state does not allow; Record gives the state to keep,
+// and RestoreRun takes it up again.
+type Run struct {
+	id       string
+	previous string
+	budget   Budget
+	started  time.Time
+	state    State
+	layers   []Layer
+	stalled  int // layers in a row without progress
+	exit     Exit
+
+	// Derived from the layers.
+	seenItems   map[Item]bool   // given to a layer already
+	seenChanges map[string]bool // made already, by object, kind and digest
+}
+
+// NewRun starts a run with id, organizing first from the semantic version
+// version, within budget. previous, when not empty, is the run this one takes
+// up from.
+func NewRun(id, previous string, first Scope, version string, budget Budget, now time.Time) (*Run, error) {
+	switch {
+	case id == "":
+		return nil, errors.New("runner: a run needs an ID")
+	case previous == id:
+		return nil, errors.New("runner: a run cannot take up from itself")
+	case first.empty():
+		return nil, errors.New("runner: a run needs something to organize")
+	}
+	if err := budget.validate(); err != nil {
+		return nil, err
+	}
+	r := &Run{id: id, previous: previous, budget: budget, started: now, state: Running,
+		seenItems: map[Item]bool{}, seenChanges: map[string]bool{}}
+	r.open(first, version, now)
+	return r, nil
+}
+
+// ID returns the run's ID.
+func (r *Run) ID() string { return r.id }
+
+// Previous returns the ID of the run this one took up from, if any.
+func (r *Run) Previous() string { return r.previous }
+
+// State returns where the run stands.
+func (r *Run) State() State { return r.state }
+
+// Exit returns how the run ended; it is the zero Exit while the run goes on.
+func (r *Run) Exit() Exit { return r.exit }
+
+// Layers returns the run's layers, the last one still open while the run
+// goes on.
+func (r *Run) Layers() []Layer { return slices.Clone(r.layers) }
+
+// since is the semantic version the current layer began at.
+func (r *Run) since() string { return r.layers[len(r.layers)-1].Since }
+
+func (r *Run) current() *Layer { return &r.layers[len(r.layers)-1] }
+
+// used is what the run had used when its last layer to be over was.
+func (r *Run) used() Usage {
+	for i := len(r.layers) - 1; i >= 0; i-- {
+		if r.layers[i].Closed {
+			return r.layers[i].Used
+		}
+	}
+	return Usage{}
+}
+
+func (r *Run) open(scope Scope, version string, now time.Time) {
+	r.layers = append(r.layers, Layer{Number: len(r.layers) + 1, Scope: scope, Since: version, Started: now})
+	for _, i := range scope.Items {
+		r.seenItems[i] = true
+	}
+}
+
+// OnIdle takes what took effect in the current layer and what it calls for,
+// once the space has gone quiet, and decides: it returns the scope of the
+// next layer, or nil if the run is over, as Exit then tells.
+//
+// What a layer calls for is the objects its changes affect, the signals of
+// the semantic indexes, and what the Semantic Agents propose. The run goes on
+// while some of it was not given to a layer before, or Knowledge Runtime asks
+// to widen to all of the semantic layer. It ends Completed or Waiting,
+// depending on whether items are left open, once nothing is left to organize.
+// It is forced to stop when layers in a row make no change not made before,
+// or when it reaches its limit of layers, time or tokens; used is what the run
+// has used so far.
+func (r *Run) OnIdle(out Outcome, used Usage, now time.Time) (*Scope, error) {
+	if r.state != Running {
+		return nil, ErrNotRunning
+	}
+	cur := r.current()
+	cur.close(out, used, now)
+	d := Decision{}
+	d.NewChanges, d.RepeatedChanges = r.progress(out.Changes)
+	if d.NewChanges > 0 {
+		r.stalled = 0
+	} else {
+		r.stalled++
+	}
+	called := slices.Concat(out.Impacts, out.Signals, out.Proposals)
+	next := Scope{Whole: out.Widen, Items: r.unseen(called)}
+	d.Items = len(called)
+	d.AlreadyOrganized = len(called) - len(next.Items)
+
+	switch {
+	case next.empty():
+		state, note := Completed, "nothing left to organize and nothing open"
+		if len(out.Unresolved) > 0 {
+			state, note = Waiting, fmt.Sprintf("nothing left to organize now; %d items are left open", len(out.Unresolved))
+		}
+		d.Note = note
+		cur.Decision = d
+		r.end(Exit{State: state, Version: out.Version, Unresolved: out.Unresolved, Used: used})
+		return nil, nil
+	case r.stalled >= r.budget.Stall:
+		return r.stop(d, NoProgress, fmt.Sprintf("%d layers in a row made no new change", r.stalled), out, next)
+	case now.Sub(r.started) >= r.budget.Duration:
+		return r.stop(d, OutOfTime, fmt.Sprintf("the run took %s, its limit", r.budget.Duration), out, next)
+	case r.budget.Tokens > 0 && used.Tokens >= r.budget.Tokens:
+		return r.stop(d, OutOfTokens, fmt.Sprintf("the run used %d tokens, its limit %d", used.Tokens, r.budget.Tokens), out, next)
+	case len(r.layers) >= r.budget.Layers:
+		return r.stop(d, OutOfLayers, fmt.Sprintf("the run took %d layers, its limit", r.budget.Layers), out, next)
+	}
+	d.Continue = true
+	d.Note = fmt.Sprintf("%d items to organize next", len(next.Items))
+	if next.Whole {
+		d.Note = "all of the semantic layer to organize next, as asked"
+	}
+	cur.Decision = d
+	r.open(next, out.Version, now)
+	return &next, nil
+}
+
+func (r *Run) stop(d Decision, reason Reason, detail string, out Outcome, remaining Scope) (*Scope, error) {
+	d.Note = detail
+	cur := r.current()
+	cur.Decision = d
+	r.force(reason, detail, out, remaining, cur.Used)
+	return nil, nil
+}
+
+// Interrupt ends the run when it stopped before it was over: the space
+// stopped, or the run was found left running. It takes what took effect in
+// the current layer so far and what the run used, and keeps both what the layer was given and what
+// it called for for a later run, since which of them the layer got through is
+// not known.
+func (r *Run) Interrupt(out Outcome, used Usage, reason Reason, detail string, now time.Time) error {
+	if r.state != Running {
+		return ErrNotRunning
+	}
+	switch reason {
+	case OutOfRounds, OutOfTime, OutOfTokens, Cancelled, Failed, Abandoned:
+	default:
+		return fmt.Errorf("runner: %q is not a reason a run is interrupted for", reason)
+	}
+	cur := r.current()
+	cur.close(out, used, now)
+	remaining := Scope{Whole: cur.Scope.Whole || out.Widen, Items: slices.Clone(cur.Scope.Items)}
+	for _, i := range slices.Concat(out.Impacts, out.Signals, out.Proposals) {
+		if !slices.Contains(remaining.Items, i) {
+			remaining.Items = append(remaining.Items, i)
+		}
+	}
+	cur.Decision = Decision{Note: detail}
+	r.force(reason, detail, out, remaining, used)
+	return nil
+}
+
+func (r *Run) force(reason Reason, detail string, out Outcome, remaining Scope, used Usage) {
+	r.end(Exit{State: Forced, Reason: reason, Detail: detail, Version: out.Version,
+		Unresolved: out.Unresolved, Remaining: remaining, Used: used})
+}
+
+func (r *Run) end(e Exit) {
+	if e.Version == "" {
+		e.Version = r.since()
+	}
+	r.state = e.State
+	r.exit = e
+}
+
+// progress counts the changes not made before and those made before, and
+// remembers them.
+func (r *Run) progress(changes []Change) (fresh, repeated int) {
+	for _, c := range changes {
+		k := changeKey(c)
+		if r.seenChanges[k] {
+			repeated++
+			continue
+		}
+		r.seenChanges[k] = true
+		fresh++
+	}
+	return fresh, repeated
+}
+
+func changeKey(c Change) string {
+	return fmt.Sprintf("%q %q %q", c.Object, c.Kind, c.Digest)
+}
+
+// unseen returns the items not given to a layer before, each once, in order.
+func (r *Run) unseen(items []Item) []Item {
+	var out []Item
+	for _, i := range items {
+		if !r.seenItems[i] && !slices.Contains(out, i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// RunRecord is a run's state as it is kept.
+type RunRecord struct {
+	ID       string
+	Previous string
+	Budget   Budget
+	Started  time.Time
+	State    State
+	Layers   []Layer
+	Stalled  int
+	Exit     Exit
+}
+
+// Record returns the run's state, to keep.
+func (r *Run) Record() RunRecord {
+	return RunRecord{ID: r.id, Previous: r.previous, Budget: r.budget, Started: r.started, State: r.state,
+		Layers: slices.Clone(r.layers), Stalled: r.stalled, Exit: r.exit}
+}
+
+// RestoreRun takes up a run from its record.
+func RestoreRun(rec RunRecord) (*Run, error) {
+	switch {
+	case rec.ID == "":
+		return nil, errors.New("runner: the record has no run ID")
+	case len(rec.Layers) == 0:
+		return nil, errors.New("runner: the record has no layer")
+	}
+	if err := rec.Budget.validate(); err != nil {
+		return nil, err
+	}
+	switch rec.State {
+	case Running:
+		if rec.Layers[len(rec.Layers)-1].Closed {
+			return nil, errors.New("runner: a running run's last layer is closed")
+		}
+	case Completed, Waiting, Forced:
+		if rec.Exit.State != rec.State {
+			return nil, errors.New("runner: the record's state and exit disagree")
+		}
+	default:
+		return nil, fmt.Errorf("runner: unknown state %q", rec.State)
+	}
+	r := &Run{id: rec.ID, previous: rec.Previous, budget: rec.Budget, started: rec.Started, state: rec.State,
+		layers: slices.Clone(rec.Layers), stalled: rec.Stalled, exit: rec.Exit,
+		seenItems: map[Item]bool{}, seenChanges: map[string]bool{}}
+	for _, l := range r.layers {
+		for _, i := range l.Scope.Items {
+			r.seenItems[i] = true
+		}
+		for _, c := range l.Outcome.Changes {
+			r.seenChanges[changeKey(c)] = true
+		}
+	}
+	return r, nil
+}
