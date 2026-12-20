@@ -26,7 +26,8 @@ chimera-ant/
 ├── backend/            Go 后端（多模块 workspace）
 │   ├── host/           HTTP 服务层
 │   ├── agents/         Agent Runtime 域
-│   │   └── runner/     运行层
+│   │   ├── runner/     运行层
+│   │   └── semanticagents/  Semantic Agents 空间
 │   ├── knowledge/      Knowledge Runtime 域
 │   └── components/     组件管理域
 │       ├── factory/    组装层
@@ -47,7 +48,8 @@ Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge`
 |---|---|---|
 | [host](backend/host/) | HTTP 服务：草稿、测试运行、发布、部署 | runner、factory、全部 components |
 | [agents/runner](backend/agents/runner/) | 运行：协调 Unit 每一轮执行；写冲突排队，支持取消与超时 | factory、collaboration、permission |
-| [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner（开发中） | 仅标准库 |
+| [agents/semanticagents](backend/agents/semanticagents/) | Semantic Agents 空间：为 Knowledge Runner 运行语义空间（总线入口） | runner、factory、collaboration、harness、knowledge |
+| [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner | 仅标准库 |
 | [components/factory](backend/components/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |
@@ -96,6 +98,7 @@ npm run dev
 cd backend/components/collaboration && go test ./...
 cd backend/components/factory && go test ./...
 cd backend/agents/runner && go test -skip E2E ./...
+cd backend/agents/semanticagents && go test ./...
 cd backend/knowledge && go test ./...
 cd backend/host && go test -skip E2E ./...
 ```

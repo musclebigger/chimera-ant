@@ -1,0 +1,214 @@
+// Package semanticagents runs the space of Semantic Agents (blueprint object
+// 39) for Knowledge Runner: it implements the Space that knowledge/runner
+// declares. The space is a bus: what Knowledge Runner puts to it goes on the
+// bus as events, the Semantic Agents hand the work on among themselves by the
+// topics they subscribe to, and each time the bus goes quiet Knowledge Runner
+// decides whether there is a next layer.
+//
+// Knowledge Runner's hand in the space is its entry: an instance that calls no
+// model. It publishes each layer's items, by organization task, to the topics
+// they go to, and, woken because nothing more was published, asks Knowledge
+// Runner what comes next, to publish it or conclude.
+package semanticagents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"collaboration"
+	"factory"
+	"harness"
+	krunner "knowledge/runner"
+	"runner"
+)
+
+// Space is the space of Semantic Agents, ready to organize for Knowledge
+// Runner.
+type Space struct {
+	// Assembly is the space's assembly: a bus whose topics have Entry among
+	// their publishers. Space registers its entry under Entry itself, in a
+	// registry of its own beside the instances of Assembly.Harnesses, and
+	// sets MaxRounds to the rounds each run is given.
+	Assembly factory.Assembly
+	// Entry names the entry instance.
+	Entry string
+	// Topics maps an organization task to the topic its items are published
+	// to: "" is for the items with no task, and for those whose task has no
+	// topic of its own.
+	Topics map[string]string
+	// Render writes the items published to a topic as the event its
+	// subscribers get; whole says the layer is to cover all of the semantic
+	// layer. It must not write the closing tag </publish>.
+	Render func(topic string, items []krunner.Item, whole bool) string
+	// Concurrency caps how many rounds run at once (see runner.Options).
+	Concurrency int
+	// Emit receives the events of the collaboration; nil discards them.
+	Emit func(runner.Event)
+}
+
+var _ krunner.Space = (*Space)(nil)
+
+// Organize implements knowledge/runner.Space. The rounds the run takes are
+// the rounds its collaboration starts, the entry's included; its tokens are
+// what the members' harnesses tell they used (harness.EventUsage). A run that
+// goes beyond its tokens is stopped at once, mid-layer.
+func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, limits krunner.Limits, idle func(context.Context, krunner.Usage) (*krunner.Scope, error)) (krunner.Usage, error) {
+	switch {
+	case s.Entry == "" || s.Render == nil || s.Assembly.Harnesses == nil:
+		return krunner.Usage{}, errors.New("semanticagents: Entry, Render and Assembly.Harnesses are required")
+	case s.Assembly.Style != collaboration.Bus:
+		return krunner.Usage{}, errors.New("semanticagents: the space must be a bus")
+	case limits.Rounds <= 0 || limits.Tokens < 0:
+		return krunner.Usage{}, errors.New("semanticagents: a run needs rounds, and no negative limit of tokens")
+	}
+	input, err := s.publications(first)
+	if err != nil {
+		return krunner.Usage{}, err
+	}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	m := &meter{limit: limits.Tokens, stop: stop}
+	reg := harness.NewRegistry()
+	for _, name := range s.Assembly.Harnesses.Names() {
+		if name == s.Entry {
+			continue
+		}
+		h, _ := s.Assembly.Harnesses.Get(name)
+		if err := reg.Register(name, h); err != nil {
+			return krunner.Usage{}, err
+		}
+	}
+	if err := reg.Register(s.Entry, entry{space: s, idle: idle, meter: m}); err != nil {
+		return krunner.Usage{}, err
+	}
+	a := s.Assembly
+	a.Harnesses = reg
+	a.MaxRounds = limits.Rounds
+	u, err := factory.Build(a)
+	if err != nil {
+		return krunner.Usage{}, fmt.Errorf("semanticagents: %w", err)
+	}
+	emit := func(ev runner.Event) {
+		m.count(ev)
+		if s.Emit != nil {
+			s.Emit(ev)
+		}
+	}
+	_, err = runner.Collaborate(ctx, u, run, s.Entry, input, runner.Options{Concurrency: s.Concurrency}, emit)
+	used := m.used()
+	switch {
+	case errors.Is(context.Cause(ctx), errOutOfTokens):
+		return used, fmt.Errorf("%w: %d tokens used, the limit is %d", krunner.ErrTokensExhausted, used.Tokens, limits.Tokens)
+	case errors.Is(err, collaboration.ErrOutOfRounds):
+		return used, fmt.Errorf("%w: %w", krunner.ErrRoundsExhausted, err)
+	}
+	return used, err
+}
+
+var errOutOfTokens = errors.New("semanticagents: out of tokens")
+
+// meter counts what a run uses, and stops it when it goes beyond its tokens.
+type meter struct {
+	mu    sync.Mutex
+	limit int64
+	stop  context.CancelCauseFunc
+	usage krunner.Usage
+}
+
+func (m *meter) count(ev runner.Event) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case ev.Round != "" && ev.Kind == "state.running":
+		m.usage.Rounds++
+	case ev.Kind == harness.EventUsage:
+		var u harness.Usage
+		if json.Unmarshal(ev.Data, &u) == nil {
+			m.usage.Tokens += u.Total()
+		}
+		if m.limit > 0 && m.usage.Tokens > m.limit {
+			m.stop(errOutOfTokens)
+		}
+	}
+}
+
+func (m *meter) used() krunner.Usage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.usage
+}
+
+// publications writes a scope as what the entry publishes: its items grouped
+// by the topic of their task, in the order the topics first come up.
+func (s *Space) publications(scope krunner.Scope) (string, error) {
+	var order []string
+	byTopic := map[string][]krunner.Item{}
+	for _, it := range scope.Items {
+		topic, ok := s.Topics[it.Task]
+		if !ok {
+			topic, ok = s.Topics[""]
+		}
+		if !ok {
+			return "", fmt.Errorf("semanticagents: no topic for task %q", it.Task)
+		}
+		if _, seen := byTopic[topic]; !seen {
+			order = append(order, topic)
+		}
+		byTopic[topic] = append(byTopic[topic], it)
+	}
+	if scope.Whole && len(order) == 0 {
+		topic, ok := s.Topics[""]
+		if !ok {
+			return "", errors.New(`semanticagents: no topic for a layer over all of the semantic layer: set Topics[""]`)
+		}
+		order = append(order, topic)
+	}
+	var b strings.Builder
+	for _, topic := range order {
+		body := s.Render(topic, byTopic[topic], scope.Whole)
+		if strings.Contains(body, "</publish>") {
+			return "", errors.New("semanticagents: Render wrote </publish>")
+		}
+		fmt.Fprintf(&b, "<publish topic=%q>\n%s\n</publish>\n", topic, body)
+	}
+	return b.String(), nil
+}
+
+// idlePrefix starts what the bus gives its entry when a wave published
+// nothing (see collaboration's bus).
+const idlePrefix = "<idle>"
+
+// Concluded is the entry's answer when a run is over.
+const Concluded = "语义组织结束。"
+
+// entry is Knowledge Runner's hand in the space. Its first input is the first
+// layer, written already; after that it is woken only when the bus goes quiet,
+// since it subscribes to nothing, and asks Knowledge Runner what comes next.
+type entry struct {
+	space *Space
+	idle  func(context.Context, krunner.Usage) (*krunner.Scope, error)
+	meter *meter
+}
+
+func (e entry) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
+	input := string(req.Input)
+	if !strings.HasPrefix(input, idlePrefix) {
+		return harness.Response{Output: req.Input}, nil
+	}
+	next, err := e.idle(ctx, e.meter.used())
+	if err != nil {
+		return harness.Response{}, fmt.Errorf("semanticagents: %w: %w", err, harness.ErrPermanent)
+	}
+	if next == nil {
+		return harness.Response{Output: []byte(Concluded)}, nil
+	}
+	out, err := e.space.publications(*next)
+	if err != nil {
+		return harness.Response{}, fmt.Errorf("%w: %w", err, harness.ErrPermanent)
+	}
+	return harness.Response{Output: []byte(out)}, nil
+}
