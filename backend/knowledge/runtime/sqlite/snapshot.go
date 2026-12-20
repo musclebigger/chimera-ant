@@ -13,16 +13,13 @@ import (
 )
 
 // A snapshot reads the change log: an object at a version is what the last
-// change of it at that version or before left.
+// change of it at that version or before left. What the log holds of a
+// committed version never changes, so a snapshot holds no transaction: each
+// read is a query of its own, and commits go on while a snapshot is read.
 
 // Snapshot implements runtime.Store.
 func (s *Store) Snapshot(ctx context.Context, v runtime.Version, f func(runtime.Snapshot) error) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	t := &txn{ctx: ctx, q: tx}
+	t := &txn{ctx: ctx, q: s.db}
 	current, err := t.Version()
 	if err != nil {
 		return err

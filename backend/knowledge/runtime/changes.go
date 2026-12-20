@@ -76,13 +76,15 @@ const (
 	Failed Status = "failed"
 )
 
-// RequestKind says whose a change request is: Semantic Agents organizing, or
-// a person correcting.
+// RequestKind says whose a change request is: Semantic Agents organizing, a
+// person correcting, or the store adopting, as a baseline, objects it finds
+// written without the log: before the log began, or past it.
 type RequestKind string
 
 const (
 	Organization RequestKind = "organization"
 	Correction   RequestKind = "correction"
+	Baseline     RequestKind = "baseline"
 )
 
 // Request is a change request as the log keeps it, with what came of it.

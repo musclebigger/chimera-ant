@@ -384,11 +384,12 @@ const rtResumeRun = '2026-12-20 #3 功能测试（PR #24 复审修正后，被�
 const sclRun = '2026-12-20 #18 功能测试：变更经 Runtime.Submit 记入 Semantic Change Log，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-233109'
 const sclRun2 = '2026-12-21 #18 功能测试（PR 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-000924'
 const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261221-001831'
+const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版本，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-005503 与 TestE2EKnowledgeRunnerResume/20261221-010033'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
     space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；分类、归并、关联、抽象按订阅的事件接力；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
-    prompts: [['semantic/protocol.md', 'verified'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
+    prompts: [['semantic/protocol.md', 'revised'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
       ['semantic/relater.md', 'revised'], ['semantic/abstractor.md', 'revised']],
     lessons: [
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
@@ -465,6 +466,9 @@ export const sediment = {
       ['综合结论以什么为依据，契约要说清：抽象成员把关系（R32、R50、R60）和未解决事项（U-03）当作结论的来源，被拒 4 次，因为 #3 只接受节点作为来源；它还想用一个节点做综合，也被拒。要么在协议里写明只能以两个以上节点为来源，要么让综合结论也能以关系为依据，这要在定契约时决定。', rtRun2],
       ['被打断后接着做，同一个变更请求会再提交一次：重跑里归并成员重提已经生效的综合结论 S-06、S-12，被当作「对象已存在」拒绝。重提应当返回第一次的结果，而不是一个错误，这要靠变更请求的幂等键（#18）。', rtResumeRun],
       ['实际 Diff 靠比对对象提交前后的样子，前提是没改变什么的操作不碰对象：#3 里把节点再归到它已属的概念会被当作错误拒绝，给索引设回同样的节点会刷新更新时间，按前后比对就会把「什么都没变」记成拒绝或修改。已改为这两种操作什么都不动，请求记为 no-op、不产生版本。同理，判断兜圈子的摘要要去掉时间戳，否则同一个对象变回原样也认不出来。', '2026-12-20 #18 实现时的单元测试（TestARequestThatChangesNothingMakesNoVersion、TestTheSameChangeAgainHasTheSameDigest）'],
+      ['成员写上读到的版本后，基础版本冲突检查在真实运行里起了作用：两次运行 109 个变更请求全都写了版本；有 3 个被判冲突，都是成员基于版本 0 的判断，要改的节点 N-05 在版本 20 已被归并，拦得对。成员读一次就提交一批，提交时落后十几到二十几个版本很常见，但只有改到的对象被别人改过才算冲突，所以没有误拒。', verRun],
+      ['靠日志还原状态，就要先让日志覆盖已有的数据：快照只读变更日志，日志开始之前写进库里的对象在快照里会凭空消失。已改为打开数据库时把日志里没有、或对不上的对象记成一个基线版本。做这个比对时还发现，对象存成 JSON 字节，日志存成 JSON 文本，SQLite 里二者永不相等，按原样比较会把每个对象都当成被改过。', '2026-12-21 PR 复审（#11）'],
+      ['读历史版本不该占着写入要用的连接：快照第一版在整个回调里开着读事务，SQLite 只有一个连接，读旧版本期间后台提交只能等到超时。已提交版本在日志里不会再变，快照只需固定版本号，每次读取各自查询。只在两次读取之间写入的测试覆盖不到这种重叠，要让读和写真的同时发生。', '2026-12-21 PR 复审（#11）'],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },

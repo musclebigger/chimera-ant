@@ -1,10 +1,12 @@
 package runtime_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"knowledge/runtime"
 	"knowledge/semantic"
@@ -217,6 +219,25 @@ func TestAVersionReadsTheSameWhateverIsCommittedMeanwhile(t *testing.T) {
 		}
 		if merged, err := s.MergedInto("N1"); err != nil || len(merged) != 0 {
 			t.Errorf("merged into N1 at version %d: %v, %v", v, merged, err)
+		}
+		return nil
+	})
+}
+
+// TestCommitsGoOnWhileASnapshotIsOpen: a query reading version 1 holds up
+// no commit; version 2 is published meanwhile, and the query still reads 1.
+func TestCommitsGoOnWhileASnapshotIsOpen(t *testing.T) {
+	rt := fixture(t)
+	organized(t, rt)
+	at(t, rt, 1, func(s runtime.Snapshot) error {
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		rc, err := rt.Submit(c, agents, runtime.ChangeRequest{Key: "meanwhile", Base: 1, Ops: []semantic.Op{semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}}})
+		if err != nil || rc.Request.Version != 2 {
+			t.Fatalf("a commit while version 1 is read: %+v, %v", rc.Request, err)
+		}
+		if n := nodeAt(t, s, "N1"); n.State != semantic.Unclassified {
+			t.Errorf("N1 read at version 1 after version 2 was published: %+v", n)
 		}
 		return nil
 	})

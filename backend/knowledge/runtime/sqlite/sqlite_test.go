@@ -1,9 +1,15 @@
 package sqlite
 
 import (
+	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
 )
 
 // TestTheDatabaseRefusesOnItsOwn writes past Knowledge Runtime, straight to
@@ -67,5 +73,96 @@ func TestTheDatabaseRefusesOnItsOwn(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want refused (%s)", name, err, c.says)
 		}
+	}
+}
+
+// TestObjectsWrittenWithoutTheLogAreAdopted: objects written before the
+// change log began, or past it, are recorded as a baseline version when the
+// database is opened, so that snapshots have them as they are.
+func TestObjectsWrittenWithoutTheLogAreAdopted(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the code of #3 wrote them: the objects, and no change log.
+	at := semantic.Stamp{By: semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, At: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)}
+	d, _ := semantic.NewDomain("D1", "payments", "", at)
+	c, _ := semantic.NewConcept("C1", d, "merchant", "who is paid", at)
+	body := func(v any) []byte {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, q := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO domains (id, state, body) VALUES (?, ?, ?)`, []any{d.ID, d.State, body(d)}},
+		{`INSERT INTO concepts (id, domain, state, body) VALUES (?, ?, ?, ?)`, []any{c.ID, d.ID, c.State, body(c)}},
+	} {
+		if _, err := s.db.Exec(q.query, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	concept := func(v runtime.Version) (*semantic.Concept, error) {
+		var got *semantic.Concept
+		err := rt.At(ctx, v, func(snap runtime.Snapshot) (err error) {
+			got, err = snap.Concept("C1")
+			return err
+		})
+		return got, err
+	}
+	if got, err := concept(runtime.Latest); err != nil || got.Definition != "who is paid" {
+		t.Fatalf("C1 at the latest version: %+v, %v", got, err)
+	}
+	var baseline []*runtime.Request
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
+		baseline, err = r.Requests(runtime.RequestFilter{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(baseline) != 1 || baseline[0].Kind != runtime.Baseline || baseline[0].Version != 1 || baseline[0].Status != runtime.Committed {
+		t.Fatalf("requests %+v: want one baseline at version 1", baseline)
+	}
+	// Opened again, there is nothing more to adopt.
+	rt.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	// An object changed past the log is adopted as it now is.
+	if _, err := s.db.Exec(`UPDATE concepts SET body = ? WHERE id = 'C1'`, []byte(strings.Replace(string(body(c)), "who is paid", "who is paid by card", 1))); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if got, err := concept(runtime.Latest); err != nil || got.Definition != "who is paid by card" {
+		t.Errorf("C1 at the latest version: %+v, %v", got, err)
+	}
+	if got, err := concept(1); err != nil || got.Definition != "who is paid" {
+		t.Errorf("C1 at version 1: %+v, %v", got, err)
+	}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
+		v, err = r.Version()
+		return err
+	}); err != nil || v != 2 {
+		t.Errorf("version %d, %v: want the two baselines only", v, err)
 	}
 }

@@ -22,6 +22,8 @@
 - 未解决事项：`{"op":"unresolved","id":"U-...","note":"..."}`；解决了：`{"op":"resolve","id":"U-..."}`
 - 提议下一步：`{"op":"propose","task":"classify|consolidate|relate|abstract","objects":["..."],"reason":"..."}`。你认为还有该组织的对象，但不归你管、或者这一层做不完时用它，Knowledge Runner 会把它放进下一层
 
+每个操作都写上 `"base":"v…"`：你据以做判断的语义版本，就是 semantic_overview 第一行的版本。你要改的对象如果在那之后被别人改过，这个操作会因版本冲突被拒绝；这时重新读最新版本，再判断还要不要提交。
+
 Knowledge Runtime 对每个操作做确定性校验：引用的对象必须存在、状态允许（比如已归并的节点不能再归类或连关系），不合格的会被拒绝。已经生效的不要重复提交，先用 semview 看清现状。
 
 做完后简短回复你做了什么。

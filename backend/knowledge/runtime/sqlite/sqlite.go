@@ -46,7 +46,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.adopt(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("sqlite: adopt the objects written without the change log: %w", err)
+	}
+	return s, nil
 }
 
 // Close closes the database.
@@ -146,9 +151,18 @@ func (s *Store) View(ctx context.Context, f func(runtime.Reader) error) error {
 	return f(&txn{ctx: ctx, q: tx})
 }
 
+// txn reads and writes in a transaction, or, for a snapshot, reads the
+// database on its own.
 type txn struct {
 	ctx context.Context
-	q   *sql.Tx
+	q   querier
+}
+
+// querier is a transaction or the database.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // get reads the object with id from table: what names its kind in errors.
