@@ -25,6 +25,7 @@ type Harness interface {
   | `harness.EventText`（`"text"`） | 模型写出的文字，每条 assistant 消息一条 |
   | `harness.EventTool`（`"tool"`） | agent 调用了一个工具（执行命令、读写文件等），数据是 `harness.ToolCall` 的 JSON：`id`、`name`、`input`（agent 给的参数） |
   | `harness.EventToolResult`（`"tool.result"`） | 工具返回的结果，数据是 `harness.ToolResult` 的 JSON：`id`（对应哪次调用）、`name`、`output`、`error`；输出超过 `harness.MaxToolOutput`（4000 字节）时截断，`truncated` 是省略的字节数 |
+  | `harness.EventUsage`（`"usage"`） | 这次运行用掉的 token，数据是 `harness.Usage` 的 JSON：`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`；`Total()` 是全部之和。只有 Claude Code 上报（读自 stream-json 最后的 `result` 事件），codex、pi 还没有 |
 
   工具事件用 `req.EmitToolCall` 和 `req.EmitToolResult` 上报，截断由它们统一处理。pi 和 Claude Code 上报工具事件；Codex 目前只上报文字：它在 Windows 上的沙箱不让它执行任何命令，还没法按真实输出实现。
 - 返回 `error` 表示这次运行失败；用 `%w` 包上 `ErrPermanent`，表示重试也没用。
