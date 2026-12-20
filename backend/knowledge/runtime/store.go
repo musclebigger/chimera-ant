@@ -44,8 +44,8 @@ type Reader interface {
 	// Version returns the current semantic version: the latest a request
 	// committed, InitialVersion before any did.
 	Version() (Version, error)
-	// RequestByKey returns the request under the idempotency key that did
-	// not fail.
+	// RequestByKey returns the request last recorded under the idempotency
+	// key, failed or not.
 	RequestByKey(key string) (*Request, error)
 	// Requests returns the requests the filter selects, in the order they
 	// were recorded.

@@ -261,6 +261,43 @@ func TestARequestOnAnObjectChangedAfterItsBaseIsAConflict(t *testing.T) {
 	}
 }
 
+// TestAChangeUndoneInTheSameRequestIsNoChange: a node classified under
+// another concept and back in one request is as it was, its stamps included;
+// the request changes nothing else, so it is a no-op and no version.
+func TestAChangeUndoneInTheSameRequestIsNoChange(t *testing.T) {
+	rt := fixture(t)
+	organized(t, rt)
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a fitness club"},
+		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
+	stored := func() semantic.Node {
+		var n *semantic.Node
+		read(t, rt, func(r runtime.Reader) (err error) {
+			n, err = r.Node("N1")
+			return err
+		})
+		return *n
+	}
+	was, v := stored(), current(t, rt)
+	there := []semantic.Op{semantic.ClassifyNode{Node: "N1", Concept: "C-gym"}, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}}
+	rc, err := submit(t, rt, agents, there...)
+	must(t, err)
+	if rc.Request.Status != runtime.NoOp || len(rc.Changes) != 0 || current(t, rt) != v {
+		t.Errorf("receipt %+v, %v, version %d: want a no-op at version %d", rc.Request, summary(rc.Changes), current(t, rt), v)
+	}
+	if is := stored(); is.Updated != was.Updated || is.Concept != was.Concept {
+		t.Errorf("N1 %+v, was %+v", is, was)
+	}
+	// With another change, that change is the commit's only one.
+	rc, err = submit(t, rt, agents, append(there, semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"})...)
+	must(t, err)
+	if got := summary(rc.Changes); !slices.Equal(got, []string{"node N2 modified"}) || rc.Request.Version != v+1 {
+		t.Errorf("changes %v at version %d", got, rc.Request.Version)
+	}
+	if is := stored(); is.Updated != was.Updated {
+		t.Errorf("N1 was stamped again: %+v", is)
+	}
+}
+
 func TestACorrectionIsANewVersionAndKeepsTheHistory(t *testing.T) {
 	rt := fixture(t)
 	organized(t, rt)
@@ -325,15 +362,20 @@ func TestChangesAreOfARun(t *testing.T) {
 }
 
 // faulty is a store whose transactions fail as told: saving a node, or
-// recording a commit with its changes.
+// recording a commit with its changes. Before each transaction it calls
+// meanwhile, if set, to let something else happen first.
 type faulty struct {
 	runtime.Store
 	failSave, failRecord bool
+	meanwhile            func()
 }
 
 var errDisk = errors.New("disk I/O error")
 
 func (s *faulty) Update(ctx context.Context, f func(runtime.Tx) error) error {
+	if s.meanwhile != nil {
+		s.meanwhile()
+	}
 	return s.Store.Update(ctx, func(tx runtime.Tx) error { return f(&faultyTx{Tx: tx, s: s}) })
 }
 
@@ -394,6 +436,62 @@ func TestAFailedRequestIsRecordedAndTriedAgainUnderItsKey(t *testing.T) {
 	// The failure stays in the log beside the commit.
 	if got := requests(t, rt, runtime.RequestFilter{Status: runtime.Failed}); len(got) != 1 || got[0].ID != rc.Request.ID || got[0].Result == "" {
 		t.Errorf("failed requests %+v", got)
+	}
+}
+
+// TestAKeyIsItsRequestsEvenOnceItFailed: a request that failed may be tried
+// again under its key; another request may not take the key.
+func TestAKeyIsItsRequestsEvenOnceItFailed(t *testing.T) {
+	rt, s := faultyFixture(t)
+	req := runtime.ChangeRequest{Key: "classify", Base: current(t, rt), Ops: []semantic.Op{semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}}}
+	s.failSave = true
+	if _, err := rt.Submit(ctx, agents, req); !errors.Is(err, errDisk) {
+		t.Fatalf("err = %v", err)
+	}
+	s.failSave = false
+	other := req
+	other.Ops = []semantic.Op{semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}}
+	if _, err := rt.Submit(ctx, agents, other); !errors.Is(err, runtime.ErrKeyReused) {
+		t.Errorf("another request under the failed request's key: %v", err)
+	}
+	read(t, rt, func(r runtime.Reader) error {
+		n, err := r.Node("N2")
+		if err == nil && n.State != semantic.Unclassified {
+			t.Errorf("the other request took effect: %+v", n)
+		}
+		return err
+	})
+	if rc, err := rt.Submit(ctx, agents, req); err != nil || rc.Request.Status != runtime.Committed {
+		t.Errorf("the failed request tried again: %+v, %v", rc.Request, err)
+	}
+}
+
+// TestARejectionResubmittedMeanwhileGetsTheSameReceipt: while a rejected
+// request is being recorded, the same request is submitted again and
+// recorded first; both get the one rejection.
+func TestARejectionResubmittedMeanwhileGetsTheSameReceipt(t *testing.T) {
+	rt, s := faultyFixture(t)
+	bad := runtime.ChangeRequest{Key: "relate", Base: current(t, rt), Ops: []semantic.Op{semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N9"}}}
+	var other runtime.Receipt
+	var otherErr error
+	updates := 0
+	s.meanwhile = func() {
+		// The first submission's second transaction, which records its
+		// rejection: the other submission goes first, whole.
+		if updates++; updates == 2 {
+			s.meanwhile = nil
+			other, otherErr = rt.Submit(ctx, agents, bad)
+		}
+	}
+	first, err := rt.Submit(ctx, agents, bad)
+	if err == nil || otherErr == nil {
+		t.Fatalf("errors %v and %v, want both rejected", err, otherErr)
+	}
+	if first.Request == nil || other.Request == nil || first.Request.ID != other.Request.ID || first.Request.Status != runtime.Rejected || !first.Replayed {
+		t.Fatalf("receipts %+v and %+v, want the one rejection", first, other)
+	}
+	if got := requests(t, rt, runtime.RequestFilter{Status: runtime.Rejected}); len(got) != 1 {
+		t.Errorf("%d rejections recorded, want 1", len(got))
 	}
 }
 

@@ -41,10 +41,11 @@ const InitialVersion Version = 0
 type ChangeRequest struct {
 	// Run is the Semantic Run the request comes from, if any.
 	Run string
-	// Key is the request's idempotency key, which its submitter chooses.
-	// Submitting the request again under its key, on whatever base, gives
-	// what came of it the first time and applies nothing again; a request
-	// that failed is tried again. Required.
+	// Key is the request's idempotency key, which its submitter chooses. It
+	// is the request's for good: submitting the request again under its key,
+	// on whatever base, gives what came of it the first time and applies
+	// nothing again, or, if it failed, tries it again; another request under
+	// the key is refused. Required.
 	Key string
 	// Base is the version the request was made against. If an object the
 	// request changes was changed after it, the request is rejected as a
@@ -142,15 +143,21 @@ type Change struct {
 // it the same again gives the same digest, which is how going round in
 // circles shows.
 func (c Change) Digest() string {
-	var obj map[string]json.RawMessage
-	content := []byte(c.After)
-	if json.Unmarshal(c.After, &obj) == nil {
-		delete(obj, "Created")
-		delete(obj, "Updated")
-		content, _ = json.Marshal(obj) // a map of raw values marshals
-	}
-	sum := sha256.Sum256(content)
+	sum := sha256.Sum256(content(c.After))
 	return hex.EncodeToString(sum[:])
+}
+
+// content is what an object is, without when and by whom it was made and
+// last changed.
+func content(obj json.RawMessage) []byte {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(obj, &fields) != nil {
+		return obj
+	}
+	delete(fields, "Created")
+	delete(fields, "Updated")
+	data, _ := json.Marshal(fields) // a map of raw values marshals
+	return data
 }
 
 // Receipt is what came of submitting a change request.
@@ -221,12 +228,9 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	var receipt Receipt
 	var refused error // why the request was rejected or failed
 	err = rt.store.Update(ctx, func(tx Tx) error {
-		first, err := tx.RequestByKey(req.Key)
-		switch {
-		case err == nil:
-			receipt, err = replay(tx, first, digest)
-			return err
-		case !IsNotFound(err):
+		var done bool
+		var err error
+		if receipt, done, err = resubmitted(tx, req.Key, digest); done || err != nil {
 			return err
 		}
 		if r.Version, err = tx.Version(); err != nil {
@@ -251,28 +255,44 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	case errors.Is(err, errRefused):
 	case err != nil:
 		return Receipt{}, err
-	case receipt.Replayed && receipt.Request.Status == Rejected:
-		return receipt, fmt.Errorf("request %s under key %s was rejected: %s", receipt.Request.ID, req.Key, receipt.Request.Result)
 	default:
-		return receipt, nil
+		return receipt, receipt.err()
 	}
 	// Nothing of the request took effect; what came of it is recorded on
-	// its own.
+	// its own, unless another submission under its key was recorded
+	// meanwhile, which is then what came of it.
 	r.Status, r.Result = Failed, refused.Error()
 	if rejected(refused) {
 		r.Status = Rejected
 	}
 	err = rt.store.Update(ctx, func(tx Tx) error {
+		var done bool
 		var err error
+		if receipt, done, err = resubmitted(tx, req.Key, digest); done || err != nil {
+			return err
+		}
 		if r.Version, err = tx.Version(); err != nil {
 			return err
 		}
+		receipt = Receipt{Request: r}
 		return tx.Record(r, nil)
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return Receipt{}, errors.Join(refused, err)
+	case receipt.Replayed:
+		return receipt, receipt.err()
 	}
-	return Receipt{Request: r}, refused
+	return receipt, refused
+}
+
+// err is the error a receipt given again comes with: none unless its request
+// was rejected.
+func (rc Receipt) err() error {
+	if rc.Replayed && rc.Request.Status == Rejected {
+		return fmt.Errorf("request %s under key %s was rejected: %s", rc.Request.ID, rc.Request.Key, rc.Request.Result)
+	}
+	return nil
 }
 
 // commit applies the request's operations, and returns the changes they made,
@@ -294,7 +314,10 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 			return nil, fmt.Errorf("op %d (%s): %w", i+1, op.Verb(), err)
 		}
 	}
-	changes := rec.changes()
+	changes, err := rec.settle()
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range changes {
 		later, err := tx.Changes(ChangeFilter{Since: req.Base, Kind: c.Kind, Object: c.Object})
 		if err != nil {
@@ -308,17 +331,27 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	return changes, nil
 }
 
-// replay is the receipt of the request first submitted under a key, for one
-// submitted again under it.
-func replay(r Reader, first *Request, digest string) (Receipt, error) {
-	if first.Digest != digest {
-		return Receipt{}, fmt.Errorf("%w: key %s is request %s's, which asked for something else", ErrKeyReused, first.Key, first.ID)
+// resubmitted is, for a request with digest submitted under key, the receipt
+// of the request submitted under it before, if that did not fail. A request
+// under the key that asked for something else, failed or not, refuses the
+// key to it.
+func resubmitted(r Reader, key, digest string) (Receipt, bool, error) {
+	first, err := r.RequestByKey(key)
+	switch {
+	case IsNotFound(err):
+		return Receipt{}, false, nil
+	case err != nil:
+		return Receipt{}, false, err
+	case first.Digest != digest:
+		return Receipt{}, false, fmt.Errorf("%w: key %s is request %s's, which asked for something else", ErrKeyReused, key, first.ID)
+	case first.Status == Failed:
+		return Receipt{}, false, nil
 	}
 	changes, err := r.Changes(ChangeFilter{Request: first.ID})
 	if err != nil {
-		return Receipt{}, err
+		return Receipt{}, false, err
 	}
-	return Receipt{Request: first, Changes: changes, Replayed: true}, nil
+	return Receipt{Request: first, Changes: changes, Replayed: true}, true, nil
 }
 
 // rejected reports whether err is for a request failing its checks, rather
@@ -431,17 +464,29 @@ func (r *recorder) wrote(ref Ref, before json.RawMessage, obj any) error {
 	return nil
 }
 
-// changes are the objects written that are not as they were, in the order
-// they were first written.
-func (r *recorder) changes() []Change {
+// settle returns the changes: the objects written that are not what they
+// were, in the order they were first written. An object written and left as
+// it was, as when changed and changed back, is no change: it is put back
+// exactly as it was, stamps included.
+func (r *recorder) settle() ([]Change, error) {
 	var changes []Change
 	for _, t := range r.touched {
+		if t.before == nil || !bytes.Equal(content(t.before), content(t.after)) {
+			changes = append(changes, Change{Kind: t.ref.Kind, Object: t.ref.ID, Type: changeType(t.before, t.after), Before: t.before, After: t.after})
+			continue
+		}
 		if bytes.Equal(t.before, t.after) {
 			continue
 		}
-		changes = append(changes, Change{Kind: t.ref.Kind, Object: t.ref.ID, Type: changeType(t.before, t.after), Before: t.before, After: t.after})
+		was, err := decode(t.ref.Kind, t.before)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.Tx.Save(was); err != nil {
+			return nil, err
+		}
 	}
-	return changes
+	return changes, nil
 }
 
 func changeType(before, after json.RawMessage) ChangeType {
@@ -480,6 +525,30 @@ func refOf(obj any) (Ref, error) {
 		return Ref{semantic.KindIndex, o.ID}, nil
 	}
 	return Ref{}, fmt.Errorf("%w: a %T is no object of the semantic layer", semantic.ErrInvalid, obj)
+}
+
+// decode is the object of the kind data is.
+func decode(kind semantic.ObjectKind, data json.RawMessage) (any, error) {
+	var obj any
+	switch kind {
+	case semantic.KindDomain:
+		obj = new(semantic.Domain)
+	case semantic.KindConcept:
+		obj = new(semantic.Concept)
+	case semantic.KindRelationType:
+		obj = new(semantic.RelationType)
+	case semantic.KindNode:
+		obj = new(semantic.Node)
+	case semantic.KindRelation:
+		obj = new(semantic.Relation)
+	case semantic.KindEvidence:
+		obj = new(semantic.Evidence)
+	case semantic.KindIndex:
+		obj = new(semantic.Index)
+	default:
+		return nil, fmt.Errorf("%w: unknown kind %q", semantic.ErrInvalid, kind)
+	}
+	return obj, json.Unmarshal(data, obj)
 }
 
 // load reads the object a ref names.

@@ -487,14 +487,14 @@ func (t *txn) Version() (runtime.Version, error) {
 
 // RequestByKey implements runtime.Reader.
 func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
-	found, err := t.requests(" WHERE key = ? AND status <> 'failed'", key)
+	found, err := t.requests(" WHERE key = ?", key)
 	if err != nil {
 		return nil, err
 	}
 	if len(found) == 0 {
 		return nil, fmt.Errorf("%w: change request under key %s", semantic.ErrNotFound, key)
 	}
-	return found[0], nil
+	return found[len(found)-1], nil
 }
 
 // Requests implements runtime.Reader.
