@@ -2,7 +2,8 @@ import { useCallback, useState } from 'react'
 import { ArchitectureScene } from './ArchitectureScene'
 import { connections, covers, groups, places, regions } from './map'
 import {
-  asOf, basis, extraObjects, issueBase, issuesOf, objectInfo, objects, objectsIn, relations, scopeProgress, statuses,
+  asOf, basis, extraObjects, issueBase, issuesOf, objectInfo, objects, objectsIn, promptStates, relations, scopeProgress,
+  sediment, sedimentBase, statuses,
 } from './implementation.js'
 import './progress.css'
 
@@ -179,6 +180,7 @@ function ObjectView({ id, active, setActive }) {
             </section>
           )
         })}
+        {sediment[id] && <Sediment {...sediment[id]} />}
         <section className="progress-section" aria-label="关联 issue">
           <h4><span>关联 issue（功能需求，不计入百分比）</span><span>{linked.length} 个</span></h4>
           {linked.length === 0 && <p className="progress-empty">还没有 issue 涉及这个组件。</p>}
@@ -215,6 +217,37 @@ function ObjectView({ id, active, setActive }) {
           })}
         </section>
       </div>
+    </>
+  )
+}
+
+// What the temporary space standing in for a component teaches its real development: lessons and prompts.
+function Sediment({ space, lessons, prompts }) {
+  return (
+    <>
+      <section className="progress-section" aria-label="开发经验">
+        <h4><span>开发经验</span><span>{lessons.length} 条</span></h4>
+        {space && <p className="progress-empty">临时测试空间：{space}</p>}
+        {lessons.length === 0 && <p className="progress-empty">还没有。功能测试跑过、复盘对话后记在这里。</p>}
+        <ul>
+          {lessons.map(([text, source]) => (
+            <li key={text}><span>{text}</span><small>{source}</small></li>
+          ))}
+        </ul>
+      </section>
+      {prompts.length > 0 && <section className="progress-section" aria-label="沉淀的 prompt">
+        <h4><span>沉淀的 prompt</span><span>{prompts.length} 个</span></h4>
+        <ul>
+          {prompts.map(([path, state]) => (
+            <li key={path}>
+              <div className="progress-row">
+                <a href={`${sedimentBase}prompts/${path}`} target="_blank" rel="noreferrer">sediment/prompts/{path}</a>
+                <span className="progress-badge" style={{ '--c': promptStates[state].color }}>{promptStates[state].label}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>}
     </>
   )
 }

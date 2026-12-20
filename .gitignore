@@ -4,3 +4,5 @@ node_modules/
 dist/
 *.exe
 .vite/
+# Temporary test bed: removed once the real components exist, never committed.
+backend/testbed/

@@ -16,7 +16,7 @@ export const statuses = {
 const worker = [
   ['执行能力', [
     ['运行会调用工具的 CLI agent', 'partial', 'harness 能运行 claude-code、codex、pi，它们会执行命令、读写文件（backend/components/harness）；还没有作为 Worker 运行组组装。'],
-    ['使用任务包提供的查询接口', 'todo', '任务包还不存在。'],
+    ['使用任务包提供的查询接口', 'todo', 'harness 已能接上任务包带来的 MCP 工具（目前只有 claude-code）；外部测试任务包和 Worker 运行组还不存在。'],
     ['在任务包配给的弹性计算上执行查询，只带回结果', 'todo', ''],
   ]],
   ['产出与汇报', [
@@ -73,6 +73,7 @@ const objectProgress = {
     ]],
     ['「组装 Agents」', [
       ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/factory'],
+      ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/factory）'],
       ['组装 Task Agents 空间', 'todo', ''],
       ['组装 Semantic Agents 空间', 'todo', ''],
       ['组装 Worker 运行组空间', 'todo', ''],
@@ -87,6 +88,7 @@ const objectProgress = {
       ['实例注册表', 'done', 'backend/components/harness/registry.go'],
       ['取消时结束整个进程树', 'done', ''],
       ['上报进度事件：文字、工具调用和结果', 'partial', 'pi、claude-code 上报文字和工具；codex 只上报文字。'],
+      ['接上任务带来的工具（stdio 上的 MCP 服务，如任务包的查询接口）', 'partial', 'claude-code 支持（Request.Tools，--mcp-config --strict-mcp-config）；codex、pi 带工具的请求返回 ErrToolsUnsupported。'],
     ]],
     ['记忆管理', [
       ['一次运行内的会话保留、续接', 'done', 'Keep、Continue（backend/components/harness）'],
@@ -343,6 +345,80 @@ export const issues = [
 // The issues of an object, with the part each plays for it.
 export const issuesOf = (id) => issues.filter(({ roles }) => id in roles).map((issue) => ({ ...issue, role: issue.roles[id] }))
 
+// What the temporary agent spaces of backend/testbed teach, kept here after they are removed: for each
+// component they stand in for, the space that stands in, the lessons for its real development, and the
+// prompts written for it, each with whether a run on a real model bore it out. The test bed is not
+// committed; the prompts are copied to blueprint/sediment/prompts, which is.
+export const sedimentBase = 'https://github.com/musclebigger/chimera-ant/blob/main/blueprint/sediment/'
+const workerRun = '2026-12-20 真模型运行，backend/testbed/.runs/TestE2EWorkerSpace/20261220-123604'
+const workerSpace = {
+  space: 'testbed 的 Worker 空间：主控（worker-lead 带 worker-1、worker-2）',
+  prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified']],
+  lessons: [
+    ['主控拆分有效：主 agent 按主体切分（S11 给 worker-1，S12 给 worker-2），互不重叠，每份都带上它需要的数据，Worker 只做自己那份。', workerRun],
+    ['产出必须是机器可读、可校验的结构：主 agent 和两个 Worker 都按 Node Contract 写出了候选节点和证据引用，但都是 4KB 上下的 Markdown 叙述。Knowledge Runtime 要接收并校验产出，只靠提示词约束格式不够。', workerRun],
+  ],
+}
+const semanticRun2 = '2026-12-20 真模型运行（入口换成 Knowledge Runner 的替身后），backend/testbed/.runs/TestE2ESemanticSpace/20261220-124639'
+const semanticRun = '2026-12-20 真模型运行（事件驱动版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-124149'
+const taskRun = '2026-12-20 真模型运行，backend/testbed/.runs/TestE2ETaskSpace/20261220-123410'
+const toolRuns = '2026-12-20 真模型运行，带 DABstep 查询工具的单个 Claude Code agent，backend/testbed/.runs/TestE2ETaskEnvTool/'
+export const sediment = {
+  39: {
+    space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；分类、归并、关联、抽象按订阅的事件接力；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
+    prompts: [['semantic/classifier.md', 'verified'], ['semantic/consolidator.md', 'verified'],
+      ['semantic/relater.md', 'verified'], ['semantic/abstractor.md', 'verified']],
+    lessons: [
+      ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
+      ['由一个 agent 决定派给谁，容易过度派发：第一版里任务只要求分类和归并，入口却把分类、归并、关联、抽象四个话题全发了，四个成员都跑了一遍。', '2026-12-20 真模型运行（第一版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-123212'],
+      ['总线的入口在中途被事件唤醒时，任何回复都会直接回答用户、结束整次协作，其他成员还在跑的轮次会被取消。所以入口不能订阅变更请求、边收边等；变更请求应由成员直接提交给 Knowledge Runtime（#18），testbed 用一个只记录、不调用模型的替身接收。', '2026-12-20 读 collaboration 总线实现（components/collaboration/bus.go）'],
+      ['事件驱动跑通且质量更好：分类、归并、关联、抽象按事件接力，成员互相引用彼此的结论（关联引用归并的 F-02，抽象把别名猜测标为被 F-02 阻断，并指出关联结果的证据缺失），「相似不代表相同」也守住了（名字相近的 N-07 被拒绝合并）。', semanticRun],
+      ['变更请求需要稳定的编号：成员自发给结论编了 F-01、CR-04、dedup_key 之类的编号，用来互相引用和去重（归并第二次被唤醒时据此判断没有新发现，不再重复提交）。真系统应由 Knowledge Runtime 给变更请求分配编号，而不是各自发明。', semanticRun],
+      ['订阅和路由由总线完成，不是 agent 的事：事件发给谁、一波结束后投递、没有新事件时收尾，全是按规则执行，不需要判断。只有分类、归并、关联、抽象这些语义判断才由 agent 做；把新节点放上总线是 Knowledge Runner 的职责（关系 68），由代码做。事件驱动版的入口一开始也写成了调用模型的 agent，后来改成不调用模型的替身。', '2026-12-20 评审 testbed 语义空间的事件驱动版'],
+      ['事件驱动让成员互审：归并第二次被分类结果唤醒时，没有重复提交已有结论，而是审查分类新提出的概念，并否决了两个：「疑似关联方」是两个实体间的关系状态，不是一类实体；「期末集中确认收入」是异常线索，不是与「主营业务收入」同层的业务概念。Ontology 的新概念经这样的交叉审查，比单个成员说了算可靠。', semanticRun2],
+      ['成员提案冲突时，谁来裁决还没有着落：分类提议新概念，归并否决，归并把决定「留给 Knowledge Runtime」。但 Knowledge Runtime 不做语义判断（#18），事件驱动的空间里又没有主控。冲突的提案怎么收敛，要在 Ontology 起草与生效（#7）和变更记录（#18）里定下来。', semanticRun2],
+      ['变更请求需要统一的格式：成员都自发用 JSON 提交，但字段各不相同。要有一份所有成员共用的变更请求格式（#18 的 Semantic Change Request），Knowledge Runtime 才能统一校验。', semanticRun],
+    ],
+  },
+  'knowledge-runner': {
+    space: '',
+    prompts: [],
+    lessons: [
+      ['触发语义组织就是往总线上放事件：Knowledge Runner 不需要调用模型，也不进语义 Agent 空间做判断，它只把新的候选节点（或纠正、变更）作为事件放上总线，并在总线安静下来后得知这次组织结束。testbed 里它的替身就是一段不调用模型的代码。', '2026-12-20 评审 testbed 语义空间的事件驱动版'],
+      ['一次语义组织的结果不在协作的回答里：事件驱动的语义空间中，入口看不到变更请求，它的最终回答只说明注入了什么。Knowledge Runner 判断一次运行的结果（有无变化、处理了什么），要读 Knowledge Runtime 收到的变更请求，而不是读协作的回答。', semanticRun],
+      ['一次运行的轮数由事件决定，事先定不下来：同样 8 个候选节点，事件接力下归并被唤醒了两次，总共 4 分多钟。Knowledge Runner 的资源上限和超时要按事件接力的深度来设，而不是按成员个数。', semanticRun],
+    ],
+  },
+  48: {
+    space: 'testbed 的任务空间：群聊（task-lead 主持 asker、tracker、dispatcher）',
+    prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified']],
+    lessons: [
+      ['群聊适合 Task Agents：主持人依次请问数、追踪、派发发言，三方能互相补位（追踪指出「38%」的口径不明，派发把它写成第一个任务的前置闸门），最后派 4 个、留 2 个机动，没有超过空闲 Worker 数。', taskRun],
+      ['问数要有真正的查询通道：临时空间里问数和追踪只能根据局面描述作答，追踪明确说手上没有每个任务的主体、期间、口径明细。真 Task Agents 要能查询 Knowledge Runtime 的语义层（带版本），并有结构化的任务追踪记录。', taskRun],
+      ['问数和派发要分开：派发方案里的第一个任务是「只用现有 86 个节点重算，不新取数」，这本该是 Task Agents 自己问数，不该占用一个 Worker。', taskRun],
+      ['派发要以任务包的数据源为边界：派出的任务要求退货台账、红字发票等数据，但局面里没有说任务包是否提供。真 Task Agents 派发前要知道外部测试任务包有哪些数据源和查询接口。', taskRun],
+    ],
+  },
+  52: {
+    space: 'testbed 的 DABstep 任务包：13.8 万条支付交易、费率规则、商户资料和手册，查询服务 taskenv 作为 MCP 工具交给 harness',
+    prompts: [],
+    lessons: [
+      ['查询接口要在数据所在处计算、只带回结果：数据载入 SQLite，agent 用一条只读 SQL 聚合过滤，每条最多带回 200 行并告知总行数。单个 agent 用 8 次查询、十几秒答出 dev 题，从没有把明细拉进上下文。', toolRuns + '20261220-134152'],
+      ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
+      ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],
+      ['工具由任务带来，不是 harness 的权限：agent 只拿到任务包的三个工具（list_sources、query、read_document），不需要开放 shell 或写文件。harness 要做的只是把任务带来的工具接给 agent，并只允许这些工具（Claude Code 用 --strict-mcp-config，不读用户自己配置的 MCP）。', '2026-12-20 实现 harness 的 Request.Tools'],
+    ],
+  },
+  44: workerSpace,
+  19: workerSpace,
+  17: workerSpace,
+}
+export const promptStates = {
+  pending: { label: '待验证', color: '#8d8a7f' },
+  verified: { label: '真模型跑通', color: '#7bd88f' },
+  revised: { label: '跑后修改过', color: '#ffdc72' },
+}
+
 // Relations: [status, what exists, what is missing].
 const relationProgress = {
   2: ['partial', '测试运行的事件流就是运行观测（backend/host/runs.go）。', '观测还只覆盖单个组装的一次测试运行。'],
@@ -427,6 +503,15 @@ for (const [id, { sections }] of Object.entries(objects)) {
     for (const [item, status] of list) {
       if (!statuses[status]) throw new Error(`Object ${id}, ${section}, ${item}: unknown status "${status}".`)
     }
+  }
+}
+for (const [id, { prompts, lessons }] of Object.entries(sediment)) {
+  if (!objectInfo(id)) throw new Error(`Sediment for ${id}, which neither the architecture nor the proposals have.`)
+  for (const [path, state] of prompts) {
+    if (!promptStates[state]) throw new Error(`Prompt ${path}: unknown state "${state}".`)
+  }
+  for (const lesson of lessons) {
+    if (lesson.length !== 2) throw new Error(`A lesson for ${id} needs a text and where it was learnt.`)
   }
 }
 for (const { status } of Object.values(relations)) {
