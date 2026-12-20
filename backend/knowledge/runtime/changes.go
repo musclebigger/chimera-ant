@@ -203,12 +203,13 @@ var errRefused = errors.New("runtime: the change request is refused")
 // effect together, as the next semantic version with the changes they made,
 // in one transaction; or none does.
 //
-// The request is recorded with what came of it, and the receipt says it. The
-// error is nil when the request committed or changed nothing. It says why
-// when the request was rejected or failed, and when it was not recorded: one
-// without a key or operations, one under the key of another, or when the
-// store fails. A request submitted again under its key gives the first
-// receipt, Replayed, with an error if it was rejected.
+// The request is recorded with what came of it, and the receipt says it:
+// failed too when what it changed cannot be written. The error is nil when
+// the request committed or changed nothing. It says why when the request was
+// rejected or failed, and when it was not recorded: one without a key or
+// operations, one under the key of another, or when the store cannot tell
+// whose the key is or write even the failure. A request submitted again under
+// its key gives the first receipt, Replayed, with an error if it was rejected.
 func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req ChangeRequest) (Receipt, error) {
 	if req.Key == "" || len(req.Ops) == 0 {
 		return Receipt{}, fmt.Errorf("%w: a change request has an idempotency key and operations", semantic.ErrInvalid)
@@ -227,12 +228,14 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 
 	var receipt Receipt
 	var refused error // why the request was rejected or failed
+	keyed := false    // the key is free for the request, or its failure's
 	err = rt.store.Update(ctx, func(tx Tx) error {
 		var done bool
 		var err error
 		if receipt, done, err = resubmitted(tx, req.Key, digest); done || err != nil {
 			return err
 		}
+		keyed = true
 		if r.Version, err = tx.Version(); err != nil {
 			return err
 		}
@@ -252,11 +255,15 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 		return tx.Record(r, changes)
 	})
 	switch {
+	case err == nil:
+		return receipt, receipt.err()
 	case errors.Is(err, errRefused):
-	case err != nil:
+	case !keyed:
 		return Receipt{}, err
 	default:
-		return receipt, receipt.err()
+		// What the request changed could not be written: nothing of it
+		// took effect.
+		refused = err
 	}
 	// Nothing of the request took effect; what came of it is recorded on
 	// its own, unless another submission under its key was recorded

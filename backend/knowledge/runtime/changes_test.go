@@ -362,7 +362,7 @@ func TestChangesAreOfARun(t *testing.T) {
 }
 
 // faulty is a store whose transactions fail as told: saving a node, or
-// recording a commit with its changes. Before each transaction it calls
+// writing a commit's changes once its request is written. Before each transaction it calls
 // meanwhile, if set, to let something else happen first.
 type faulty struct {
 	runtime.Store
@@ -393,6 +393,9 @@ func (t *faultyTx) Save(obj any) error {
 
 func (t *faultyTx) Record(req *runtime.Request, changes []runtime.Change) error {
 	if t.s.failRecord && len(changes) > 0 {
+		if err := t.Tx.Record(req, nil); err != nil {
+			return err
+		}
 		return errDisk
 	}
 	return t.Tx.Record(req, changes)
@@ -496,13 +499,25 @@ func TestARejectionResubmittedMeanwhileGetsTheSameReceipt(t *testing.T) {
 }
 
 // TestNoChangeOfTheSemanticLayerGoesUnrecorded: if its changes and version
-// cannot be recorded, a request changes nothing.
+// cannot be written, a request changes nothing; it is recorded as failed,
+// and its key stays its own.
 func TestNoChangeOfTheSemanticLayerGoesUnrecorded(t *testing.T) {
 	rt, s := faultyFixture(t)
 	v := current(t, rt)
+	req := runtime.ChangeRequest{Key: "classify", Base: v, Ops: []semantic.Op{semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}}}
 	s.failRecord = true
-	if _, err := submit(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}); !errors.Is(err, errDisk) {
-		t.Fatalf("err = %v", err)
+	rc, err := rt.Submit(ctx, agents, req)
+	if !errors.Is(err, errDisk) || rc.Request == nil || rc.Request.Status != runtime.Failed || len(rc.Changes) != 0 {
+		t.Fatalf("receipt %+v, %v: want the request failed", rc.Request, err)
+	}
+	if got := requests(t, rt, runtime.RequestFilter{Status: runtime.Failed}); len(got) != 1 || got[0].ID != rc.Request.ID || got[0].Version != v {
+		t.Errorf("failed requests %+v: want it recorded at version %d", got, v)
+	}
+	s.failRecord = false
+	other := req
+	other.Ops = []semantic.Op{semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}}
+	if _, err := rt.Submit(ctx, agents, other); !errors.Is(err, runtime.ErrKeyReused) {
+		t.Errorf("another request under the failed request's key: %v", err)
 	}
 	read(t, rt, func(r runtime.Reader) error {
 		n, err := r.Node("N1")
@@ -513,5 +528,8 @@ func TestNoChangeOfTheSemanticLayerGoesUnrecorded(t *testing.T) {
 	})
 	if current(t, rt) != v || len(changes(t, rt, runtime.ChangeFilter{Since: v})) != 0 {
 		t.Errorf("a version or a change without the commit")
+	}
+	if rc, err := rt.Submit(ctx, agents, req); err != nil || rc.Request.Status != runtime.Committed || rc.Request.Version != v+1 {
+		t.Errorf("tried again: %+v, %v", rc.Request, err)
 	}
 }
