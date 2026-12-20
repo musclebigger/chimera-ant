@@ -15,9 +15,9 @@ import (
 
 // Runtime is Knowledge Runtime over a store. It has two ways in to write:
 // WriteWork for a Worker's accepted work, to the knowledge production layer,
-// and Apply for a batch of operations on the semantic layer, at once or not
-// at all. There is no other: no object is created, changed or deleted on its
-// own, and none is ever deleted.
+// and Submit for a change request to the semantic layer, at once or not at
+// all, recorded in the Semantic Change Log. There is no other: no object is
+// created, changed or deleted on its own, and none is ever deleted.
 type Runtime struct {
 	store Store
 	// Now tells the time; nil means time.Now.
@@ -49,35 +49,8 @@ func (rt *Runtime) WriteWork(ctx context.Context, caller semantic.Caller, id, ta
 	return rt.store.Update(ctx, func(tx Tx) error { return tx.Insert(w) })
 }
 
-// Apply applies ops, in order, to the semantic layer on behalf of caller:
-// each op is checked against what the ones before it made, and they all take
-// effect together, or, if one fails its checks, none does. Checked are who
-// may perform each op, the fields, that what it refers to exists, and that
-// the objects' states allow it; the error says which op failed and why.
-//
-// Changes of the semantic layer go through here only; #18 records them as
-// change requests and their actual diff, and #11 makes each batch a
-// version.
-func (rt *Runtime) Apply(ctx context.Context, caller semantic.Caller, ops []semantic.Op) error {
-	if len(ops) == 0 {
-		return fmt.Errorf("%w: no operation to apply", semantic.ErrInvalid)
-	}
-	for i, op := range ops {
-		if err := semantic.Permit(caller, op); err != nil {
-			return fmt.Errorf("op %d: %w", i+1, err)
-		}
-	}
-	at := rt.stamp(caller)
-	return rt.store.Update(ctx, func(tx Tx) error {
-		for i, op := range ops {
-			if err := apply(tx, op, at); err != nil {
-				return fmt.Errorf("op %d (%s): %w", i+1, op.Verb(), err)
-			}
-		}
-		return nil
-	})
-}
-
+// apply applies op: it checks the fields, that what op refers to exists and
+// that the objects' states allow it.
 func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 	switch op := op.(type) {
 	case semantic.CreateDomain:
@@ -273,31 +246,15 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 
 // invalidate invalidates an object, unless live objects still refer to it.
 func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
-	type invalidator interface {
-		Invalidate(semantic.Invalidation) error
-	}
-	var obj invalidator
-	var err error
-	switch op.Kind {
-	case semantic.KindDomain:
-		obj, err = tx.Domain(op.ID)
-	case semantic.KindConcept:
-		obj, err = tx.Concept(op.ID)
-	case semantic.KindRelationType:
-		obj, err = tx.RelationType(op.ID)
-	case semantic.KindNode:
-		obj, err = tx.Node(op.ID)
-	case semantic.KindRelation:
-		obj, err = tx.Relation(op.ID)
-	case semantic.KindEvidence:
-		obj, err = tx.Evidence(op.ID)
-	case semantic.KindIndex:
-		obj, err = tx.Index(op.ID)
-	default:
-		return fmt.Errorf("%w: unknown kind %q", semantic.ErrInvalid, op.Kind)
-	}
+	loaded, err := load(tx, Ref{op.Kind, op.ID})
 	if err != nil {
 		return err
+	}
+	obj, ok := loaded.(interface {
+		Invalidate(semantic.Invalidation) error
+	})
+	if !ok {
+		return fmt.Errorf("%w: a %s cannot be invalidated", semantic.ErrInvalid, op.Kind)
 	}
 	refs, err := tx.Referrers(op.Kind, op.ID)
 	if err != nil {

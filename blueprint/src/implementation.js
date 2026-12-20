@@ -4,8 +4,8 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // architecture in map.js. Every object has its own items of progress, grouped; a domain's progress is its
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
-export const asOf = '2026-12-19'
-export const basis = 'backend 工作区（提交 4428098 之后，已删除部署、测试运行的文件改动对比和数仓，未提交）'
+export const asOf = '2026-12-20'
+export const basis = 'main（b899ba2：#8 与 #3 已合并），加上 issue-18-semantic-diff 分支上的蓝图同步与 Semantic Change Log'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -198,7 +198,7 @@ const objectProgress = {
   17: worker,
   9: [
     ['两层', [
-      ['语义知识层', 'partial', '六类对象的存储、唯一写入口（一批操作原子生效）、读取与追溯（#3，backend/knowledge/runtime）；变更记录、版本等在 #18、#11'],
+      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；版本快照与一致性读取在 #11'],
       ['知识产出层', 'done', 'Worker 写入验收过的 Work（#3）'],
     ]],
     ['对外', [
@@ -222,6 +222,7 @@ const objectProgress = {
     ['写入约束', [
       ['没有通用增删改查：每类对象有自己的操作和允许的发起者', 'done', '#3；调用方传参声明身份'],
       ['一批操作全部生效或一条都不写；对象只失效不删除，仍被引用时拒绝失效', 'done', '#3；数据库的外键与触发器是第二道防线'],
+      ['语义状态只经变更请求改变：校验后原子提交，同时生成实际 Diff 和新版本；没有变化的不产生版本', 'done', '#18，Runtime.Submit'],
     ]],
   ],
   45: work,
@@ -278,19 +279,11 @@ const objectProgress = {
 }
 
 // Objects the issues propose and the architecture does not have yet. They are shown at /project only, in
-// the domain the issues place them, and say so; map.js is not changed for them.
-export const extraObjects = {
-  'knowledge-runner': {
-    id: 'knowledge-runner', name: 'Knowledge Runner', region: 'knowledge', position: [3.1, 0.2, -0.45],
-    kind: 'Issue 提议 · 蓝图未收录', note: '17 个 issue 都提到它；#18 建议放在 Knowledge Runtime 一侧，归属待架构评审。',
-  },
-  'semantic-change-log': {
-    id: 'semantic-change-log', name: 'Semantic Change Log', region: 'knowledge', position: [6.4, 0.2, -4.6],
-    kind: 'Issue 提议 · 蓝图未收录', note: '#18 提议的 Knowledge Runtime 下的逻辑组件，归属待架构评审。',
-  },
-}
+// the domain the issues place them, and say so; map.js is not changed for them. None now: Knowledge
+// Runner and Semantic Change Log, which #18 proposed, are in the architecture since its review.
+export const extraObjects = {}
 
-objectProgress['knowledge-runner'] = [
+objectProgress[62] = [
   ['外层调度', [
     ['首次构建触发：首轮验收完成、Work 已持久化后触发', 'todo', '#9'],
     ['旁路整理：定时或达量触发，合并重复触发', 'todo', '#10'],
@@ -315,22 +308,23 @@ objectProgress['knowledge-runner'] = [
     ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
   ]],
 ]
-objectProgress['semantic-change-log'] = [
+objectProgress[63] = [
   ['记录', [
-    ['记录 Semantic Agent 提交的变更请求', 'todo', '#18'],
-    ['记录原子提交前后比对出的实际 Diff', 'todo', '#18'],
-    ['记录人工纠正', 'todo', '#13、#18'],
+    ['记录 Semantic Agent 提交的变更请求：操作、理由、依据、Run、基础版本，以及结果（生效、无变化、被拒、失败）', 'done', '#18，backend/knowledge/runtime（Submit、Request）'],
+    ['记录原子提交前后比对出的实际 Diff，与语义层改动、新版本在同一事务里', 'done', '#18（Change：Before、After、变化类型）；数据库保证 Diff 只挂在生效请求的版本上，日志不能删改'],
+    ['幂等键、基础版本冲突、失败后用同一个键重试', 'done', '#18'],
+    ['记录人工纠正', 'partial', '人的请求走同一机制，记为纠正，产生新版本、不覆盖历史（#18）；KCP 的纠正入口在 #13'],
   ]],
   ['被消费', [
-    ['作为下一轮递归组织的增量上下文', 'todo', '#8、#18'],
-    ['供 KCP 按运行、对象、变更类型观测', 'todo', '#12、#18'],
+    ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；testbed 的替身已用它给 Knowledge Runner 提供每层的变更，Semantic Agents 正式消费还没有'],
+    ['供 KCP 按运行、对象、变更类型观测', 'todo', '读取接口已有（#18）；KCP 的观测在 #12'],
   ]],
 ]
 
 // The open feature issues, and the part each plays for the objects it concerns.
 export const issueBase = 'https://github.com/musclebigger/chimera-ant/issues/'
-const KR = 'knowledge-runner'
-const SCL = 'semantic-change-log'
+const KR = 62
+const SCL = 63
 // The same part for each of the three Work outputs.
 const toWorks = (role) => ({ 45: role, 29: role, 28: role })
 export const issues = [
@@ -379,6 +373,9 @@ const krRun2 = '2026-12-20 #8 功能测试（加上 Token 预算后重跑）：b
 const krTokensRun = '2026-12-20 #8 功能测试：10 万 token 预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfTokens/20261220-201518'
 const krResumeRun = '2026-12-20 #8 功能测试：被打断后接着做，backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261220-201948'
 const rtRun = '2026-12-20 #3 功能测试：语义空间的变更经真的 Knowledge Runtime 落库，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-221407'
+const rtRun2 = '2026-12-20 #3 功能测试（PR #24 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-225510'
+const rtResumeRun = '2026-12-20 #3 功能测试（PR #24 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261220-230304'
+const sclRun = '2026-12-20 #18 功能测试：变更经 Runtime.Submit 记入 Semantic Change Log，backend/testbed/.runs/TestE2EKnowledgeRunner/20261220-233109'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -399,10 +396,11 @@ export const sediment = {
       ['语义空间要能读语义层的最新版本、能回到原始数据核对证据：成员经 semview 读语义层 34 次、经 taskenv 查数据 100 次。归并 Crossfit_Hanna 的依据是两个独立数据源用同一商户键关联，并核对了 MCC；名字相近的 Golfclub_Baron_Friso 没有被误并。', krRun],
       ['语义空间把单个 agent 靠不住的术语问题沉淀成了带出处的结论：DABstep 的「欺诈」按金额比率算，单个 agent 两次只答对一次；语义空间里，按笔数算的说法（N-03）被标为和手册定义相矛盾，并形成综合结论 S-FraudManualDefinition 说明两种口径。后续任务直接引用它即可。', krRun],
       ['本体真由成员自己定义时，它们会建出自己的语义域和关系类型，不一定是示例里那几种：13 个候选节点，成员定义了 4 个语义域、4 种关系类型（defined_by、depends_on、governed_by、qualifies）和 10 个概念；按笔数算欺诈的说法没有建成"矛盾"，而是建成受手册定义约束、被另一说法限定，再用综合结论说明两种口径。测试和指标不能按业务关系的名字下判断，要看语义是否成立。', rtRun],
+      ['语义 Agent 自己查数据发现了新事实，却没有让它成为事实的路：分类成员核对时发现两家商户的收单国在 merchants 与 payments 里互相矛盾，直接提交新建事实节点 N-14～N-16，Runtime 按规则拒绝（事实只来自验收过的 Work），它原样重提了三次，后续关联又引用这些不存在的节点被拒 6 次。语义空间要有把新发现交回 Task Agents 补做任务的出口，拒绝结果也要说出该走哪条路，而不只说不行。', rtResumeRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
-  'knowledge-runner': {
+  62: {
     space: '',
     prompts: [],
     lessons: [
@@ -453,7 +451,19 @@ export const sediment = {
       ['真的 Runtime 上，确定性校验拦住的正是该拦的：抽象成员在综合结论里引用了已经归并的节点，被拒 4 次（要引用统一实体）。可拒绝结果没有回到提交者那里，成员是自己重读语义层才发现、改成引用统一实体后提交成功的。真系统要把每个变更请求的处理结果回给提交者（#18）。', rtRun],
       ['能从已有记录派生的值，就不该让调用方再填一次：证据的来源版本第一版由调用方填写，只核对了字段名，结果能写进一个 Work 里不存在的版本，按它追不回原字段。已改为字段用"数据源加字段名"指明，版本和位置从 Work 的字段引用派生；同一候选节点重复引用同一字段在写入时拒绝，免得派生出不确定的版本。', '2026-12-20 PR #24 复审'],
       ['一个操作改变了对象的状态，所有引用它的对象都要在同一事务里跟着变，或者拒绝这个操作：归并第一版只改了被归并的节点，活跃索引仍引用这个已不活跃的节点，而索引自己的写入口本来就拒绝这种成员。已改为归并时在同一批操作里把索引改为组织统一节点，做不到就整次归并失败。', '2026-12-20 PR #24 复审'],
+      ['拒绝引用已归并节点时，要指明统一节点：修正后重跑，抽象成员又因引用已归并的 N-05 被拒 3 次（两次运行合计）。Runtime 知道 N-05 归并进了哪个节点，拒绝原因里却只说状态不对，成员得自己去找。', rtRun2 + '；' + rtResumeRun],
+      ['综合结论以什么为依据，契约要说清：抽象成员把关系（R32、R50、R60）和未解决事项（U-03）当作结论的来源，被拒 4 次，因为 #3 只接受节点作为来源；它还想用一个节点做综合，也被拒。要么在协议里写明只能以两个以上节点为来源，要么让综合结论也能以关系为依据，这要在定契约时决定。', rtRun2],
+      ['被打断后接着做，同一个变更请求会再提交一次：重跑里归并成员重提已经生效的综合结论 S-06、S-12，被当作「对象已存在」拒绝。重提应当返回第一次的结果，而不是一个错误，这要靠变更请求的幂等键（#18）。', rtResumeRun],
+      ['实际 Diff 靠比对对象提交前后的样子，前提是没改变什么的操作不碰对象：#3 里把节点再归到它已属的概念会被当作错误拒绝，给索引设回同样的节点会刷新更新时间，按前后比对就会把「什么都没变」记成拒绝或修改。已改为这两种操作什么都不动，请求记为 no-op、不产生版本。同理，判断兜圈子的摘要要去掉时间戳，否则同一个对象变回原样也认不出来。', '2026-12-20 #18 实现时的单元测试（TestARequestThatChangesNothingMakesNoVersion、TestTheSameChangeAgainHasTheSameDigest）'],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
+    ],
+  },
+  63: {
+    space: '',
+    prompts: [],
+    lessons: [
+      ['变更日志能说清改了什么，却几乎说不出为什么：一次运行 59 个变更请求，57 个生效、2 个被拒，Diff 都由 Runtime 比对生成；但只有 1 个请求带了理由，因为协议只要求归并写理由。KCP 要靠理由判断该不该纠正，协议应要求每个变更请求都写理由。', sclRun],
+      ['成员提交时不说自己读的是哪个版本，基础版本冲突就无从检查：testbed 只能把当前版本当作基础版本，功能测试里冲突检查实际上没有起作用。正式的 Semantic Agents 提交时要带上读到的版本（与 #11 的一致性读取一起做）。', sclRun],
     ],
   },
   44: workerSpace,
@@ -481,7 +491,7 @@ const relationProgress = {
   46: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
   30: ['todo', '', '语义知识上报给知识控制平面。'],
   33: ['todo', '', '知识控制平面发回纠正。'],
-  43: ['todo', '', 'Semantic Agents 写入组织结果，更新 Index。'],
+  43: ['partial', '组织结果作为变更请求经 Runtime.Submit 校验后原子生效，记入 Semantic Change Log（#3、#18）；testbed 的语义空间已经这样提交。', 'Semantic Agents 正式组装，提交时带上读到的版本；更新 Index。'],
   47: ['todo', '', '从 Task Agents 空间派发到 Worker 运行组空间：一个 Worker 一题，不超过空闲 Worker 数。'],
   72: ['todo', '', 'Worker 运行组向 Task Agents 空间汇报工作总结，逐份验收、退回补做。'],
   50: ['todo', '', 'Task Board 转交给 Task Agents。'],
@@ -492,7 +502,10 @@ const relationProgress = {
   59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
   61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],
   68: ['todo', '', '首轮完成后触发首次构建，之后定时或达量触发旁路整理。'],
-  70: ['todo', '', '按 Index 状态创建递归组织任务，满足终止条件就停。'],
+  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）。', 'Index 状态信号由 Knowledge Runtime 给出（#4）；Knowledge 接口的正式实现。'],
+  64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],
+  65: ['partial', '实际 Diff 可按版本、Run、对象读取（#18）；testbed 里经 Knowledge Runner 交给语义空间。', 'Semantic Agents 正式组装后直接消费。'],
+  66: ['partial', 'Knowledge Runner 分层交给语义空间，总线安静时决定下一层或退出（#8，backend/knowledge/runner、backend/agents/semanticagents）。', '正式组装的 Semantic Agents。'],
 }
 
 // Progress of a list of statuses: the share done, partial counting half, and how many of each.

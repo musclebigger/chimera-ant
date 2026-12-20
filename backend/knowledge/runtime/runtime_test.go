@@ -3,9 +3,11 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"knowledge/production"
@@ -67,9 +69,37 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// keys gives each change request a key of its own.
+var keys atomic.Int64
+
+// submit submits ops as a change request made against the current version.
+func submit(t *testing.T, rt *runtime.Runtime, caller semantic.Caller, ops ...semantic.Op) (runtime.Receipt, error) {
+	t.Helper()
+	return rt.Submit(ctx, caller, runtime.ChangeRequest{Key: fmt.Sprintf("K%d", keys.Add(1)), Base: current(t, rt), Ops: ops})
+}
+
+// try submits ops, and returns why they did not take effect, if they did not.
+func try(t *testing.T, rt *runtime.Runtime, caller semantic.Caller, ops ...semantic.Op) error {
+	t.Helper()
+	_, err := submit(t, rt, caller, ops...)
+	return err
+}
+
+// apply submits ops, which must take effect.
 func apply(t *testing.T, rt *runtime.Runtime, caller semantic.Caller, ops ...semantic.Op) {
 	t.Helper()
-	must(t, rt.Apply(ctx, caller, ops))
+	must(t, try(t, rt, caller, ops...))
+}
+
+// current is the current semantic version.
+func current(t *testing.T, rt *runtime.Runtime) runtime.Version {
+	t.Helper()
+	var v runtime.Version
+	read(t, rt, func(r runtime.Reader) (err error) {
+		v, err = r.Version()
+		return err
+	})
+	return v
 }
 
 // organized adds a domain, a concept, a relation type and three nodes.
@@ -135,7 +165,7 @@ func TestWorkIsWrittenByItsWorkerOnceAccepted(t *testing.T) {
 func TestOnlySemanticAgentsAndPeopleWriteTheSemanticLayer(t *testing.T) {
 	rt := fixture(t)
 	for _, caller := range []semantic.Caller{worker1, tasks, {Role: "robot", Name: "x"}, {Role: semantic.RoleSemanticAgents}} {
-		err := rt.Apply(ctx, caller, []semantic.Op{semantic.CreateDomain{ID: "D-pay", Name: "payments"}})
+		err := try(t, rt, caller, semantic.CreateDomain{ID: "D-pay", Name: "payments"})
 		if !errors.Is(err, semantic.ErrForbidden) && !errors.Is(err, semantic.ErrInvalid) {
 			t.Errorf("%+v wrote the semantic layer: %v", caller, err)
 		}
@@ -150,7 +180,7 @@ func TestOnlySemanticAgentsAndPeopleWriteTheSemanticLayer(t *testing.T) {
 	// organize it in their place.
 	organized(t, rt)
 	apply(t, rt, person, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
-	if err := rt.Apply(ctx, person, []semantic.Op{semantic.DefineConcept{ID: "C-x", Domain: "D-pay", Name: "x", Definition: "x"}}); !errors.Is(err, semantic.ErrForbidden) {
+	if err := try(t, rt, person, semantic.DefineConcept{ID: "C-x", Domain: "D-pay", Name: "x", Definition: "x"}); !errors.Is(err, semantic.ErrForbidden) {
 		t.Errorf("a person defined a concept: %v", err)
 	}
 }
@@ -237,7 +267,7 @@ func TestWritesThatBreakTheSchemaAreRefused(t *testing.T) {
 		"invalidate without reason": {semantic.Invalidate{Kind: semantic.KindNode, ID: "N2"}, semantic.ErrInvalid},
 		"invalidate unknown kind":   {semantic.Invalidate{Kind: "work", ID: "W1", Reason: "x"}, semantic.ErrInvalid},
 	} {
-		if err := rt.Apply(ctx, agents, []semantic.Op{c.op}); !errors.Is(err, c.want) {
+		if err := try(t, rt, agents, c.op); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
@@ -245,21 +275,21 @@ func TestWritesThatBreakTheSchemaAreRefused(t *testing.T) {
 	apply(t, rt, agents,
 		semantic.DefineConcept{ID: "C-country", Domain: "D-geo", Name: "country", Definition: "a country"},
 		semantic.CreateIndex{ID: "X9", Domain: "D-geo", Scope: "countries"})
-	if err := rt.Apply(ctx, agents, []semantic.Op{semantic.ClassifyNode{Node: "N2", Concept: "C-country"}}); !errors.Is(err, semantic.ErrInvalid) {
+	if err := try(t, rt, agents, semantic.ClassifyNode{Node: "N2", Concept: "C-country"}); !errors.Is(err, semantic.ErrInvalid) {
 		t.Errorf("classified under a concept of another domain: %v", err)
 	}
-	if err := rt.Apply(ctx, agents, []semantic.Op{semantic.SetIndexNodes{Index: "X9", Nodes: []string{"N1"}}}); !errors.Is(err, semantic.ErrInvalid) {
+	if err := try(t, rt, agents, semantic.SetIndexNodes{Index: "X9", Nodes: []string{"N1"}}); !errors.Is(err, semantic.ErrInvalid) {
 		t.Errorf("an index organizes a node of another domain: %v", err)
 	}
 }
 
 func TestABatchTakesEffectWholeOrNotAtAll(t *testing.T) {
 	rt := fixture(t)
-	err := rt.Apply(ctx, agents, []semantic.Op{
+	err := try(t, rt, agents,
 		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 		semantic.Relate{ID: "R1", Type: "supports", From: "N1", To: "N1"},
-	})
+	)
 	if err == nil || !strings.Contains(err.Error(), "op 3 (relate)") {
 		t.Fatalf("err = %v, want the third op named", err)
 	}
@@ -278,7 +308,7 @@ func TestABatchTakesEffectWholeOrNotAtAll(t *testing.T) {
 		_, err := r.Node("N3")
 		return err
 	})
-	if err := rt.Apply(ctx, agents, nil); !errors.Is(err, semantic.ErrInvalid) {
+	if err := try(t, rt, agents); !errors.Is(err, semantic.ErrInvalid) {
 		t.Errorf("an empty batch: %v", err)
 	}
 }
@@ -305,7 +335,7 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 		"a node a synthesis is drawn from":     {inv(semantic.KindNode, "N1"), "node S1"},
 		"a domain with live objects":           {inv(semantic.KindDomain, "D-pay"), "concept C-merchant"},
 	} {
-		err := rt.Apply(ctx, person, []semantic.Op{c.op})
+		err := try(t, rt, person, c.op)
 		if !errors.Is(err, semantic.ErrState) || !strings.Contains(err.Error(), c.left) {
 			t.Errorf("%s: %v, want refused for %s", name, err, c.left)
 		}
@@ -328,10 +358,10 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 		}
 		return nil
 	})
-	if err := rt.Apply(ctx, person, []semantic.Op{inv(semantic.KindNode, "N2")}); !errors.Is(err, semantic.ErrState) {
+	if err := try(t, rt, person, inv(semantic.KindNode, "N2")); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("invalidated twice: %v", err)
 	}
-	if err := rt.Apply(ctx, agents, []semantic.Op{semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}}); !errors.Is(err, semantic.ErrState) {
+	if err := try(t, rt, agents, semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("an invalidated node was classified: %v", err)
 	}
 }
@@ -386,7 +416,7 @@ func TestTheSystemPresetsNoBusinessTypes(t *testing.T) {
 	// Nothing but what the Semantic Agents defined: no relation type such as
 	// supports exists until they define it.
 	for _, typ := range []string{"supports", "contradicts", "depends_on", "governed_by"} {
-		if err := rt.Apply(ctx, agents, []semantic.Op{semantic.Relate{ID: "R-" + typ, Type: typ, From: "N1", To: "N2"}}); !errors.Is(err, semantic.ErrNotFound) {
+		if err := try(t, rt, agents, semantic.Relate{ID: "R-" + typ, Type: typ, From: "N1", To: "N2"}); !errors.Is(err, semantic.ErrNotFound) {
 			t.Errorf("relation type %s exists unless defined: %v", typ, err)
 		}
 	}
@@ -405,10 +435,10 @@ func TestTheSemanticLayerIsKeptAcrossARestart(t *testing.T) {
 	rt := runtime.New(s)
 	must(t, rt.WriteWork(ctx, worker1, "W1", "T1", []production.Candidate{
 		{ID: "c1", Kind: semantic.Entity, Statement: "x", Fields: []production.Field{field("merchant")}}}, accepted("worker-1", "T1")))
-	must(t, rt.Apply(ctx, agents, []semantic.Op{
+	apply(t, rt, agents,
 		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
-	}))
+	)
 	rt.Close()
 	again := open(t, path)
 	read(t, again, func(r runtime.Reader) error {
@@ -416,8 +446,15 @@ func TestTheSemanticLayerIsKeptAcrossARestart(t *testing.T) {
 		if err != nil || n.Sources[0] != (semantic.Source{Work: "W1", Candidate: "c1"}) {
 			t.Errorf("after the restart: %+v, %v", n, err)
 		}
+		changes, err := r.Changes(runtime.ChangeFilter{})
+		if err != nil || len(changes) != 2 {
+			t.Errorf("the change log after the restart: %+v, %v", changes, err)
+		}
 		return nil
 	})
+	if v := current(t, again); v != 1 {
+		t.Errorf("version %d after the restart, want 1", v)
+	}
 }
 
 // TestMergingKeepsIndexesToLiveNodes: an index organizing a node that is
@@ -450,7 +487,7 @@ func TestMergingKeepsIndexesToLiveNodes(t *testing.T) {
 		semantic.CreateIndex{ID: "X2", Domain: "D-geo", Scope: "places"},
 		semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N5"}},
 	)
-	err := rt.Apply(ctx, agents, []semantic.Op{semantic.MergeNodes{Into: "N1", Nodes: []string{"N5"}}})
+	err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N5"}})
 	if !errors.Is(err, semantic.ErrState) || !strings.Contains(err.Error(), "X2") {
 		t.Fatalf("a merge an index of another domain cannot follow: %v", err)
 	}
@@ -502,8 +539,8 @@ func TestEvidenceIsOfTheVersionTheWorkRead(t *testing.T) {
 	})
 	// A field the candidate does not rest on, of another source by the same
 	// name included, is not evidence.
-	err := rt.Apply(ctx, agents, []semantic.Op{semantic.AttachEvidence{ID: "E2", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
-		Field: semantic.Field{Source: "merchant_data", Name: "mcc"}, Quote: "7997"}})
+	err := try(t, rt, agents, semantic.AttachEvidence{ID: "E2", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
+		Field: semantic.Field{Source: "merchant_data", Name: "mcc"}, Quote: "7997"})
 	if !errors.Is(err, semantic.ErrNotFound) {
 		t.Errorf("evidence of a field of another source: %v", err)
 	}

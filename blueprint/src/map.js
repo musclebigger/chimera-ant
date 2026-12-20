@@ -3,7 +3,7 @@ export const regions = [
   // The evaluation domain: the two runtimes it runs tasks in.
   { id: 'evaluation', name: 'Evaluation', contains: ['agents', 'knowledge'], nodes: [], deck: [0.525, -0.22, 0.6, 14.55, 13.1] },
   {
-    id: 'knowledge', name: 'Knowledge Runtime', nodes: ['9', '42', '45', '29', '28'], deck: [4.2, 0, 0.6, 6.6, 12.5],
+    id: 'knowledge', name: 'Knowledge Runtime', nodes: ['9', '42', '62', '63', '45', '29', '28'], deck: [4.2, 0, 0.6, 6.6, 12.5],
     groups: [
       { id: 'semantic-layer', name: '语义知识层', nodes: ['42'], deck: [4.45, 0.12, -2.7, 5.42, 2.9] },
       { id: 'production-layer', name: '知识产出层', nodes: ['45', '29', '28'], deck: [4.45, 0.12, 3.05, 5.42, 5.25] },
@@ -53,22 +53,27 @@ const nodeSpecs = {
   53: ['人工决定 / 可移植包', [5.6, 0.2, 10.9], '人工决定'],
   57: ['人类行为记录层', [0.4, 0.2, -9.7], '探针 · 记录对象'],
   58: ['Task Board', [-8.4, 0.2, -4.15], '人类监控 / 任务入口'],
+  // In Knowledge Runtime, beside its two layers, of neither.
+  62: ['Knowledge Runner', [3.1, 0.2, -0.45], '语义组织调度'],
+  63: ['Semantic Change Log', [6.4, 0.2, -4.6], '语义变更日志'],
 }
 
 const descriptions = {
   7: 'Agent Runtime 承载 Task Agents、Semantic Agents 和 Worker。它向行为追踪平面上报观测，并接收纠正动作。',
   9: 'Knowledge Runtime 包含语义知识层和知识产出层。语义知识与人类知识控制平面形成观测、纠正的闭环。',
   24: '每个 Agent 有自己的记忆管理。',
-  42: '语义知识空间的六类核心对象：Semantic Domain、Ontology、Semantic Index、Node、Relation、Evidence。Index 保存组织状态（子 Index 与 Node 引用、语义范围、覆盖概念、未解决问题、统计、版本），不存全文；Evidence 记录来源、位置、原文引用或哈希与来源版本，支持追溯和重新验证。每条语义都要能追到知识产出层的具体字段（如 明细账.科目代码、银行流水.交易金额、工商登记.联系电话），这些字段就是它的 evidence。',
+  42: '语义知识空间的六类核心对象：Semantic Domain、Ontology、Semantic Index、Node、Relation、Evidence。Index 保存组织状态（子 Index 与 Node 引用、语义范围、覆盖概念、未解决问题、统计、版本），不存全文；Evidence 记录来源、位置、原文引用或哈希与来源版本，支持追溯和重新验证。每条语义都要能追到知识产出层的具体字段（如 明细账.科目代码、银行流水.交易金额、工商登记.联系电话），这些字段就是它的 evidence。语义状态只经变更请求改变：校验后原子提交，同时生成实际 Diff 和新版本，记入 Semantic Change Log。版本标识状态，变更日志记录变化的过程。',
   44: 'Production 任务：用外部测试任务包提供的查询接口和计算环境，从原始数据产出候选节点、证据引用、初始分类提案和不确定性，只需遵守 Node Contract，不需要了解整个知识库结构。',
   19: 'Production 任务：用外部测试任务包提供的查询接口和计算环境，从原始数据产出候选节点、证据引用、初始分类提案和不确定性，只需遵守 Node Contract，不需要了解整个知识库结构。',
   17: 'Production 任务：用外部测试任务包提供的查询接口和计算环境，从原始数据产出候选节点、证据引用、初始分类提案和不确定性，只需遵守 Node Contract，不需要了解整个知识库结构。',
-  39: '组装出的一种语义 Agent，承担语义组织层（Layer 2）的工作。第 1 轮所有 Worker 都完成本轮任务、都验收写入（含返工）之后，它先参加一次，构建语义层；Task Agents 进入第 2 轮之前要等这次构建完成，才能问数；之后转为旁路，定时（如每 6 小时）或新增节点达到阈值（如 200 个）时才整理，主线不等它。它能执行分类、归并、关联、抽象四种组织任务；做哪一种不在组装时固定，由派发来的任务决定：任务带着各自的输入、输出提案契约和提示词（来自 Prompt 管理）。',
+  39: '组装出的一种语义 Agent，承担语义组织层（Layer 2）的工作。第 1 轮所有 Worker 都完成本轮任务、都验收写入（含返工）之后，它先参加一次，构建语义层；Task Agents 进入第 2 轮之前要等这次构建完成，才能问数；之后转为旁路，定时（如每 6 小时）或新增节点达到阈值（如 200 个）时才整理，主线不等它。它能执行分类、归并、关联、抽象四种组织任务；做哪一种不在组装时固定，由派发来的任务决定：任务带着各自的输入、输出提案契约和提示词（来自 Prompt 管理）。它的产出是变更请求，由 Knowledge Runtime 校验后原子生效；它不自己生成实际差异，也不直接写最终状态。',
   32: 'Knowledge Control Plane 是人看语义层的面板：每个概念、节点和关系都显示它对应知识产出层的哪些字段，作为 evidence；它只管语义，不管任务：任务的推进和结束只归 Task Agents 组。人在回路中观测，不是审批关口：Agent 的判断直接生效，系统不等人；人发现问题时才干预（驳回错误归并、补充规则），这些干预由探针记录。',
   48: 'Task Agents 从 Knowledge Runtime 读取知识，用于问数、任务追踪和选择合适的任务派发。每个 harness 有自己的记忆，可以连续问数；是否派发、派几个，由它按当前情况和可用的 Worker 判断。派发前最多问数多少轮，在组件管理里配置（例如 200 轮）。第 1 轮的任务全部完成后，它要先等 Semantic Agents 首次构建完语义层，才能进入第 2 轮问数。派发出去的任务，Worker 做完要回来汇报工作总结，由 Task Agents 验收：做够了才放行写入知识产出层，不够就退回补做。',
   49: 'Producer 在打包时将人类行为记录封装为 Skills，随后交给人决定是否产出可移植包。',
   52: '外部测试集按任务类型组织，任务类型必填。每个测试任务包带来自己的执行环境：数据源目录与字段字典、查询接口、弹性计算配额、访问权限和任务参数。组装出的 Agent 不内置这些。',
   57: '人类行为记录层是一个探针：记录人在 Agent 行为追踪和 Knowledge Control Plane 上的观察与纠正，不干扰它们。',
+  62: 'Knowledge Runner 在 Knowledge Runtime 一侧调度语义组织：按触发启动一次 Semantic Run，把要组织的对象分层交给 Semantic Agents，层与层之间按实际生效的变化决定继续还是退出，受层数、轮数、时间和 Token 等上限约束。它不做语义判断，执行复用 Agent Runtime。',
+  63: 'Semantic Change Log 是 Knowledge Runtime 下的逻辑组件，记录语义层的变化：Semantic Agents 和人工纠正提交的变更请求、每次原子提交前后比对出的实际 Diff，以及二者的关联和对应的版本。它不是语义层的核心对象，也不属于知识产出层，不会被当作知识再拿去组织；它为下一轮组织提供增量上下文。',
 }
 
 export const modules = Object.fromEntries(regions.flatMap((region) =>
@@ -123,7 +128,7 @@ const relationSpecs = {
   18: ['knowledge', '生成各自产出', '中间各个 Worker 运行组分别对应各自的知识产出。任务隔离派发：每个 Worker 的工作总结单独验收，谁通过谁就写入自己的产出位置，不等其他 Worker。'],
   30: ['oversight', '上报知识观测', '知识控制平面观察语义域、本体、节点和关系所在的语义知识对象。'],
   33: ['oversight', '发回知识纠正', '知识控制平面把纠正动作发回语义知识对象。'],
-  43: ['knowledge', '提交组织结果', 'Semantic Agents 把分类、归并、关联和抽象任务的结果写入语义知识，按它的判断直接生效，更新子 Index，必要时更新父 Index；人在知识控制平面观测，发现问题再纠正。'],
+  43: ['knowledge', '提交组织结果', 'Semantic Agents 把分类、归并、关联和抽象任务的结果作为变更请求提交给语义知识，经 Knowledge Runtime 校验后原子生效，更新子 Index，必要时更新父 Index；人在知识控制平面观测，发现问题再纠正。'],
   46: ['knowledge', '生成对应产出', '第 1 个 Worker 运行组对应自己的知识产出 Work 1。任务隔离派发：这个 Worker 的工作总结单独验收，一通过就写入自己的产出位置，不等其他 Worker。'],
   47: ['task', '派发测试任务', 'Task Agents 在 Worker 运行组中选择合适的运行组，把任务派发给它。任务隔离派发，一个 Worker 一题，并发执行。派发和汇报是双向的：派出去之后，Worker 要回来汇报工作总结。'],
   72: ['task', '汇报工作总结', '每个 Worker 做完就单独向 Task Agents 汇报，不等其他 Worker：执行了哪些查询、覆盖了哪些主体和期间、没覆盖什么、遇到什么问题，连同结果摘要。Task Agents 逐份验收，做够了就放行，这个 Worker 写入自己的产出位置；不够只退回这一份补做，其他 Worker 不受影响。做得好不好由 Task Agents 判断，不由 Worker 自己决定。'],
@@ -131,7 +136,7 @@ const relationSpecs = {
   51: ['task', '提交外部测试任务', '不同类型的外部测试任务通过 Task Board 进入系统。'],
   54: ['knowledge', '回流知识', 'Semantic Agents 执行组织任务时，从 Knowledge Runtime 读取已批准的 Ontology、Semantic Index 和 Taxonomy 作为依据。首次构建时 Knowledge Runtime 还是空的，Ontology 由 Semantic Agents 依据首轮产出起草并直接生效，回流从之后的旁路整理开始。'],
   68: ['knowledge', '触发旁路整理', '第 1 轮所有 Worker 都完成任务、都验收写入（含返工）后，节点一次交给 Semantic Agents 构建语义层；Task Agents 进入第 2 轮前等它完成。之后不再逐轮交：定时（如每 6 小时）或新增节点达到阈值（如 200 个）时，批量交给它旁路整理，连同证据引用、初始分类提案和不确定性。主线不等待整理完成。'],
-  70: ['knowledge', '触发递归组织', '语义知识的 Index 状态按事件和阈值创建下一轮组织任务：新增节点达到阈值、未分类节点积累、重复候选增多、提出新概念、Index 较大变化、证据来源更新、发现跨域关系。任务分四种类型，同一个 Semantic Agent 都能执行。满足终止条件即停止：Schema 完整、主要节点已分类且未解决项有记录、重要关系已验证、语义范围可稳定描述、没有重大冲突、没有产生需要继续拆分的新结构。', [
+  70: ['knowledge', '触发递归组织', '语义知识的 Index 状态按事件和阈值创建下一轮组织任务：新增节点达到阈值、未分类节点积累、重复候选增多、提出新概念、Index 较大变化、证据来源更新、发现跨域关系。任务分四种类型，同一个 Semantic Agent 都能执行。满足终止条件即停止：Schema 完整、主要节点已分类且未解决项有记录、重要关系已验证、语义范围可稳定描述、没有重大冲突、没有产生需要继续拆分的新结构。Semantic Agents 以 Semantic Change Log 里的实际差异作为增量上下文。', [
     { name: 'Classification · 分类', detail: '把候选节点映射到现有语义空间（Domain、Taxonomy、Concept）。不匹配时可提出新概念，但不能直接修改 Ontology。' },
     { name: 'Consolidation · 归并', detail: '处理重复、同义、矛盾和过于细碎的节点。相似不代表相同：保留来源与证据，用 equivalent_to、supports 等关系连接，而不是直接删除。' },
     { name: 'Relationship · 关联', detail: '识别节点之间的关系（supports、contradicts、depends_on、governed_by 等），关系可以跨 Domain，独立建模。' },
@@ -141,6 +146,9 @@ const relationSpecs = {
   59: ['package', '探针记录人工观察与纠正', '人类行为记录层以探针方式记录人在 Agent 行为追踪上的观察与纠正，不干扰追踪和纠正本身。'],
   61: ['package', '探针记录人工观察与纠正', '人类行为记录层以探针方式记录人在 Knowledge Control Plane 上的观察与纠正，不干扰观测和纠正本身。'],
   56: ['package', '提交 Skills 供人工决定', 'Producer 封装 Skills 后提交给人，由人决定是否按外部测试任务类型产出可移植包。'],
+  64: ['knowledge', '记录实际差异', '每次原子提交时，Knowledge Runtime 比对提交前后的语义状态，客观生成实际 Diff，连同对应的变更请求和版本记入 Semantic Change Log。失败或没有实际变化的请求只记结果，不生成 Diff 和版本。'],
+  65: ['knowledge', '提供增量上下文', 'Semantic Change Log 把历次实际差异交给 Semantic Agents 作为增量上下文，用来确定下一轮受影响的对象和任务范围；变更日志本身不被当作知识再组织。'],
+  66: ['knowledge', '调度语义组织', 'Knowledge Runner 启动一次 Semantic Run，把要组织的对象分层交给 Semantic Agents；一层结束时按实际生效的变化决定下一层，或者以完成、等待、强制退出结束。'],
 }
 
 // Every relation: [id, from, to, markers]. An endpoint is an object, or a group as a whole (an
@@ -175,6 +183,9 @@ const routes = [
   ['61', '32', '57', { probe: true }],
   ['68', 'production-layer', '39'],
   ['70', '42', '39'],
+  ['64', '42', '63'],
+  ['65', '63', '39'],
+  ['66', '62', '39'],
   ['72', 'worker-groups', '48'],
 ]
 
