@@ -40,9 +40,30 @@ function addProgress(tag, percent) {
   tag.append(meter)
 }
 
+// The details a selected object's label opens into: [label, value] rows.
+function detailOf(rows) {
+  const box = document.createElement('span')
+  box.className = 'scene-detail'
+  for (const [label, value] of rows) {
+    const row = document.createElement('span')
+    const name = document.createElement('span')
+    name.textContent = label
+    const amount = document.createElement('b')
+    amount.textContent = value
+    row.append(name, amount)
+    box.append(row)
+  }
+  return box
+}
+
 // progress, when given, says how far each object and domain is: progress.object(id) and progress.scope(id)
-// return a percentage, which its label shows.
+// return a percentage, which its label shows, progress.detail(id) the rows a selected object's label opens
+// into, and progress.extra objects the architecture does not have yet, by id, each placed like an object
+// of map.js.
 function mountScene(host, onSelect, progress) {
+  const extra = progress?.extra ?? {}
+  const nodes = { ...modules, ...extra }
+  const placeOf = (id) => places[id] ?? extra[id]
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   renderer.domElement.setAttribute('aria-label', '可旋转的 3D 架构视图')
@@ -106,7 +127,7 @@ function mountScene(host, onSelect, progress) {
   }
 
   const nodeViews = new Map()
-  for (const module of Object.values(modules)) {
+  for (const module of Object.values(nodes)) {
     const isAnchor = anchors.has(module.id)
     const isComponent = module.kind === '组件对象'
     const width = isComponent ? 1.72 : wideNodes.has(module.id) ? 3.45 : isAnchor ? 2.75 : 2.25
@@ -177,15 +198,20 @@ function mountScene(host, onSelect, progress) {
     const compareRuntimes = ['all', 'agents', 'knowledge'].includes(scope)
     for (const [id, { solid, border, button, label }] of nodeViews) {
       const endpoint = endpoints.has(id)
-      const isRuntimeModule = modules[id].region === 'agents' || modules[id].region === 'knowledge'
-      const isComponent = modules[id].kind === '组件对象'
-      const visible = endpoint || relevant?.has(id) || anchors.has(id) || isComponent || (compareRuntimes && isRuntimeModule)
+      const isRuntimeModule = nodes[id].region === 'agents' || nodes[id].region === 'knowledge'
+      const isComponent = nodes[id].kind === '组件对象'
+      // Showing progress, every object stays labelled, so a neighbour can be chosen where the view has moved to.
+      const visible = Boolean(progress) || endpoint || relevant?.has(id) || anchors.has(id) || isComponent || (compareRuntimes && isRuntimeModule)
       label.visible = visible
       button.tabIndex = visible ? 0 : -1
       button.classList.toggle('endpoint', endpoint)
       button.classList.toggle('scoped', Boolean(relevant?.has(id)))
       solid.material.color.set(endpoint ? '#8a751b' : relevant?.has(id) ? '#3a3320' : black)
       border.material.color.set(endpoint ? yellow : relevant?.has(id) ? '#b8a348' : '#74705e')
+      if (progress) {
+        button.querySelector('.scene-detail')?.remove()
+        if (id === scope) button.append(detailOf(progress.detail(id)))
+      }
     }
     for (const [id, { solid, border }] of decks) {
       const active = scope === id || endpoints.has(id)
@@ -238,7 +264,7 @@ function mountScene(host, onSelect, progress) {
     if (focus) {
       const ids = relation ? [relation.from, relation.to] : [...(modulesInScope(scope) ?? [])]
       if (ids.length) {
-        const box = new THREE.Box3().setFromPoints(ids.map((id) => new THREE.Vector3(...places[id].position)))
+        const box = new THREE.Box3().setFromPoints(ids.map((id) => new THREE.Vector3(...placeOf(id).position)))
         box.getCenter(target)
         zoom = Math.min(2, 19 / (box.getSize(new THREE.Vector3()).length() + 6))
       }
@@ -301,7 +327,11 @@ export function ArchitectureScene({ scope, relation, onSelect, onClear, progress
     }
   }, [onSelect, progress])
 
-  useEffect(() => scene.current?.setSelection(scope, relation), [scope, relation])
+  useEffect(() => {
+    scene.current?.setSelection(scope, relation)
+    // Showing progress, the view moves to what is chosen, so its details can be read there.
+    if (progress) scene.current?.setView(scope === 'all' && !relation ? 'overview' : 'focus', scope, relation)
+  }, [scope, relation, progress])
 
   return (
     <section className="viewport" aria-label="3D 架构场景">

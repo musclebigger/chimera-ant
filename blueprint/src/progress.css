@@ -60,3 +60,19 @@
   .progress-side { height: auto; }
   .progress-lists { max-height: 540px; }
 }
+
+/* The details a selected object's label opens into, read where the view has moved to. */
+.scene-detail { display: grid; gap: 1px; margin-top: 4px; padding-top: 4px; border-top: 1px solid #6b6650; min-width: 170px; text-align: left; }
+.scene-detail > span { display: flex; justify-content: space-between; gap: 10px; font-size: 9px; color: #d9d4bd; }
+.scene-detail b { color: var(--accent); font-weight: 600; }
+
+.progress-item[data-proposed] { border-style: dashed; }
+.progress-section a { color: #f4f3ef; text-decoration: none; }
+.progress-section a:hover { color: var(--accent); text-decoration: underline; }
+.progress-empty { color: var(--muted); font-size: 11px; margin: 0 0 6px; }
+
+/* A label turns yellow when hovered or at the end of the chosen relation: its progress and details turn dark with it. */
+.scene-node:hover .scene-progress, .scene-node.endpoint .scene-progress,
+.scene-node:hover .scene-detail > span, .scene-node.endpoint .scene-detail > span,
+.scene-node:hover .scene-detail b, .scene-node.endpoint .scene-detail b { color: #141414; }
+.scene-node:hover .scene-detail, .scene-node.endpoint .scene-detail { border-top-color: #141414; }

@@ -1,18 +1,34 @@
 import { useCallback, useState } from 'react'
 import { ArchitectureScene } from './ArchitectureScene'
-import { connections, covers, groups, modules, places, regions } from './map'
-import { asOf, basis, objects, objectsIn, relations, scopeProgress, statuses } from './implementation.js'
+import { connections, covers, groups, places, regions } from './map'
+import {
+  asOf, basis, extraObjects, issueBase, issuesOf, objectInfo, objects, objectsIn, relations, scopeProgress, statuses,
+} from './implementation.js'
 import './progress.css'
 
 const order = Object.keys(statuses)
 const scopeList = [...regions, ...groups]
 const topRegions = regions.filter(({ id }) => !regions.some(({ contains }) => contains?.includes(id)))
-const allObjects = Object.keys(modules)
+const allObjects = Object.keys(objects)
 
-// What the scene shows on each label.
+// The share done of one group of items.
+function percentOf(items) {
+  const score = items.reduce((n, [, status]) => n + statuses[status].weight, 0)
+  return Math.round((score / items.length) * 100)
+}
+
+// What the scene shows: each label's progress, and the rows a selected object's label opens into.
 const sceneProgress = {
   object: (id) => objects[id].percent,
   scope: (id) => scopeProgress(objectsIn(id)).percent,
+  detail: (id) => {
+    const linked = issuesOf(id)
+    return [
+      ...objects[id].sections.map(([title, items]) => [title, `${percentOf(items)}%`]),
+      ...(linked.length ? [['关联 issue', linked.map(({ number }) => `#${number}`).join(' ')]] : []),
+    ]
+  },
+  extra: extraObjects,
 }
 
 function Badge({ status }) {
@@ -40,8 +56,8 @@ function trail(id) {
   const out = []
   let at = id
   for (;;) {
-    const parent = modules[at]
-      ? groups.find(({ nodes }) => nodes.includes(at)) ?? regions.find(({ id: r }) => r === modules[at].region)
+    const parent = objectInfo(at)
+      ? groups.find(({ nodes }) => nodes.includes(at)) ?? regions.find(({ id: r }) => r === objectInfo(at).region)
       : groups.some(({ id: g }) => g === at)
         ? regions.find(({ groups: gs }) => gs?.some(({ id: g }) => g === at))
         : regions.find(({ contains }) => contains?.includes(at))
@@ -65,14 +81,16 @@ function ScopeRow({ id, choose }) {
 
 function ObjectRow({ id, choose }) {
   const { percent, counts, total } = objects[id]
+  const info = objectInfo(id)
+  const linked = issuesOf(id).length
   return (
-    <button type="button" className="progress-item" onClick={() => choose(id)}>
+    <button type="button" className="progress-item" data-proposed={id in extraObjects || undefined} onClick={() => choose(id)}>
       <div className="progress-row">
-        <strong>{modules[id].name}</strong>
+        <strong>{info.name}</strong>
         <span className="progress-percent">{percent}%</span>
       </div>
       <Bar percent={percent} />
-      <span>{modules[id].kind} · 已实现 {counts.done} · 部分 {counts.partial} · 未开始 {counts.todo} / {total} 项</span>
+      <span>{info.kind} · 已实现 {counts.done} · 部分 {counts.partial} · 未开始 {counts.todo} / {total} 项{linked > 0 && ` · ${linked} 个 issue`}</span>
     </button>
   )
 }
@@ -100,7 +118,8 @@ function Overview({ choose }) {
 function ScopeView({ id, choose }) {
   const scope = scopeList.find((s) => s.id === id)
   const grouped = new Set((scope.groups ?? []).flatMap(({ nodes }) => nodes))
-  const loose = scope.nodes.filter((node) => !grouped.has(node))
+  const proposed = Object.values(extraObjects).filter(({ region }) => region === id).map(({ id: extra }) => extra)
+  const loose = [...scope.nodes.filter((node) => !grouped.has(node)), ...proposed]
   return (
     <>
       <section className="progress-head">
@@ -132,17 +151,20 @@ function ScopeView({ id, choose }) {
 
 function ObjectView({ id, active, setActive }) {
   const { sections, ...progress } = objects[id]
+  const info = objectInfo(id)
+  const linked = issuesOf(id)
   const related = connections.filter(({ from, to }) => covers(new Set([id]), from) || covers(new Set([id]), to))
   return (
     <>
       <section className="progress-head">
-        <h3>{modules[id].name}</h3>
-        <span className="progress-kind">{modules[id].kind}</span>
+        <h3>{info.name}</h3>
+        <span className="progress-kind">{info.kind}</span>
+        {info.note && <span className="progress-kind">{info.note}</span>}
         <Summary progress={progress} />
       </section>
       <div className="progress-lists">
         {sections.map(([title, items]) => {
-          const part = scopeProgressOf(items)
+          const part = percentOf(items)
           return (
             <section key={title} className="progress-section">
               <h4><span>{title}</span><span>{part}%</span></h4>
@@ -157,6 +179,21 @@ function ObjectView({ id, active, setActive }) {
             </section>
           )
         })}
+        <section className="progress-section" aria-label="关联 issue">
+          <h4><span>关联 issue（功能需求，不计入百分比）</span><span>{linked.length} 个</span></h4>
+          {linked.length === 0 && <p className="progress-empty">还没有 issue 涉及这个组件。</p>}
+          <ul>
+            {linked.map(({ number, title, priority, role, state }) => (
+              <li key={number} data-status="todo">
+                <div className="progress-row">
+                  <a href={issueBase + number} target="_blank" rel="noreferrer">#{number} {title}</a>
+                  <span className="progress-badge" style={{ '--c': '#8d8a7f' }}>{state === 'open' ? '未关闭' : '已关闭'}</span>
+                </div>
+                <small>{role} · {priority}</small>
+              </li>
+            ))}
+          </ul>
+        </section>
         <section className="progress-section">
           <h4><span>关联关系</span><span>{related.length} 条</span></h4>
           {related.map((relation) => {
@@ -182,11 +219,6 @@ function ObjectView({ id, active, setActive }) {
   )
 }
 
-function scopeProgressOf(items) {
-  const score = items.reduce((n, [, status]) => n + statuses[status].weight, 0)
-  return Math.round((score / items.length) * 100)
-}
-
 function ProgressPanel({ scope, choose, active, setActive }) {
   const crumbs = scope === 'all' ? [] : [...trail(scope), scope]
   return (
@@ -200,19 +232,20 @@ function ProgressPanel({ scope, choose, active, setActive }) {
         {crumbs.map((id) => (
           <span key={id}>
             <span aria-hidden="true">›</span>
-            <button type="button" onClick={() => choose(id)} disabled={id === scope}>{places[id]?.name ?? scopeList.find((s) => s.id === id).name}</button>
+            <button type="button" onClick={() => choose(id)} disabled={id === scope}>{objectInfo(id)?.name ?? scopeList.find((s) => s.id === id).name}</button>
           </span>
         ))}
       </nav>
       {scope === 'all' ? <Overview choose={choose} />
-        : modules[scope] ? <ObjectView key={scope} id={scope} active={active} setActive={setActive} />
+        : objectInfo(scope) ? <ObjectView key={scope} id={scope} active={active} setActive={setActive} />
           : <ScopeView key={scope} id={scope} choose={choose} />}
     </aside>
   )
 }
 
-// The architecture space with how far the code is along it: every domain and object shows its progress,
-// and the panel opens a domain into its objects, and an object into its items.
+// The architecture space with how far the code is along it: every domain and object shows its progress.
+// Choosing one moves the view to it and opens it: a domain into its objects, an object into its items and
+// the issues that concern it.
 export function ProjectApp() {
   const [scope, setScope] = useState('all')
   const [active, setActive] = useState(null)

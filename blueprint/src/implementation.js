@@ -228,8 +228,7 @@ const objectProgress = {
       ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'todo', ''],
     ]],
     ['纠正', [
-      ['发回纠正动作', 'todo', '目前只能取消。'],
-      ['纠正写进 Agent 记忆', 'todo', ''],
+      ['发回纠正动作', 'todo', '目前只能取消；纠正写进记忆归 Agent harness。'],
     ]],
   ],
   32: [
@@ -269,6 +268,80 @@ const objectProgress = {
     ]],
   ],
 }
+
+// Objects the issues propose and the architecture does not have yet. They are shown at /project only, in
+// the domain the issues place them, and say so; map.js is not changed for them.
+export const extraObjects = {
+  'knowledge-runner': {
+    id: 'knowledge-runner', name: 'Knowledge Runner', region: 'knowledge', position: [3.1, 0.2, -0.45],
+    kind: 'Issue 提议 · 蓝图未收录', note: '17 个 issue 都提到它；#18 建议放在 Knowledge Runtime 一侧，归属待架构评审。',
+  },
+  'semantic-change-log': {
+    id: 'semantic-change-log', name: 'Semantic Change Log', region: 'knowledge', position: [6.4, 0.2, -4.6],
+    kind: 'Issue 提议 · 蓝图未收录', note: '#18 提议的 Knowledge Runtime 下的逻辑组件，归属待架构评审。',
+  },
+}
+
+objectProgress['knowledge-runner'] = [
+  ['外层调度', [
+    ['首次构建触发：首轮验收完成、Work 已持久化后触发', 'todo', '#9'],
+    ['旁路整理：定时或达量触发，合并重复触发', 'todo', '#10'],
+    ['人工纠正：语义 Agent 运行中随最新版本嵌入；非运行时作为触发事件', 'todo', '和产品讨论已定，issue 里还没有写（#8、#10、#13 待补）。'],
+  ]],
+  ['内层递归', [
+    ['按 Index 状态继续创建组织任务', 'todo', '#8'],
+    ['资源上限、重复与无进展检测、确定性退出', 'todo', '#8'],
+  ]],
+  ['组织任务', [
+    ['四类组织任务的派发与生命周期', 'todo', '#6'],
+    ['纠正后调度修复任务、创建重新验证任务', 'todo', '#13、#14'],
+  ]],
+  ['运行事实', [
+    ['稳定的 Run ID 与运行状态', 'todo', '#15、#16、#19'],
+    ['记录每次运行绑定的语义版本', 'todo', '#11'],
+    ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
+  ]],
+]
+objectProgress['semantic-change-log'] = [
+  ['记录', [
+    ['记录 Semantic Agent 提交的变更请求', 'todo', '#18'],
+    ['记录原子提交前后比对出的实际 Diff', 'todo', '#18'],
+    ['记录人工纠正', 'todo', '#13、#18'],
+  ]],
+  ['被消费', [
+    ['作为下一轮递归组织的增量上下文', 'todo', '#8、#18'],
+    ['供 KCP 按运行、对象、变更类型观测', 'todo', '#12、#18'],
+  ]],
+]
+
+// The open feature issues, and the part each plays for the objects it concerns.
+export const issueBase = 'https://github.com/musclebigger/chimera-ant/issues/'
+const KR = 'knowledge-runner'
+const SCL = 'semantic-change-log'
+// The same part for each of the three Work outputs.
+const toWorks = (role) => ({ 45: role, 29: role, 28: role })
+export const issues = [
+  [3, '六类语义对象模型与存储', 'P0 · MVP', { 42: '六类对象的模型与存储', ...toWorks('知识产出层的持久化'), 9: '数据底座' }],
+  [4, 'Index 组织状态管理', 'P0 · MVP', { 42: 'Index 只存组织状态', 39: '决定组织结构与状态更新', [KR]: '消费 Index 状态用于调度' }],
+  [5, 'Evidence 字段级追溯存储', 'P0 · MVP', { 42: 'Evidence 与追溯存储', ...toWorks('被追溯的产出字段') }],
+  [6, '四类语义组织任务执行', 'P0 · MVP', { 39: '分类、归并、关联、抽象的语义判断', [KR]: '组织任务的契约与生命周期' }],
+  [7, 'Ontology 起草与版本化生效', 'P0 · MVP', { 39: 'Ontology 起草与演化判断', 42: 'Ontology 版本与原子发布' }],
+  [8, '递归组织与终止判定', 'P0 · MVP（高级策略 P1）', { [KR]: '内层递归控制与确定性退出', 39: '判断语义上是否继续' }],
+  [9, '首次语义层构建触发', 'P0 · MVP', { [KR]: '首次构建触发与幂等', 48: '确认首轮验收，等待构建完成', 9: '确认 Work 已持久化' }],
+  [10, '旁路语义整理调度', 'P0 · MVP', { [KR]: '旁路调度、批次领取、触发合并' }],
+  [11, '语义层版本快照', 'P0 · MVP（历史浏览 P1）', { 9: '原子发布与一致性读取', 42: 'Semantic Version', 48: '问数时选用版本', [KR]: '记录运行绑定的版本' }],
+  [12, 'KCP 语义面板', 'P0 · MVP', { 32: '语义面板：概念、节点、关系与证据' }],
+  [13, '人工纠正交互与提交 API', 'P0 · MVP', { 32: '纠正交互与提交入口', 42: '校验与原子生效、正式纠正记录', [KR]: '调度纠正后的修复任务' }],
+  [14, '语义与字段双向追溯', 'P0 · MVP（多层分析 P1）', { 42: '依赖查询与影响识别', [KR]: '创建重新验证任务', 32: '影响清单展示与下钻' }],
+  [15, '人类行为探针记录', 'P0 · MVP（完整轨迹 P1）', { 57: '探针记录观察与纠正' }],
+  [16, '干预转 Skills 封装', 'P1 · 迭代二（占位）', { 49: '把干预记录封装成 Skills', 53: '人工决定与可移植包' }],
+  [17, '语义质量看板', 'P0 · 迭代二', { 32: '语义质量指标的定义、计算与展示' }],
+  [18, 'Semantic Diff 语义变更记录', 'P0 · MVP（待架构评审）', { [SCL]: '变更请求、实际 Diff 与纠正记录', 42: '原子提交并生成 Diff', 39: '提交变更请求', 32: '观测差异、发起纠正', [KR]: '运行协调，提供 Run ID' }],
+  [19, '语义质量指标数据接口', 'P0 · MVP', { [KR]: '运行事实接口', 9: '知识事实接口' }],
+].map(([number, title, priority, roles]) => ({ number, title, priority, roles, state: 'open' }))
+
+// The issues of an object, with the part each plays for it.
+export const issuesOf = (id) => issues.filter(({ roles }) => id in roles).map((issue) => ({ ...issue, role: issue.roles[id] }))
 
 // Relations: [status, what exists, what is missing].
 const relationProgress = {
@@ -317,12 +390,16 @@ export const objects = Object.fromEntries(Object.entries(objectProgress).map(([i
 
 export const relations = Object.fromEntries(Object.entries(relationProgress).map(([id, [status, done, gap]]) => [id, { status, done, gap }]))
 
-// A domain or group's objects, those of the domains it contains included.
+// An object of the architecture, or one the issues propose.
+export const objectInfo = (id) => modules[id] ?? extraObjects[id]
+
+// A domain or group's objects, those of the domains it contains and those the issues place in it included.
 const scopeList = [...regions, ...groups]
 export function objectsIn(id) {
   const scope = scopeList.find((s) => s.id === id)
   if (!scope) return []
-  return [...scope.nodes, ...(scope.contains ?? []).flatMap(objectsIn)]
+  const proposed = Object.values(extraObjects).filter(({ region }) => region === id).map(({ id: extra }) => extra)
+  return [...scope.nodes, ...proposed, ...(scope.contains ?? []).flatMap(objectsIn)]
 }
 
 // A domain's progress: the items of all its objects.
@@ -338,7 +415,12 @@ function coverExactly(what, expected, given) {
     throw new Error(`${what}: no progress for [${missing}]; progress for [${stale}], which the blueprint lacks.`)
   }
 }
-coverExactly('Objects', Object.keys(modules), Object.keys(objectProgress))
+coverExactly('Objects', [...Object.keys(modules), ...Object.keys(extraObjects)], Object.keys(objectProgress))
+for (const { number, roles } of issues) {
+  for (const id of Object.keys(roles)) {
+    if (!objectInfo(id)) throw new Error(`Issue #${number} concerns ${id}, which neither the architecture nor the proposals have.`)
+  }
+}
 coverExactly('Relations', connections.map(({ id }) => id), Object.keys(relationProgress))
 for (const [id, { sections }] of Object.entries(objects)) {
   for (const [section, list] of sections) {
