@@ -97,7 +97,10 @@ type Knowledge interface {
 	// Outcome returns what the commits of the given run made take effect
 	// since the semantic version since, and what that calls for.
 	Outcome(ctx context.Context, run, since string) (Outcome, error)
-	// SaveRun keeps the run's record, replacing the one kept before.
+	// SaveRun keeps the run's record, replacing the one kept before only if
+	// the record is newer (RunRecord.Newer); otherwise it keeps the one kept
+	// and fails with an error that wraps ErrStaleRecord. A write that comes
+	// late, or from an earlier attempt at the run, must never undo a newer one.
 	SaveRun(ctx context.Context, r RunRecord) error
 	// LoadRun returns the record kept for the run with the given ID, and
 	// whether there is one.
@@ -129,6 +132,10 @@ type Space interface {
 	// limits, and with ctx's cause if ctx ends first.
 	Organize(ctx context.Context, run string, first Scope, limits Limits, idle func(context.Context, Usage) (*Scope, error)) (Usage, error)
 }
+
+// ErrStaleRecord is wrapped by the error of Knowledge.SaveRun given a record
+// not newer than the one kept.
+var ErrStaleRecord = errors.New("runner: a newer record of the run is kept")
 
 // ErrRoundsExhausted and ErrTokensExhausted are wrapped by the error of a
 // Space that used up the rounds, or the tokens, it was given.

@@ -40,11 +40,16 @@ func (k *knowledge) Outcome(_ context.Context, run, since string) (Outcome, erro
 	return out, nil
 }
 
+// SaveRun keeps r only if it is newer than the record kept, as
+// Knowledge.SaveRun must.
 func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if len(k.saved)+1 == k.failSave {
 		return errors.New("disk full")
+	}
+	if kept, ok := k.records[r.ID]; ok && !r.Newer(kept) {
+		return fmt.Errorf("run %s, generation %d revision %d: %w", r.ID, r.Generation, r.Revision, ErrStaleRecord)
 	}
 	k.saved = append(k.saved, r)
 	if k.records == nil {
@@ -471,4 +476,53 @@ type stuckLoad struct{ *stuck }
 func (s stuckLoad) LoadRun(context.Context, string) (RunRecord, bool, error) {
 	<-s.release
 	return RunRecord{}, false, nil
+}
+
+// late is a Knowledge Runtime whose first SaveRun lands only after delay,
+// heeding no context, and reports on landed what it returned.
+type late struct {
+	*knowledge
+	delay  time.Duration
+	saves  int
+	landed chan error
+}
+
+func (l *late) SaveRun(ctx context.Context, r RunRecord) error {
+	l.knowledge.mu.Lock()
+	l.saves++
+	first := l.saves == 1
+	l.knowledge.mu.Unlock()
+	if !first {
+		return l.knowledge.SaveRun(ctx, r)
+	}
+	time.Sleep(l.delay)
+	err := l.knowledge.SaveRun(ctx, r)
+	l.landed <- err
+	return err
+}
+
+// TestALateWriteDoesNotUndoANewerRecord: the first save of a run gets no
+// answer in time, so the attempt fails; the run is started again and
+// completes; then the first save lands, late. It must not take the kept
+// record back to running.
+func TestALateWriteDoesNotUndoANewerRecord(t *testing.T) {
+	l := &late{knowledge: &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "n1", "a")}}}},
+		delay: 300 * time.Millisecond, landed: make(chan error, 1)}
+	rn := newRunner(l.knowledge, &space{})
+	rn.Knowledge = l
+	rn.CallTimeout = 50 * time.Millisecond
+	if _, err := rn.Start(context.Background(), "r1", scope(item("n1", "new"))); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("first attempt: err = %v, want ErrRuntimeTimeout", err)
+	}
+	run, err := rn.Start(context.Background(), "r1", scope(item("n1", "new")))
+	if err != nil || run.State() != Completed {
+		t.Fatalf("second attempt: %v, %+v", err, run)
+	}
+	if err := <-l.landed; !errors.Is(err, ErrStaleRecord) {
+		t.Errorf("the late write: %v, want it refused as stale", err)
+	}
+	kept, ok, _ := l.LoadRun(context.Background(), "r1")
+	if !ok || kept.State != Completed || kept.Generation != run.Record().Generation {
+		t.Errorf("the kept record says %s, generation %d: the late write undid the completed run", kept.State, kept.Generation)
+	}
 }

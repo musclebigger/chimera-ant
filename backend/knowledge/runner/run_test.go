@@ -153,6 +153,59 @@ func TestRunGivesATaskAgainOnlyWhenItsInputChanged(t *testing.T) {
 	}
 }
 
+func TestNewRunGivesEachTaskOnce(t *testing.T) {
+	r := newRun(t, scope(todo("n1", "classify", "c1"), todo("n2", "relate", "c1"), todo("n1", "classify", "c2", "c1")))
+	if got := r.Layers()[0].Scope.Items; !sameItems(got, []Item{todo("n1", "classify", "c1", "c2"), todo("n2", "relate", "c1")}) {
+		t.Fatalf("the first layer was given %+v", got)
+	}
+}
+
+func TestRunKeepsEverySourceOfATaskGivenAgain(t *testing.T) {
+	r := newRun(t, scope(todo("n1", "classify", "c0")))
+	// A new change gives n1 again; an agent proposing it in the same layer is
+	// one of its sources too.
+	next := idle(t, r, Outcome{Version: "v2", Changes: []Change{chg("c5", "concept:refund", "a")},
+		Proposals: []Item{todo("n1", "classify", "proposal:P9")},
+		Impacts:   []Item{todo("n1", "classify", "c5")},
+	}, time.Minute)
+	if next == nil || !sameItems(next.Items, []Item{todo("n1", "classify", "c5", "proposal:P9")}) {
+		t.Fatalf("next = %+v, want n1 with both its new sources", next)
+	}
+	if d := r.Layers()[0].Decision; d.Merged != 1 || d.AlreadyOrganized != 0 {
+		t.Errorf("decision %+v", d)
+	}
+}
+
+func TestNewerOrdersTheRecordsOfARun(t *testing.T) {
+	rec := func(gen int64, rev int) RunRecord { return RunRecord{ID: "r1", Generation: gen, Revision: rev} }
+	for _, c := range []struct {
+		rec, kept RunRecord
+		newer     bool
+	}{
+		{rec(1, 2), rec(1, 1), true},
+		{rec(1, 1), rec(1, 1), false},
+		{rec(1, 1), rec(1, 2), false},
+		{rec(2, 1), rec(1, 9), true},
+		{rec(1, 9), rec(2, 1), false},
+	} {
+		if got := c.rec.Newer(c.kept); got != c.newer {
+			t.Errorf("%d/%d newer than %d/%d: %v", c.rec.Generation, c.rec.Revision, c.kept.Generation, c.kept.Revision, got)
+		}
+	}
+	// Each record a run gives to keep is newer than the one before, and a run
+	// taken up from its record goes on from there.
+	r := newRun(t, scope(item("n1", "new")))
+	first := r.toKeep()
+	second := r.toKeep()
+	again, err := RestoreRun(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Newer(first) || !again.toKeep().Newer(second) {
+		t.Error("records given to keep are not newer one after another")
+	}
+}
+
 func TestRunOrganizesWhatACorrectionAffects(t *testing.T) {
 	r := newRun(t, scope(item("n1", "new")))
 	// A person corrected n4's concept while the run went on: the correction

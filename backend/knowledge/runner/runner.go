@@ -199,7 +199,7 @@ func (rn *Runner) outcome(ctx context.Context, run *Run) (Outcome, error) {
 }
 
 func (rn *Runner) save(ctx context.Context, run *Run) error {
-	rec := run.Record()
+	rec := run.toKeep()
 	_, err := bounded(ctx, rn.callTimeout(), func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, rn.Knowledge.SaveRun(ctx, rec)
 	})

@@ -33,14 +33,16 @@ var ErrNotRunning = errors.New("runner: the run is over")
 // which refuse what its state does not allow; Record gives the state to keep,
 // and RestoreRun takes it up again.
 type Run struct {
-	id       string
-	previous string
-	budget   Budget
-	started  time.Time
-	state    State
-	layers   []Layer
-	stalled  int // layers in a row without progress
-	exit     Exit
+	id         string
+	previous   string
+	generation int64 // when this attempt at the run began
+	revision   int   // how many times this attempt's record was given to keep
+	budget     Budget
+	started    time.Time
+	state      State
+	layers     []Layer
+	stalled    int // layers in a row without progress
+	exit       Exit
 
 	// Derived from the layers.
 	given       map[task]map[string]bool // the tasks given to a layer, with the causes they were given for
@@ -62,9 +64,9 @@ func NewRun(id, previous string, first Scope, version string, budget Budget, now
 	if err := budget.validate(); err != nil {
 		return nil, err
 	}
-	r := &Run{id: id, previous: previous, budget: budget, started: now, state: Running,
+	r := &Run{id: id, previous: previous, generation: now.UnixNano(), budget: budget, started: now, state: Running,
 		given: map[task]map[string]bool{}, seenChanges: map[string]bool{}}
-	r.open(first, version, now)
+	r.open(Scope{Whole: first.Whole, Items: merge(first.Items)}, version, now)
 	return r, nil
 }
 
@@ -243,47 +245,56 @@ func changeKey(c Change) string {
 }
 
 // toGive returns the tasks the outcome calls for that are to be given to the
-// next layer, each once with its causes, in the order they first come; how
-// many of what was called for were merged into a task called for by another
-// source; and how many were left out, a task given before whose input had
-// not changed.
+// next layer, each once, in the order they first come; how many of what was
+// called for were merged into a task called for by another source too; and
+// how many were left out, a task given before whose input had not changed.
+//
+// Whether a task is given and which causes it keeps are decided apart: a task
+// never given is given; a task given before is given again only if a change
+// or a signal not seen before calls for it. A task that is given keeps every
+// cause not seen before, proposals included.
 func (r *Run) toGive(out Outcome) (items []Item, merged, already int) {
+	type calls struct {
+		n       int      // how many items called for the task
+		fresh   []string // the causes not seen before, in order
+		changed bool     // whether a change or a signal not seen before is among them
+	}
 	var order []task
-	causes := map[task][]string{}
-	consider := func(i Item, changesInput bool) {
+	byTask := map[task]*calls{}
+	note := func(i Item, changesInput bool) {
 		k := taskOf(i)
-		var fresh []string
-		for _, c := range i.Causes {
-			if !r.given[k][c] && !slices.Contains(fresh, c) {
-				fresh = append(fresh, c)
-			}
-		}
-		if _, before := r.given[k]; before && (!changesInput || len(fresh) == 0) {
-			already++
-			return
-		}
-		if _, ok := causes[k]; ok {
-			merged++
-		} else {
+		c := byTask[k]
+		if c == nil {
+			c = &calls{}
+			byTask[k] = c
 			order = append(order, k)
 		}
-		for _, c := range fresh {
-			if !slices.Contains(causes[k], c) {
-				causes[k] = append(causes[k], c)
+		c.n++
+		for _, cause := range i.Causes {
+			if r.given[k][cause] || slices.Contains(c.fresh, cause) {
+				continue
 			}
+			c.fresh = append(c.fresh, cause)
+			c.changed = c.changed || changesInput
 		}
 	}
 	for _, i := range out.Impacts {
-		consider(i, true)
+		note(i, true)
 	}
 	for _, i := range out.Signals {
-		consider(i, true)
+		note(i, true)
 	}
 	for _, i := range out.Proposals {
-		consider(i, false)
+		note(i, false)
 	}
 	for _, k := range order {
-		items = append(items, Item{Object: k.object, Task: k.task, Causes: causes[k]})
+		c := byTask[k]
+		if _, before := r.given[k]; before && !c.changed {
+			already += c.n
+			continue
+		}
+		merged += c.n - 1
+		items = append(items, Item{Object: k.object, Task: k.task, Causes: c.fresh})
 	}
 	return items, merged, already
 }
@@ -314,18 +325,39 @@ func merge(items []Item) []Item {
 type RunRecord struct {
 	ID       string
 	Previous string
-	Budget   Budget
-	Started  time.Time
-	State    State
-	Layers   []Layer
-	Stalled  int
-	Exit     Exit
+	// Generation and Revision order the records of a run: an attempt at the
+	// run has its own generation, later than the attempts before, and each
+	// record it gives to keep a revision higher than the last.
+	Generation int64
+	Revision   int
+	Budget     Budget
+	Started    time.Time
+	State      State
+	Layers     []Layer
+	Stalled    int
+	Exit       Exit
 }
 
-// Record returns the run's state, to keep.
+// Record returns the run's state as last given to keep.
 func (r *Run) Record() RunRecord {
-	return RunRecord{ID: r.id, Previous: r.previous, Budget: r.budget, Started: r.started, State: r.state,
+	return RunRecord{ID: r.id, Previous: r.previous, Generation: r.generation, Revision: r.revision,
+		Budget: r.budget, Started: r.started, State: r.state,
 		Layers: slices.Clone(r.layers), Stalled: r.stalled, Exit: r.exit}
+}
+
+// toKeep returns the run's state to give to keep, as a new revision.
+func (r *Run) toKeep() RunRecord {
+	r.revision++
+	return r.Record()
+}
+
+// Newer reports whether rec is newer than kept, a record of the same run:
+// from a later attempt at it, or a later revision of the same attempt.
+func (rec RunRecord) Newer(kept RunRecord) bool {
+	if rec.Generation != kept.Generation {
+		return rec.Generation > kept.Generation
+	}
+	return rec.Revision > kept.Revision
 }
 
 // RestoreRun takes up a run from its record.
@@ -351,7 +383,8 @@ func RestoreRun(rec RunRecord) (*Run, error) {
 	default:
 		return nil, fmt.Errorf("runner: unknown state %q", rec.State)
 	}
-	r := &Run{id: rec.ID, previous: rec.Previous, budget: rec.Budget, started: rec.Started, state: rec.State,
+	r := &Run{id: rec.ID, previous: rec.Previous, generation: rec.Generation, revision: rec.Revision,
+		budget: rec.Budget, started: rec.Started, state: rec.State,
 		layers: slices.Clone(rec.Layers), stalled: rec.Stalled, exit: rec.Exit,
 		given: map[task]map[string]bool{}, seenChanges: map[string]bool{}}
 	for _, l := range r.layers {
