@@ -396,7 +396,7 @@ func TestBudgetStopsEndlessLoops(t *testing.T) {
 	s.agent("ping", func(int, string) string { return `<handoff to="pong">your turn</handoff>` })
 	s.agent("pong", func(int, string) string { return `<handoff to="ping">your turn</handoff>` })
 	_, err := s.run(collaboration.Team{Contacts: contacts("ping>pong", "pong>ping"), MaxRounds: 5}, "ping", "go")
-	if !errors.Is(err, collaboration.ErrFailed) || !strings.Contains(err.Error(), "budget of 5 rounds") {
+	if !errors.Is(err, collaboration.ErrFailed) || !errors.Is(err, collaboration.ErrOutOfRounds) || !strings.Contains(err.Error(), "budget of 5 rounds") {
 		t.Fatalf("error %v: want ErrFailed on the budget", err)
 	}
 	if n := len(s.rounds); n != 5 {

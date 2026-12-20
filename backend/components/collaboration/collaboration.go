@@ -150,6 +150,10 @@ const EventA2A = "a2a.status"
 // failed, the budget ran out, or nothing more could happen.
 var ErrFailed = errors.New("collaboration: failed")
 
+// ErrOutOfRounds is wrapped, along with ErrFailed, by the error of a
+// collaboration that used up its budget of rounds.
+var ErrOutOfRounds = errors.New("collaboration: out of rounds")
+
 // Run runs the collaboration with the given ID: input goes, as a message from
 // the user, to entry, and the team works on it, its rounds run through rounds,
 // until entry answers. Run returns that answer, whether entry completed the
@@ -338,7 +342,7 @@ func (c *conductor) halt(err error) error {
 func (c *conductor) start(s seat, input string) (string, error) {
 	budget := cmp.Or(c.team.MaxRounds, defaultMaxRounds)
 	if c.started >= budget {
-		return "", fmt.Errorf("%w: the collaboration used up its budget of %d rounds", ErrFailed, budget)
+		return "", fmt.Errorf("%w: %w: the collaboration used up its budget of %d rounds", ErrFailed, ErrOutOfRounds, budget)
 	}
 	st := c.seat(s)
 	id := fmt.Sprintf("%s/%s/%d", c.id, s, st.rounds)
