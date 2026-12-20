@@ -38,7 +38,7 @@ answer, err := runner.Collaborate(ctx, u, "c1", "lead", "用户的输入", runne
 
 ```sh
 go test -skip E2E ./...       # 用假 harness 和假 workspace 验证事件、失败不重试、取消、并发上限和写权限排队
-cp ../.env.example ../.env    # 在 backend/.env 里填好 base url、model、key
+cp ../../.env.example ../../.env    # 在 backend/.env 里填好 base url、model、key
 go test -run E2E -v .         # 真实的 Claude Code / Codex / pi 在本地 workspace 上协作
 ```
 

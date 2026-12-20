@@ -1,24 +1,24 @@
-go 1.26
+go 1.26.0
 
 use (
+	./agents/runner
 	./components/collaboration
+	./components/factory
 	./components/harness
 	./components/permission
 	./components/prompt
 	./components/workspace
-	./factory
 	./host
-	./runner
 )
 
 // The modules require each other at v0.0.0. Once an outside module is in the
 // build, Go resolves those requirements too, so they point here.
 replace (
 	collaboration v0.0.0 => ./components/collaboration
-	factory v0.0.0 => ./factory
+	factory v0.0.0 => ./components/factory
 	harness v0.0.0 => ./components/harness
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
-	runner v0.0.0 => ./runner
+	runner v0.0.0 => ./agents/runner
 	workspace v0.0.0 => ./components/workspace
 )

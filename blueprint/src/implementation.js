@@ -72,8 +72,8 @@ const objectProgress = {
       ['组装编辑界面', 'partial', 'frontend 有组装编辑和测试运行页面，但仍在调用已删除的部署、改动对比和数仓接口。'],
     ]],
     ['「组装 Agents」', [
-      ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/factory'],
-      ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/factory）'],
+      ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/components/factory'],
+      ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/components/factory）'],
       ['组装 Task Agents 空间', 'todo', ''],
       ['组装 Semantic Agents 空间', 'todo', ''],
       ['组装 Worker 运行组空间', 'todo', ''],
@@ -102,7 +102,7 @@ const objectProgress = {
     ['片段', [
       ['片段存储与增删改', 'done', 'backend/host/fragments.go'],
       ['按序拼接成 system prompt', 'done', 'backend/components/prompt'],
-      ['绑定到实例', 'done', 'backend/factory'],
+      ['绑定到实例', 'done', 'backend/components/factory'],
       ['发布时冻结片段内容', 'done', 'backend/host/assemble.go'],
     ]],
     ['按任务加载', [
@@ -140,9 +140,9 @@ const objectProgress = {
   ],
   7: [
     ['执行', [
-      ['执行一组 agent 的协作，逐轮调度', 'done', 'backend/runner'],
+      ['执行一组 agent 的协作，逐轮调度', 'done', 'backend/agents/runner'],
       ['并发上限', 'done', 'runner.Options.Concurrency'],
-      ['workspace 写权限互斥', 'done', 'backend/runner/locks.go'],
+      ['workspace 写权限互斥', 'done', 'backend/agents/runner/locks.go'],
       ['取消与超时', 'done', ''],
       ['测试运行：在 workspace 副本里跑，保留全过程', 'done', 'backend/host/testrun.go'],
     ]],
