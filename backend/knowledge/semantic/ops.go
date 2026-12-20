@@ -57,11 +57,13 @@ type Relate struct {
 }
 
 // AttachEvidence attaches evidence to a node or a relation: one of Node and
-// Relation is set.
+// Relation is set. The evidence is a field the source candidate rests on; its
+// version, and its location unless Location says, are the work's.
 type AttachEvidence struct {
-	ID, Node, Relation                          string
-	Source                                      Source
-	Field, Location, Quote, Hash, SourceVersion string
+	ID, Node, Relation    string
+	Source                Source
+	Field                 Field
+	Location, Quote, Hash string
 }
 
 // CreateIndex creates an index of a domain, under another or under none.

@@ -115,8 +115,10 @@ func (n *Node) Classify(c *Concept, at Stamp) error {
 
 // MergeInto makes the node one with canonical, a live node standing for the
 // same real entity: the node stays, with its sources and evidence, merged
-// into canonical. New relations go to canonical; the relations made before
-// stay as they were (moving them to canonical, and undoing a merge, are #6's).
+// into canonical. Knowledge Runtime makes the indexes organizing the node
+// organize canonical instead, or refuses the merge. New relations go to
+// canonical; the relations made before stay as they were (moving them to
+// canonical, and undoing a merge, are #6's).
 func (n *Node) MergeInto(canonical *Node, at Stamp) error {
 	switch {
 	case n.ID == canonical.ID:

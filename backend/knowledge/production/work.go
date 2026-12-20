@@ -88,9 +88,14 @@ func (c Candidate) validate() error {
 	case len(c.Fields) == 0:
 		return fmt.Errorf("%w: candidate %s rests on no field", semantic.ErrInvalid, c.ID)
 	}
-	for _, f := range c.Fields {
+	for i, f := range c.Fields {
 		if f.Source == "" || f.Name == "" || f.Version == "" {
 			return fmt.Errorf("%w: candidate %s: a field names its source, itself and the source's version", semantic.ErrInvalid, c.ID)
+		}
+		// Evidence names a field by its source and itself, and takes its
+		// version from it: which field it is must be certain.
+		if slices.ContainsFunc(c.Fields[:i], func(g Field) bool { return g.Source == f.Source && g.Name == f.Name }) {
+			return fmt.Errorf("%w: candidate %s rests on field %s.%s twice", semantic.ErrInvalid, c.ID, f.Source, f.Name)
 		}
 	}
 	return nil

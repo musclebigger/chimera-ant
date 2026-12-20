@@ -64,6 +64,31 @@ func (x *Index) SetNodes(nodes []*Node, at Stamp) error {
 	return nil
 }
 
+// ReplaceNode makes the index organize canonical, a live node of its domain,
+// in place of the node old, as when old is merged into canonical; canonical
+// is organized once.
+func (x *Index) ReplaceNode(old string, canonical *Node, at Stamp) error {
+	switch {
+	case !x.Live():
+		return fmt.Errorf("%w: index %s is invalidated", ErrState, x.ID)
+	case !canonical.Live():
+		return fmt.Errorf("%w: index %s cannot organize node %s, which is %s", ErrState, x.ID, canonical.ID, canonical.State)
+	case canonical.Domain != x.Domain:
+		return fmt.Errorf("%w: index %s of domain %s cannot organize node %s of domain %s", ErrState, x.ID, x.Domain, canonical.ID, canonical.Domain)
+	}
+	var nodes []string
+	for _, n := range x.Nodes {
+		if n == old {
+			n = canonical.ID
+		}
+		if !slices.Contains(nodes, n) {
+			nodes = append(nodes, n)
+		}
+	}
+	x.Nodes, x.Updated = nodes, at
+	return nil
+}
+
 // Invalidate ends the index. Knowledge Runtime refuses it while live indexes
 // are under it.
 func (x *Index) Invalidate(inv Invalidation) error { return x.invalidate("index "+x.ID, inv) }

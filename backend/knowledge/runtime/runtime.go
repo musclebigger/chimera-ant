@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -156,6 +157,27 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			if err := tx.Save(n); err != nil {
 				return err
 			}
+			// The indexes organizing the node organize the canonical node
+			// instead; if one cannot, the merge fails, whole.
+			refs, err := tx.Referrers(semantic.KindNode, n.ID)
+			if err != nil {
+				return err
+			}
+			for _, r := range refs {
+				if r.Kind != semantic.KindIndex {
+					continue
+				}
+				x, err := tx.Index(r.ID)
+				if err != nil {
+					return err
+				}
+				if err := x.ReplaceNode(n.ID, into, at); err != nil {
+					return fmt.Errorf("merging node %s: %w", n.ID, err)
+				}
+				if err := tx.Save(x); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	case semantic.Relate:
@@ -197,11 +219,15 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
-		// Evidence is a field the candidate rests on.
-		if !slices.ContainsFunc(c.Fields, func(f production.Field) bool { return f.Name == op.Field }) {
-			return fmt.Errorf("%w: candidate %s of work %s rests on no field %q", semantic.ErrNotFound, op.Source.Candidate, op.Source.Work, op.Field)
+		// Evidence is a field the candidate rests on, of the version and,
+		// unless said, at the place the work records for it.
+		i := slices.IndexFunc(c.Fields, func(f production.Field) bool { return f.Source == op.Field.Source && f.Name == op.Field.Name })
+		if i < 0 {
+			return fmt.Errorf("%w: candidate %s of work %s rests on no field %s.%s", semantic.ErrNotFound,
+				op.Source.Candidate, op.Source.Work, op.Field.Source, op.Field.Name)
 		}
-		e, err := semantic.NewEvidence(op.ID, node, relation, op.Source, op.Field, op.Location, op.Quote, op.Hash, op.SourceVersion, at)
+		f := c.Fields[i]
+		e, err := semantic.NewEvidence(op.ID, node, relation, op.Source, op.Field, cmp.Or(op.Location, f.Locator), op.Quote, op.Hash, f.Version, at)
 		if err != nil {
 			return err
 		}
