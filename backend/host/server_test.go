@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -43,32 +44,18 @@ func TestMain(m *testing.M) {
 			fmt.Printf(`<send to="worker">%s</send>`, input)
 		}
 		os.Exit(0)
-	case "stash": // count what is in the warehouse, then store the input there
-		dir := os.Getenv("WAREHOUSE")
-		found, _ := os.ReadDir(dir)
-		input, _ := io.ReadAll(os.Stdin)
-		os.WriteFile(filepath.Join(dir, "notes.txt"), input, 0o644)
-		fmt.Printf("found %d", len(found))
-		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
 
-// helperAgent runs the test binary as its agent process, telling it where its
-// first writable warehouse is, and replies with the agent's output followed
-// by the system prompt it was given, up to the collaboration guide: the guide
-// shows the tags that end a reply, which the agent does not mean to use.
+// helperAgent runs the test binary as its agent process, and replies with the
+// agent's output followed by the system prompt it was given, up to the
+// collaboration guide: the guide shows the tags that end a reply, which the
+// agent does not mean to use.
 type helperAgent struct{ mode string }
 
 func (h helperAgent) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
-	vars := map[string]string{"HELPER": h.mode}
-	for _, d := range req.Dirs {
-		if d.Write {
-			vars["WAREHOUSE"] = d.Path
-			break
-		}
-	}
-	out, err := req.Env.Run(ctx, os.Args[0], nil, vars, req.Input, nil)
+	out, err := req.Env.Run(ctx, os.Args[0], nil, map[string]string{"HELPER": h.mode}, req.Input, nil)
 	if err != nil {
 		return harness.Response{}, err
 	}
@@ -83,7 +70,6 @@ var testKinds = map[string]kind{
 	"editor":  {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"edit"} }},
 	"relay":   {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"relay"} }},
 	"sleeper": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"sleep"} }},
-	"stasher": {build: func(credential, string, map[string]string) harness.Harness { return helperAgent{"stash"} }},
 	"tuned": {
 		Options: []string{"level"},
 		check: func(_, value string) error {
@@ -238,6 +224,20 @@ func (f *fixture) awaitEnd(runID string) testRun {
 	}
 }
 
+// copied returns the file name as the copy of the workspace a test run worked
+// in holds it, and whether it is there.
+func (f *fixture) copied(run testRun, name string) (string, bool) {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.data, "test-runs", run.ID, "workspace", name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(data), true
+}
+
 func (f *fixture) putPrompt(name, text string) {
 	f.t.Helper()
 	f.expect(http.StatusOK, "PUT", "/api/prompts/"+name, map[string]string{"text": text}, nil)
@@ -262,21 +262,20 @@ func TestDraftTestPublish(t *testing.T) {
 		t.Fatalf("problems %v", found.Problems)
 	}
 
-	// The test run works on a copy: the result shows the edits, the real
+	// The test run works on a copy: the copy has the edits, the real
 	// workspace keeps its files.
 	run := f.testRunToEnd(a.ID, "hello")
 	if run.State != "succeeded" || run.Output != "done|Role v1" {
 		t.Fatalf("state %s output %q error %q", run.State, run.Output, run.Error)
 	}
-	if len(run.Changes) != 2 {
-		t.Fatalf("changes %+v", run.Changes)
+	if note, ok := f.copied(run, "note.txt"); !ok || note != "hello" {
+		t.Fatalf("the copy's note.txt %q (there: %v), want the input", note, ok)
 	}
-	note, removed := run.Changes[0], run.Changes[1]
-	if note.Path != "note.txt" || note.Kind != "added" || !note.Text || note.After == nil || *note.After != "hello" || note.Before != nil {
-		t.Fatalf("note.txt change %+v", note)
+	if _, ok := f.copied(run, "remove.txt"); ok {
+		t.Fatal("the copy still has remove.txt")
 	}
-	if removed.Path != "remove.txt" || removed.Kind != "deleted" || removed.Before == nil || *removed.Before != "remove me" {
-		t.Fatalf("remove.txt change %+v", removed)
+	if kept, ok := f.copied(run, "keep.txt"); !ok || kept != "keep" {
+		t.Fatalf("the copy's keep.txt %q (there: %v)", kept, ok)
 	}
 	if _, err := os.Stat(filepath.Join(f.workspace, "note.txt")); !os.IsNotExist(err) {
 		t.Fatal("the test run wrote to the real workspace")
@@ -300,37 +299,6 @@ func TestDraftTestPublish(t *testing.T) {
 	}
 }
 
-func TestWarehousesStartEmptyInEveryTestRun(t *testing.T) {
-	f := newFixture(t)
-	sp := f.spec("stasher")
-	worker := sp.Harnesses["worker"]
-	worker.Warehouse = "mine"
-	worker.Policy.Warehouses = []grantSpec{{Path: "theirs", Access: "read"}}
-	sp.Harnesses["worker"] = worker
-	sp.Harnesses["other"] = harnessSpec{Kind: "editor", Credential: "local", Model: "m", Warehouse: "theirs"}
-	sp.Collaboration = collaborationSpec{Type: "custom", Entry: "worker"}
-	a := f.createAssembly(sp)
-	for range 2 {
-		run := f.testRunToEnd(a.ID, "remember this")
-		if run.State != "succeeded" || !strings.HasPrefix(run.Output, "found 0|") {
-			t.Fatalf("state %s output %q error %q: want an empty warehouse", run.State, run.Output, run.Error)
-		}
-		if !strings.Contains(run.Output, `your own warehouse "mine", read-write`) ||
-			!strings.Contains(run.Output, `warehouse "theirs", read-only`) {
-			t.Fatalf("the agent was not told about its warehouses: %q", run.Output)
-		}
-		if len(run.WarehouseChanges) != 1 {
-			t.Fatalf("warehouse changes %+v", run.WarehouseChanges)
-		}
-		if c := run.WarehouseChanges[0]; c.Path != "mine/notes.txt" || c.Kind != "added" || c.After == nil || *c.After != "remember this" {
-			t.Fatalf("warehouse change %+v", c)
-		}
-		if len(run.Changes) != 0 {
-			t.Fatalf("workspace changes %+v: the warehouse is not in the workspace", run.Changes)
-		}
-	}
-}
-
 func TestNotReadyIsRefused(t *testing.T) {
 	f := newFixture(t)
 	sp := spec{
@@ -344,16 +312,8 @@ func TestNotReadyIsRefused(t *testing.T) {
 			`say "hi"`: {Kind: "editor", Credential: "local", Model: "m"},
 			"b": {
 				Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"bogus": "1", "level": "2"},
-				Warehouse: "Shared",
-				Policy: policySpec{Warehouses: []grantSpec{
-					{Path: "c-wh/notes", Access: "read"},
-					{Path: ".", Access: "all"},
-					{Path: "elsewhere", Access: "read"},
-				}},
 			},
-			"c": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
 			"e": {Kind: "tuned", Credential: "local", Model: "m", Options: map[string]string{"level": "zero"}},
-			"d": {Kind: "editor", Credential: "local", Model: "m", Warehouse: "c-wh"},
 		},
 	}
 	a := f.createAssembly(sp)
@@ -373,12 +333,6 @@ func TestNotReadyIsRefused(t *testing.T) {
 		`harnesses.a.policy.files[0].access: must be "read" or "write"`,
 		`harnesses.b.options: "bogus" is not an option of tuned`,
 		"harnesses.e.options.level: must be a whole number above 0",
-		`harnesses.b.warehouse: "Shared" must consist of a-z, 0-9, _ and -`,
-		`harnesses.b.policy.warehouses[0].path: "c-wh/notes" must name a whole warehouse: a-z, 0-9, _ and -`,
-		`harnesses.b.policy.warehouses[1].access: must be "read" or "write"`,
-		`harnesses.b.policy.warehouses[1].path: "." must name a whole warehouse: a-z, 0-9, _ and -`,
-		`harnesses.b.policy.warehouses[2].path: no instance here has the warehouse "elsewhere"`,
-		`harnesses.d.warehouse: "c-wh" is already the warehouse of c`,
 	}
 	for _, w := range want {
 		if !slices.Contains(body.Problems, w) {
@@ -506,7 +460,7 @@ func TestTestRunIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, log, err := restarted.runs.get(run.ID)
-	if err != nil || again.State != "succeeded" || again.Output != run.Output || len(again.Changes) != len(run.Changes) {
+	if err != nil || again.State != "succeeded" || again.Output != run.Output {
 		t.Fatalf("after a restart: %+v, %v; want the run as it ended", again, err)
 	}
 	if replayed, closed, _ := log.since(0); !closed || len(replayed) == 0 || replayed[len(replayed)-1].Kind != "state.succeeded" {
@@ -539,7 +493,7 @@ func TestInterruptedTestRunIsFoundFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cut := testRun{ID: newID(), State: "running", Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC()}
+	cut := testRun{ID: newID(), State: "running", StartedAt: time.Now().UTC()}
 	if err := os.MkdirAll(runs.path(cut.ID), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -619,8 +573,8 @@ func TestTestRunCollaborates(t *testing.T) {
 	if run.State != "succeeded" || !strings.HasPrefix(run.Output, "relayed <reply from=\"worker\" status=\"completed\">\ndone") {
 		t.Fatalf("state %s output %q error %q: want the lead to report the worker's answer", run.State, run.Output, run.Error)
 	}
-	if len(run.Changes) != 2 || run.Changes[0].Path != "note.txt" || *run.Changes[0].After != "<message from=\"lead\">\nhello\n</message>" {
-		t.Fatalf("changes %+v: want the worker's note of the lead's message", run.Changes)
+	if note, _ := f.copied(run, "note.txt"); note != "<message from=\"lead\">\nhello\n</message>" {
+		t.Fatalf("the copy's note.txt %q: want the worker's note of the lead's message", note)
 	}
 	if run.Harness != "lead" {
 		t.Fatalf("the run went to %q, want the entry", run.Harness)

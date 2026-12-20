@@ -71,24 +71,21 @@ func TestRoundKeepsThenContinuesItsConversation(t *testing.T) {
 	}
 }
 
-func TestRoundsGetTheirInstancePromptThenTheGuides(t *testing.T) {
+func TestRoundsGetTheirInstancePromptThenTheGuide(t *testing.T) {
 	var rec recording
 	reg := harness.NewRegistry()
 	rec.agent(t, reg, "solo", func(int) string { return "ok" })
 	u := build(t, factory.Assembly{
-		Harnesses:  reg,
-		Prompts:    library(t, map[string]string{"role.md": "You review code."}),
-		Bind:       map[string][]string{"solo": {"role"}},
-		Warehouses: map[string]string{"solo": "notes"},
+		Harnesses: reg,
+		Prompts:   library(t, map[string]string{"role.md": "You review code."}),
+		Bind:      map[string][]string{"solo": {"role"}},
 	})
 	round := collaboration.Round{ID: "c.1", Agent: "solo", Input: "go", Conversation: "c-solo", Entry: "solo"}
 	if _, err := u.RunRound(context.Background(), round, nil); err != nil {
 		t.Fatal(err)
 	}
-	p := rec.of("solo")[0].prompt
-	role, wh, collab := strings.Index(p, "You review code."), strings.Index(p, "# Warehouses"), strings.Index(p, "# Collaboration")
-	if role != 0 || wh < role || collab < wh {
-		t.Fatalf("system prompt %q: want the bound prompt, the warehouse guide, then the collaboration guide", p)
+	if p := rec.of("solo")[0].prompt; !strings.HasPrefix(p, "You review code.\n\n# Collaboration\n") {
+		t.Fatalf("system prompt %q: want the bound prompt, then the collaboration guide", p)
 	}
 }
 

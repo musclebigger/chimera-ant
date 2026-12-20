@@ -1,8 +1,7 @@
 // Package permission decides what agents may do at run time: which paths of
-// the workspace and of other agents' warehouses they may read or write, and
-// which agents they may send messages to. It only describes and decides;
-// enforcing the decisions is up to the caller. It knows nothing about agents,
-// workspaces, warehouses or scheduling.
+// the workspace they may read or write, and which agents they may send
+// messages to. It only describes and decides; enforcing the decisions is up to
+// the caller. It knows nothing about agents, workspaces or scheduling.
 //
 // Access is denied unless granted.
 package permission
@@ -36,8 +35,8 @@ func (a Access) String() string {
 	return "none"
 }
 
-// Grant gives access to a path in a tree — the workspace, or the warehouses —
-// and everything below it.
+// Grant gives access to a path in a tree, such as the workspace, and
+// everything below it.
 type Grant struct {
 	// Path is slash-separated and relative to the root of the tree; "." is
 	// the root itself.

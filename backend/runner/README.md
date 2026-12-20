@@ -4,7 +4,7 @@
 
 - **立即开跑**：协作启动一轮，这一轮就开一个 goroutine 去跑（`Unit.RunRound`）。
 - **并发上限**：一次协作里最多同时运行几轮（`Options.Concurrency`，默认 4）。群聊、总线，或者一次给多个 agent 派活时，会有几轮同时跑。
-- **写权限互斥**：一轮要写的路径（`Unit.Files`）和某个正在运行的轮次重叠时，它**等待**那一轮结束；读权限之间不冲突。轮次按启动的先后排队：排在前面、还在等待的轮次要写的路径，后面的轮次也不能抢先写，避免大范围写的轮次被饿死。多个 agent 给同一棵目录树划分不重叠的写范围，就能真正并行。数仓不参与写权限互斥，同时写同一个数仓由存储本身（SQLite 的锁和事务）处理。
+- **写权限互斥**：一轮要写的路径（`Unit.Files`）和某个正在运行的轮次重叠时，它**等待**那一轮结束；读权限之间不冲突。轮次按启动的先后排队：排在前面、还在等待的轮次要写的路径，后面的轮次也不能抢先写，避免大范围写的轮次被饿死。多个 agent 给同一棵目录树划分不重叠的写范围，就能真正并行。
 - **取消和超时**：通过 `ctx` 传入。协作被取消或超时，正在跑的轮次一起停下，排队的轮次不再开跑，`Collaborate` 以 `ctx` 的原因失败；它等所有轮次都停下才返回，所以返回之后不会再有 agent 写东西。
 - **不重试**：harness 自己会重试 API 出错这类临时故障，runner 不再整轮重跑。一轮失败就是失败，失败原因交给协作处理（比如回复给派活的 agent）。
 
@@ -42,4 +42,4 @@ cp ../.env.example ../.env    # 在 backend/.env 里填好 base url、model、ke
 go test -run E2E -v .         # 真实的 Claude Code / Codex / pi 在本地 workspace 上协作
 ```
 
-端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `backend/.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。单独一个 agent 干活，就是只有它自己的协作。测试会验证：每个真实 agent 都能回答、遵守绑定的 system prompt、上报模型写出的文字、能被取消；pi 能在 workspace 里写文件、把数据存进数仓给别人读；几个都要写整个 workspace 的 agent 会轮流写；每个真实 agent 都能接着自己的会话继续；每个真实 agent 分别作为消息风格的 lead、群聊的主持人、总线的入口，都能按协作说明从另一个 agent 那里拿到信息，再用它回答用户。
+端到端测试需要对应的 CLI（`claude`、`codex`、`pi`）在 PATH 里，并且 `backend/.env` 里对应的配置已经填好；缺哪个就跳过哪个。Claude Code 需要 Anthropic 兼容的接口，Codex 需要 OpenAI 兼容的接口（`CODEX_WIRE_API` 选 `responses` 或 `chat`）；pi 用 `PI_API` 指定接口协议。单独一个 agent 干活，就是只有它自己的协作。测试会验证：每个真实 agent 都能回答、遵守绑定的 system prompt、上报模型写出的文字、能被取消；pi 能在 workspace 里写文件；几个都要写整个 workspace 的 agent 会轮流写；每个真实 agent 都能接着自己的会话继续；每个真实 agent 分别作为消息风格的 lead、群聊的主持人、总线的入口，都能按协作说明从另一个 agent 那里拿到信息，再用它回答用户。

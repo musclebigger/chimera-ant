@@ -13,7 +13,7 @@ type Harness interface {
 - `req.Input`：输入，比如 prompt。
 - `req.SystemPrompt`：追加到 agent 内置 system prompt 后面的内容，内置的那部分保留。为空表示不追加。
 - `req.Env`：这次运行的执行环境，必填。harness 只能通过它启动进程（`Run`）、读写自己的私有文件（`WriteFile` / `ReadFile` / `Path`），不直接碰宿主机。没有它时返回 `ErrNoEnv`，属于永久失败。
-- `req.Dirs`：工作目录之外、这次运行可以使用的目录（比如数仓），路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只把可写目录写进配置的 `sandbox_workspace_write.writable_roots`，因为它的沙箱本来就能读任何地方（`codex exec resume` 不接受 `--add-dir`，所以统一写在配置里）；pi 没有自己的沙箱，不需要处理。
+- `req.Dirs`：工作目录之外、这次运行可以使用的目录，路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只把可写目录写进配置的 `sandbox_workspace_write.writable_roots`，因为它的沙箱本来就能读任何地方（`codex exec resume` 不接受 `--add-dir`，所以统一写在配置里）；pi 没有自己的沙箱，不需要处理。
 - `req.Conversation`：会话是丢弃、保留还是接着上次的继续，见下文。
 
 三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。

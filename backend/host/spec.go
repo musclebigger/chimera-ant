@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -12,7 +11,7 @@ import (
 )
 
 // spec describes an orchestration: the agent instances, each with its
-// model, system prompt, warehouse and permissions, and how they collaborate.
+// model, system prompt and permissions, and how they collaborate.
 // It says nothing of where the agents work: paths in it are relative to the
 // workspace a run gives them.
 type spec struct {
@@ -34,17 +33,12 @@ type harnessSpec struct {
 	// with.
 	Description string `json:"description,omitempty"`
 	// Prompt lists the fragments composing the system prompt, in order.
-	Prompt []string `json:"prompt,omitempty"`
-	// Warehouse names the instance's own warehouse; empty for none.
-	Warehouse string     `json:"warehouse,omitempty"`
-	Policy    policySpec `json:"policy"`
+	Prompt []string   `json:"prompt,omitempty"`
+	Policy policySpec `json:"policy"`
 }
 
 type policySpec struct {
 	Files []grantSpec `json:"files,omitempty"`
-	// Warehouses grants access to other instances' warehouses, each path
-	// naming a whole warehouse.
-	Warehouses []grantSpec `json:"warehouses,omitempty"`
 }
 
 type grantSpec struct {
@@ -54,17 +48,12 @@ type grantSpec struct {
 
 var accesses = map[string]permission.Access{"read": permission.Read, "write": permission.Write}
 
-// warehouseName is what a warehouse may be called. A warehouse is a directory,
-// and lower case keeps names distinct on case-insensitive file systems.
-var warehouseName = regexp.MustCompile(`^[a-z0-9_-]+$`)
-
 // policy converts p to a permission policy, letting the instance contact
 // contacts. p must be valid.
 func (p policySpec) policy(contacts []string) permission.Policy {
 	return permission.Policy{
-		Files:      grants(p.Files),
-		Warehouses: grants(p.Warehouses),
-		Contacts:   contacts,
+		Files:    grants(p.Files),
+		Contacts: contacts,
 	}
 }
 
@@ -74,22 +63,6 @@ func grants(specs []grantSpec) permission.Grants {
 		out = append(out, permission.Grant{Path: g.Path, Access: accesses[g.Access]})
 	}
 	return out
-}
-
-// warehouses returns every warehouse s refers to: owned or granted. Once s is
-// ready, the granted ones are owned too.
-func (s spec) warehouses() []string {
-	var out []string
-	for _, h := range s.Harnesses {
-		if h.Warehouse != "" {
-			out = append(out, h.Warehouse)
-		}
-		for _, g := range h.Policy.Warehouses {
-			out = append(out, g.Path)
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 // instance returns the instance the input of a run goes to: name, or the
@@ -126,16 +99,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 		add("harnesses", "at least one is required")
 	}
 
-	owners := map[string]string{} // warehouse -> the instance it belongs to
-	for _, name := range slices.Sorted(maps.Keys(s.Harnesses)) {
-		if w := s.Harnesses[name].Warehouse; w != "" {
-			if owner, taken := owners[w]; taken {
-				add("harnesses."+name+".warehouse", "%q is already the warehouse of %s", w, owner)
-			} else {
-				owners[w] = name
-			}
-		}
-	}
 	for _, name := range slices.Sorted(maps.Keys(s.Harnesses)) {
 		h, at := s.Harnesses[name], "harnesses."+name
 		switch {
@@ -172,9 +135,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 				add(at+".prompt", "unknown fragment %q", f)
 			}
 		}
-		if w := h.Warehouse; w != "" && !warehouseName.MatchString(w) {
-			add(at+".warehouse", "%q must consist of a-z, 0-9, _ and -", w)
-		}
 		for i, f := range h.Policy.Files {
 			where := fmt.Sprintf("%s.policy.files[%d]", at, i)
 			if _, ok := accesses[f.Access]; !ok {
@@ -182,18 +142,6 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			}
 			if _, err := (permission.Grants{{Path: f.Path, Access: permission.Read}}).Normalize(); err != nil {
 				add(where+".path", "%v", err)
-			}
-		}
-		for i, g := range h.Policy.Warehouses {
-			where := fmt.Sprintf("%s.policy.warehouses[%d]", at, i)
-			if _, ok := accesses[g.Access]; !ok {
-				add(where+".access", "must be \"read\" or \"write\"")
-			}
-			switch _, owned := owners[g.Path]; {
-			case !warehouseName.MatchString(g.Path):
-				add(where+".path", "%q must name a whole warehouse: a-z, 0-9, _ and -", g.Path)
-			case !owned:
-				add(where+".path", "no instance here has the warehouse %q", g.Path)
 			}
 		}
 	}

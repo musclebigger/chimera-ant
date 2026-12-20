@@ -1,7 +1,7 @@
 // Package factory assembles the components into a unit that runs agents:
 // harness instances from a registry, each run in its own environment on the
-// shared workspace, with the system prompt, the warehouse and the permissions
-// bound to its instance, working together as the assembly's team (see
+// shared workspace, with the system prompt and the permissions bound to its
+// instance, working together as the assembly's team (see
 // Unit.Collaborate). It is the only place that knows every component it
 // assembles, and it knows each harness only through the unified
 // harness.Harness interface.
@@ -27,11 +27,6 @@ import (
 	"workspace"
 )
 
-// WarehouseTree is the workspace tree that warehouses are in, one directory
-// per warehouse. The workspace must provide it once any instance has or may
-// access a warehouse.
-const WarehouseTree = "warehouses"
-
 // Assembly lists the parts Build puts together.
 type Assembly struct {
 	// Workspace is where every agent of the unit works. Required.
@@ -49,16 +44,10 @@ type Assembly struct {
 	// Descriptions say, by registered name, what an instance does, as the
 	// agents it works with see it: its Agent Card, in A2A terms.
 	Descriptions map[string]string
-	// Warehouses gives a harness instance, by registered name, its own
-	// warehouse: a directory in the workspace's WarehouseTree, named by a
-	// single path element, where its agent keeps what it builds up across
-	// runs. The instance has full access to it. Instances not listed have
-	// none.
-	Warehouses map[string]string
 	// Policies gives a harness instance, by registered name, what its runs
 	// may do, whom it may contact in a collaboration included. An instance
-	// without a policy can access no part of the workspace, no other
-	// warehouse, and contact no one.
+	// without a policy can access no part of the workspace and contact no
+	// one.
 	Policies map[string]permission.Policy
 	// Style is how the instances work together in a collaboration (see
 	// Unit.Collaborate), and Topics are the topics of a collaboration.Bus.
@@ -72,21 +61,19 @@ type Assembly struct {
 // Unit is an assembly put together: it runs collaborations of its team, its
 // harness instances taking the rounds. It is safe for concurrent use.
 type Unit struct {
-	ws         workspace.Workspace
-	reg        *harness.Registry
-	prompts    map[string]string // harness name -> composed system prompt
-	team       collaboration.Team
-	warehouses map[string]string // harness name -> its own warehouse
-	policies   map[string]permission.Policy
+	ws       workspace.Workspace
+	reg      *harness.Registry
+	prompts  map[string]string // harness name -> composed system prompt
+	team     collaboration.Team
+	policies map[string]permission.Policy
 }
 
 // Build puts a together.
 //
 // Instances are looked up by name when they run, so harnesses may be
 // registered after the unit is built. System prompts are composed and
-// warehouses, policies and the team validated here, once, so a binding to a
-// missing fragment, a malformed warehouse name, a malformed policy or a
-// malformed team fails Build.
+// policies and the team validated here, once, so a binding to a missing
+// fragment, a malformed policy or a malformed team fails Build.
 func Build(a Assembly) (*Unit, error) {
 	switch {
 	case a.Workspace == nil:
@@ -104,11 +91,6 @@ func Build(a Assembly) (*Unit, error) {
 		}
 		prompts[name] = text
 	}
-	for name, w := range a.Warehouses {
-		if !isWarehouseName(w) {
-			return nil, fmt.Errorf("factory: warehouse of %q: %q is not a single path element", name, w)
-		}
-	}
 	policies := make(map[string]permission.Policy, len(a.Policies))
 	contacts := make(map[string][]string, len(a.Policies))
 	for name, p := range a.Policies {
@@ -116,14 +98,7 @@ func Build(a Assembly) (*Unit, error) {
 		if err != nil {
 			return nil, fmt.Errorf("factory: policy for %q: %w", name, err)
 		}
-		warehouses, err := p.Warehouses.Normalize()
-		if err != nil {
-			return nil, fmt.Errorf("factory: policy for %q: warehouses: %w", name, err)
-		}
-		if slices.ContainsFunc(warehouses, func(g permission.Grant) bool { return g.Path == "." }) {
-			return nil, fmt.Errorf("factory: policy for %q: warehouses: granting \".\" would grant every warehouse", name)
-		}
-		p.Files, p.Warehouses = files, warehouses
+		p.Files = files
 		policies[name] = p
 		contacts[name] = p.Contacts
 	}
@@ -138,12 +113,11 @@ func Build(a Assembly) (*Unit, error) {
 		return nil, fmt.Errorf("factory: %w", err)
 	}
 	return &Unit{
-		ws:         a.Workspace,
-		reg:        a.Harnesses,
-		prompts:    prompts,
-		team:       team,
-		warehouses: maps.Clone(a.Warehouses),
-		policies:   policies,
+		ws:       a.Workspace,
+		reg:      a.Harnesses,
+		prompts:  prompts,
+		team:     team,
+		policies: policies,
 	}, nil
 }
 
@@ -171,10 +145,8 @@ func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(ki
 	if !ok {
 		return nil, fmt.Errorf("factory: %w: %q", harness.ErrNotFound, r.Agent)
 	}
-	files, warehouses := u.access(r.Agent)
-	warehouseMounts := mounts(WarehouseTree, warehouses)
 	env, err := u.ws.Open(ctx, workspace.Setup{
-		Mounts: append(mounts("", files), warehouseMounts...),
+		Mounts: mounts(u.policies[r.Agent].Files),
 		Home:   r.Conversation,
 	})
 	if err != nil {
@@ -182,19 +154,10 @@ func (u *Unit) RunRound(ctx context.Context, r collaboration.Round, emit func(ki
 	}
 	defer env.Close()
 
-	dirs := make([]harness.Dir, len(warehouseMounts))
-	for i, m := range warehouseMounts {
-		dirs[i] = harness.Dir{Path: env.Locate(m.Tree, m.Path), Write: !m.ReadOnly}
-	}
 	req := harness.Request{
-		Input: []byte(r.Input),
-		SystemPrompt: joinPrompts(
-			u.prompts[r.Agent],
-			warehouseGuide(u.warehouses[r.Agent], warehouseMounts, dirs),
-			u.team.Guide(r.Agent, r.Entry),
-		),
+		Input:        []byte(r.Input),
+		SystemPrompt: joinPrompts(u.prompts[r.Agent], u.team.Guide(r.Agent, r.Entry)),
 		Env:          env,
-		Dirs:         dirs,
 		Conversation: harness.Keep,
 	}
 	if r.Continue {
@@ -227,34 +190,18 @@ func joinPrompts(parts ...string) string {
 	return strings.Join(kept, "\n\n")
 }
 
-// isWarehouseName reports whether w names a warehouse: one clean path element.
-func isWarehouseName(w string) bool {
-	return w != "" && w != "." && w != ".." && !strings.ContainsAny(w, `/\`)
-}
-
-// access returns what the instance registered as name may access: its policy's
-// workspace access, and its policy's warehouse access plus its own warehouse.
-func (u *Unit) access(name string) (files, warehouses permission.Grants) {
-	policy := u.policies[name]
-	warehouses = slices.Clone(policy.Warehouses)
-	if own, ok := u.warehouses[name]; ok {
-		warehouses = append(warehouses, permission.Grant{Path: own, Access: permission.Write})
-	}
-	return policy.Files, warehouses
-}
-
-// mounts turns grants in a tree into workspace mounts: one per path at its
+// mounts turns workspace grants into workspace mounts: one per path at its
 // strongest access, shallowest first so nested mounts layer correctly. A
 // read-write mount inside a read-only one is how write access to part of a
 // readable tree is expressed.
-func mounts(tree string, g permission.Grants) []workspace.Mount {
+func mounts(g permission.Grants) []workspace.Mount {
 	strongest := map[string]permission.Access{}
 	for _, gr := range g {
 		strongest[gr.Path] = max(strongest[gr.Path], gr.Access)
 	}
 	out := make([]workspace.Mount, 0, len(strongest))
 	for p, a := range strongest {
-		out = append(out, workspace.Mount{Tree: tree, Path: p, ReadOnly: a < permission.Write})
+		out = append(out, workspace.Mount{Path: p, ReadOnly: a < permission.Write})
 	}
 	slices.SortFunc(out, func(a, b workspace.Mount) int {
 		return cmp.Or(cmp.Compare(depth(a.Path), depth(b.Path)), strings.Compare(a.Path, b.Path))

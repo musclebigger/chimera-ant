@@ -12,9 +12,7 @@ import (
 // collaboration: a round whose writes overlap those of a running round waits
 // until that round ends, and so does a round whose writes overlap those of a
 // round queued before it that still waits, so that a round needing a wide
-// area is not starved by narrower ones. Reading never conflicts. Warehouse
-// access is not considered: concurrent writers there are the storage's
-// concern.
+// area is not starved by narrower ones. Reading never conflicts.
 type writeLocks struct {
 	mu      sync.Mutex
 	held    map[string]permission.Grants // the workspace access of each running round

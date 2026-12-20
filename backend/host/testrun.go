@@ -22,27 +22,21 @@ var (
 )
 
 // testRun runs a collaboration on an assembly, starting with the input as a
-// message from the user to one instance, in a copy of a workspace, with every
-// warehouse it refers to starting empty. It reports the answer, the files the
-// agents changed and what they put in the warehouses. The workspace it was
-// given is never touched, and drafts accumulate nothing: what a run leaves
-// stays with the run (see testRuns).
+// message from the user to one instance, in a copy of a workspace. It reports
+// the answer. The workspace it was given is never touched, and drafts
+// accumulate nothing: what a run leaves stays with the run (see testRuns).
 type testRun struct {
 	ID       string `json:"id"`
 	Assembly string `json:"assembly"`
 	// Workspace is the absolute path of the directory the run copied.
-	Workspace string `json:"workspace"`
-	Harness   string `json:"harness"` // the instance the input goes to
-	Input     string `json:"input"`
-	State     string `json:"state"` // running, then succeeded, failed, cancelled or timed_out
-	Output    string `json:"output"`
-	Error     string `json:"error,omitempty"`
-	// Changes and WarehouseChanges are set when the run has ended. Warehouse
-	// paths start with the warehouse name.
-	Changes          []change   `json:"changes"`
-	WarehouseChanges []change   `json:"warehouse_changes"`
-	StartedAt        time.Time  `json:"started_at"`
-	EndedAt          *time.Time `json:"ended_at,omitempty"`
+	Workspace string     `json:"workspace"`
+	Harness   string     `json:"harness"` // the instance the input goes to
+	Input     string     `json:"input"`
+	State     string     `json:"state"` // running, then succeeded, failed, cancelled or timed_out
+	Output    string     `json:"output"`
+	Error     string     `json:"error,omitempty"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
 }
 
 // runFile is the record of a test run, as reported, in its directory, beside
@@ -50,8 +44,8 @@ type testRun struct {
 const runFile = "run.json"
 
 // testRuns keeps every test run in a directory of its own under dir, named by
-// its ID: its places (the copy of the workspace, the warehouses and the
-// agents' conversations), its events and its record. Nothing is discarded
+// its ID: its places (the copy of the workspace and the agents'
+// conversations), its events and its record. Nothing is discarded
 // when a run ends, nor when the service stops: a run stays, and can be looked
 // into, until it is deleted. A run the service stopped in the middle of is
 // found failed on the next start.
@@ -126,12 +120,11 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	}
 	run := testRun{
 		ID: newID(), Assembly: a.ID, Workspace: workspace, Harness: instance, Input: input, State: "running",
-		Changes: []change{}, WarehouseChanges: []change{}, StartedAt: time.Now().UTC(),
+		StartedAt: time.Now().UTC(),
 	}
 	dir := s.runs.path(run.ID)
 	at := places{
 		workspace:     filepath.Join(dir, "workspace"),
-		warehouses:    filepath.Join(dir, "warehouses"),
 		conversations: filepath.Join(dir, "conversations"),
 	}
 	started := false
@@ -149,16 +142,8 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	if err := copyTree(workspace, at.workspace); err != nil {
 		return testRun{}, fmt.Errorf("copy the workspace: %w", err)
 	}
-	for _, d := range []string{at.warehouses, at.conversations} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return testRun{}, err
-		}
-	}
-	// Every warehouse exists, empty, so that read-only ones can be opened too.
-	for _, w := range a.Spec.warehouses() {
-		if err := os.MkdirAll(filepath.Join(at.warehouses, w), 0o755); err != nil {
-			return testRun{}, err
-		}
+	if err := os.MkdirAll(at.conversations, 0o755); err != nil {
+		return testRun{}, err
 	}
 	u, err := s.unit(a, at)
 	if err != nil {
@@ -173,7 +158,7 @@ func (s *server) startTestRun(a assembly, workspace, instance, input string, tim
 	started = true
 	s.runs.add(live)
 	opts := runner.Options{Concurrency: a.Spec.Concurrency}
-	s.runs.wg.Go(func() { s.runs.conduct(ctx, live, u, opts, at) })
+	s.runs.wg.Go(func() { s.runs.conduct(ctx, live, u, opts) })
 	return run, nil
 }
 
@@ -202,27 +187,18 @@ func (t *testRuns) add(live *liveRun) {
 	t.runs[live.run.ID] = live
 }
 
-// conduct runs the run's collaboration, then records the result and the
-// changes.
-func (t *testRuns) conduct(ctx context.Context, live *liveRun, u *factory.Unit, opts runner.Options, at places) {
+// conduct runs the run's collaboration, then records the result.
+func (t *testRuns) conduct(ctx context.Context, live *liveRun, u *factory.Unit, opts runner.Options) {
 	defer live.cancel()
-	// The ID, the workspace, the instance, the input and the start never
-	// change, so they are read without the lock.
+	// The ID, the instance, the input and the start never change, so they
+	// are read without the lock.
 	answer, state, ended, err := collaborate(ctx, u, live.run.ID, live.run.Harness, live.run.Input, opts, live.events, live.run.StartedAt)
-	changes, diffErr := diffTrees(live.run.Workspace, at.workspace)
-	stored, storedErr := addedFiles(at.warehouses)
 	logErr := live.events.close()
 
 	t.mu.Lock()
 	live.run.State, live.run.Output = state, answer
-	if err := errors.Join(err, diffErr, storedErr, logErr); err != nil {
+	if err := errors.Join(err, logErr); err != nil {
 		live.run.Error = err.Error()
-	}
-	if changes != nil {
-		live.run.Changes = changes
-	}
-	if stored != nil {
-		live.run.WarehouseChanges = stored
 	}
 	live.run.EndedAt = &ended
 	run := live.run

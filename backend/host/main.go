@@ -26,7 +26,7 @@ func main() {
 }
 
 // run serves until interrupted, then stops taking requests and lets every
-// test run and deployment task still going cancel and wind down.
+// test run still going cancel and wind down.
 func run(addr, data string) error {
 	s, err := newServer(data, builtinKinds())
 	if err != nil {

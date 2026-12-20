@@ -16,9 +16,8 @@ import (
 	"runner"
 )
 
-// What test runs and deployment tasks share: each is one collaboration on an
-// assembled unit, whose events are kept in a log, both in memory and in a
-// file, as they happen.
+// How a run goes: a test run is one collaboration on an assembled unit, whose
+// events are kept in a log, both in memory and in a file, as they happen.
 
 // eventsFile is the file a run's events are written to, one JSON object a
 // line, in the run's directory.

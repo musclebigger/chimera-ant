@@ -113,31 +113,3 @@ func TestOverlappingWritersTakeTurns(t *testing.T) {
 		t.Fatalf("events %v: want holder, then wide, then narrow", evs.list())
 	}
 }
-
-// TestWarehouseWritersDoNotWait: concurrent writers of a warehouse are the
-// storage's concern, not the runner's.
-func TestWarehouseWritersDoNotWait(t *testing.T) {
-	holder := newBlocking()
-	writerRan := make(chan struct{})
-	reg := harness.NewRegistry()
-	register(t, reg, "lead", lead(`<send to="holder">x</send><send to="writer">x</send>`))
-	register(t, reg, "holder", holder)
-	register(t, reg, "writer", fn(func(_ context.Context, req harness.Request) (harness.Response, error) {
-		close(writerRan)
-		return harness.Response{Output: []byte("ok")}, nil
-	}))
-	policies := leading("holder", "writer")
-	policies["writer"] = permission.Policy{Warehouses: permission.Grants{{Path: "busy", Access: write}}}
-	u := build(t, factory.Assembly{Harnesses: reg, Policies: policies, Warehouses: map[string]string{"holder": "busy"}})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if _, _, err := collaborate(t, u, runner.Options{}, "lead", "go"); err != nil {
-			t.Error(err)
-		}
-	}()
-	waitFor(t, holder.started)
-	waitFor(t, writerRan)
-	close(holder.release)
-	waitFor(t, done)
-}

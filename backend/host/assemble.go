@@ -69,7 +69,6 @@ func (s *server) libraryFor(a assembly) (*prompt.Library, error) {
 // places are the directories an orchestration keeps its data in.
 type places struct {
 	workspace     string // the agents work here
-	warehouses    string // one directory per warehouse
 	conversations string // the agents' conversations, kept between their rounds
 }
 
@@ -87,7 +86,6 @@ func (s *server) unit(a assembly, at places) (*factory.Unit, error) {
 	reg := harness.NewRegistry()
 	bind := map[string][]string{}
 	descriptions := map[string]string{}
-	owned := map[string]string{}
 	policies := map[string]permission.Policy{}
 	contacts := a.Spec.Collaboration.contacts(slices.Collect(maps.Keys(a.Spec.Harnesses)))
 	style, topics := a.Spec.Collaboration.style()
@@ -105,22 +103,14 @@ func (s *server) unit(a assembly, at places) (*factory.Unit, error) {
 		if h.Description != "" {
 			descriptions[name] = h.Description
 		}
-		if h.Warehouse != "" {
-			owned[name] = h.Warehouse
-		}
 		policies[name] = h.Policy.policy(contacts[name])
 	}
 	return factory.Build(factory.Assembly{
-		Workspace: local.Workspace{
-			Root:  at.workspace,
-			Trees: map[string]string{factory.WarehouseTree: at.warehouses},
-			Homes: at.conversations,
-		},
+		Workspace:    local.Workspace{Root: at.workspace, Homes: at.conversations},
 		Harnesses:    reg,
 		Prompts:      lib,
 		Bind:         bind,
 		Descriptions: descriptions,
-		Warehouses:   owned,
 		Policies:     policies,
 		Style:        style,
 		Topics:       topics,

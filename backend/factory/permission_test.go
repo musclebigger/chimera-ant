@@ -50,14 +50,12 @@ func TestRunGetsItsPolicyAsMounts(t *testing.T) {
 }
 
 // TestFilesAreThePolicysWorkspaceAccess: what an instance may access in the
-// workspace, cleaned, and nothing of its warehouses.
+// workspace, cleaned.
 func TestFilesAreThePolicysWorkspaceAccess(t *testing.T) {
 	u := build(t, factory.Assembly{
-		Harnesses:  harness.NewRegistry(),
-		Warehouses: map[string]string{"coder": "mine"},
+		Harnesses: harness.NewRegistry(),
 		Policies: map[string]permission.Policy{"coder": {
-			Files:      permission.Grants{{Path: "./src/", Access: write}, {Path: "docs", Access: permission.None}},
-			Warehouses: permission.Grants{{Path: "theirs", Access: write}},
+			Files: permission.Grants{{Path: "./src/", Access: write}, {Path: "docs", Access: permission.None}},
 		}},
 	})
 	if got, want := u.Files("coder"), (permission.Grants{{Path: "src", Access: write}}); !slices.Equal(got, want) {

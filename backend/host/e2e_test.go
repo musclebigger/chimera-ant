@@ -50,9 +50,8 @@ func TestE2EDraftTestPublish(t *testing.T) {
 	if !strings.Contains(run.Output, "ZEBRA-42") {
 		t.Fatalf("reply %q lacks the codeword from the system prompt", run.Output)
 	}
-	if len(run.Changes) != 1 || run.Changes[0].Path != "hello.txt" || run.Changes[0].Kind != "added" ||
-		run.Changes[0].After == nil || !strings.Contains(*run.Changes[0].After, "hi from pi") {
-		t.Fatalf("changes %+v", run.Changes)
+	if hello, ok := f.copied(run, "hello.txt"); !ok || !strings.Contains(hello, "hi from pi") {
+		t.Fatalf("the copy's hello.txt %q (there: %v)", hello, ok)
 	}
 	if _, err := os.Stat(filepath.Join(f.workspace, "hello.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the test run wrote to the real workspace")

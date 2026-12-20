@@ -2,7 +2,6 @@ package runner_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -404,72 +403,6 @@ func TestE2EToolEvents(t *testing.T) {
 				t.Fatal("want a result naming its call and holding the file's contents")
 			}
 		})
-	}
-}
-
-// TestE2EAgentsShareWhatTheyBuildUp has a real agent record a fact in its own
-// warehouse, organized however it likes, and a later collaboration of another
-// agent, which may only read that warehouse, find it there. Both are pi: its
-// tools run commands, and with no sandbox of its own it writes wherever it is
-// told.
-func TestE2EAgentsShareWhatTheyBuildUp(t *testing.T) {
-	reg := e2eRegistry(t)
-	agent, ok := reg.Get("pi")
-	if !ok {
-		t.Skip("pi is not configured")
-	}
-	register(t, reg, "writer", agent)
-	register(t, reg, "reader", agent)
-	warehouses := t.TempDir()
-	a, _ := e2eAssembly(t, reg)
-	a.Workspace = local.Workspace{Root: t.TempDir(), Trees: map[string]string{factory.WarehouseTree: warehouses}, Homes: t.TempDir()}
-	a.Warehouses = map[string]string{"writer": "notes", "reader": "reader-wh"}
-	a.Policies["reader"] = permission.Policy{Warehouses: permission.Grants{{Path: "notes", Access: permission.Read}}}
-	u := e2eBuild(t, a)
-
-	run := func(name, prompt string) string {
-		t.Helper()
-		answer, err := e2eCollaborate(context.Background(), u, name, prompt, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		return answer
-	}
-	// list returns what a warehouse holds, as "name:size" entries.
-	list := func(w string) []string {
-		t.Helper()
-		var out []string
-		entries, _ := os.ReadDir(filepath.Join(warehouses, w))
-		for _, entry := range entries {
-			info, err := entry.Info()
-			if err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, fmt.Sprintf("%s:%d", entry.Name(), info.Size()))
-		}
-		return out
-	}
-
-	reply := run("writer", "Record in a SQLite database in your own warehouse that the project codename is ORCHID-7, "+
-		"following the warehouse conventions. Use python's sqlite3 module if there is no sqlite3 command. Then reply DONE.")
-	notes := list("notes")
-	t.Logf("writer replied %q; its warehouse holds %v", reply, notes)
-	// Whatever the agent named it, a SQLite database starts with this header.
-	isDatabase := func(entry string) bool {
-		data, err := os.ReadFile(filepath.Join(warehouses, "notes", strings.Split(entry, ":")[0]))
-		return err == nil && bytes.HasPrefix(data, []byte("SQLite format 3\x00"))
-	}
-	if !slices.ContainsFunc(notes, isDatabase) {
-		t.Fatalf("no database in the writer's warehouse: %v", notes)
-	}
-
-	answer := run("reader", "What is the project codename? Look it up in the warehouses you can read. Reply with the codename only.")
-	t.Logf("reader answered %q", answer)
-	if !strings.Contains(answer, "ORCHID-7") {
-		t.Fatalf("the reader answered %q: it did not find what the writer built up", answer)
-	}
-	if after := list("notes"); !slices.Equal(after, notes) {
-		t.Fatalf("the reader changed a warehouse it may only read: %v, then %v", notes, after)
 	}
 }
 

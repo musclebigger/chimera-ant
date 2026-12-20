@@ -10,22 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
-
-	"factory"
-	"runner"
 )
 
 // server is the backend service: it stores assemblies and prompt fragments,
-// test-runs drafts, publishes them and deploys what is published.
+// test-runs drafts and publishes them.
 type server struct {
-	data        string // data directory
-	kinds       map[string]kind
-	assemblies  *assemblies
-	fragments   *fragments
-	runs        *testRuns
-	deployments *deployments
+	data       string // data directory
+	kinds      map[string]kind
+	assemblies *assemblies
+	fragments  *fragments
+	runs       *testRuns
 }
 
 func newServer(data string, kinds map[string]kind) (*server, error) {
@@ -45,18 +40,13 @@ func newServer(data string, kinds map[string]kind) (*server, error) {
 		return nil, err
 	}
 	s.runs = runs
-	deployments, err := loadDeployments(filepath.Join(data, "deployments"), s.buildDeployed)
-	if err != nil {
-		return nil, err
-	}
-	s.deployments = deployments
 	return s, nil
 }
 
-// shutdown cancels every test run and deployment task still going and waits
-// until each has wound down, or ctx is done.
+// shutdown cancels every test run still going and waits until each has wound
+// down, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	return errors.Join(s.runs.shutdown(ctx), s.deployments.shutdown(ctx))
+	return s.runs.shutdown(ctx)
 }
 
 func (s *server) credentialsPath() string { return filepath.Join(s.data, "credentials.json") }
@@ -92,18 +82,6 @@ func (s *server) routes() http.Handler {
 	handle("POST /api/test-runs/{id}/cancel", s.cancelTest)
 	handle("DELETE /api/test-runs/{id}", s.deleteTest)
 	handle("GET /api/test-runs/{id}/events", s.testEvents)
-
-	handle("GET /api/deployments", s.listDeployments)
-	handle("POST /api/deployments", s.createDeployment)
-	handle("GET /api/deployments/{id}", s.getDeployment)
-	handle("DELETE /api/deployments/{id}", s.deleteDeployment)
-	handle("GET /api/deployments/{id}/tasks", s.listTasks)
-	handle("POST /api/deployments/{id}/tasks", s.submitTask)
-	handle("GET /api/deployments/{id}/tasks/{task}", s.getTask)
-	handle("POST /api/deployments/{id}/tasks/{task}/cancel", s.cancelTask)
-	handle("GET /api/deployments/{id}/tasks/{task}/events", s.taskEvents)
-	handle("GET /api/deployments/{id}/files/{tree}", s.listFiles)
-	handle("GET /api/deployments/{id}/files/{tree}/{path...}", s.getFile)
 	return mux
 }
 
@@ -231,14 +209,11 @@ func (s *server) updateAssembly(w http.ResponseWriter, r *http.Request) error {
 }
 
 // deleteAssembly deletes an assembly, a draft or a published one, with its
-// test runs, unless a deployment runs it or a test run of it is running.
+// test runs, unless a test run of it is running.
 func (s *server) deleteAssembly(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	if _, err := s.assemblies.get(id); err != nil {
 		return err
-	}
-	if s.deployments.uses(id) {
-		return errDeployed
 	}
 	if err := s.runs.deleteOf(id); err != nil {
 		return err
@@ -330,167 +305,6 @@ func (s *server) testEvents(w http.ResponseWriter, r *http.Request) error {
 	return streamEvents(w, r, log)
 }
 
-// Deployments.
-
-// buildDeployed assembles the published assembly with the given ID in the
-// given places, where it makes every warehouse the assembly refers to.
-func (s *server) buildDeployed(id string, at places) (*factory.Unit, runner.Options, error) {
-	a, err := s.assemblies.get(id)
-	if err != nil {
-		return nil, runner.Options{}, err
-	}
-	if err := s.ready(a); err != nil {
-		return nil, runner.Options{}, err
-	}
-	for _, w := range a.Spec.warehouses() {
-		if err := os.MkdirAll(filepath.Join(at.warehouses, w), 0o755); err != nil {
-			return nil, runner.Options{}, err
-		}
-	}
-	u, err := s.unit(a, at)
-	return u, runner.Options{Concurrency: a.Spec.Concurrency}, err
-}
-
-func (s *server) listDeployments(w http.ResponseWriter, _ *http.Request) error {
-	return writeJSON(w, http.StatusOK, s.deployments.list())
-}
-
-func (s *server) createDeployment(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Name      string `json:"name"`
-		Assembly  string `json:"assembly"`
-		Workspace string `json:"workspace"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		return err
-	}
-	if strings.TrimSpace(body.Name) == "" {
-		return fmt.Errorf("%w: name is required", errInvalid)
-	}
-	a, err := s.assemblies.get(body.Assembly)
-	if errors.Is(err, errNotFound) {
-		return fmt.Errorf("%w: no assembly %q", errInvalid, body.Assembly)
-	}
-	if err != nil {
-		return err
-	}
-	if a.Status != statusPublished {
-		return fmt.Errorf("%w: only a published assembly can be deployed", errInvalid)
-	}
-	if body.Workspace != "" {
-		if err := checkWorkspace(body.Workspace); err != nil {
-			return err
-		}
-	}
-	d := deployment{
-		ID: newID(), Name: strings.TrimSpace(body.Name), Assembly: a.ID, Workspace: body.Workspace,
-		CreatedAt: time.Now().UTC(),
-	}
-	if err := s.deployments.create(d); err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusCreated, d)
-}
-
-func (s *server) getDeployment(w http.ResponseWriter, r *http.Request) error {
-	d, err := s.deployments.get(r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, d)
-}
-
-func (s *server) deleteDeployment(w http.ResponseWriter, r *http.Request) error {
-	if err := s.deployments.delete(r.PathValue("id")); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-func (s *server) listTasks(w http.ResponseWriter, r *http.Request) error {
-	tasks, err := s.deployments.tasks(r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, tasks)
-}
-
-func (s *server) submitTask(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Harness        string `json:"harness"`
-		Input          string `json:"input"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		return err
-	}
-	d, err := s.deployments.get(r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	a, err := s.assemblies.get(d.Assembly)
-	if err != nil {
-		return err
-	}
-	instance, err := a.Spec.instance(body.Harness)
-	if err != nil {
-		return err
-	}
-	if body.TimeoutSeconds < 0 {
-		return fmt.Errorf("%w: negative timeout", errInvalid)
-	}
-	t, err := s.deployments.submit(task{
-		ID: newID(), Deployment: d.ID, Harness: instance, Input: body.Input, TimeoutSeconds: body.TimeoutSeconds,
-		State: "queued", QueuedAt: time.Now().UTC(),
-	})
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusCreated, t)
-}
-
-func (s *server) getTask(w http.ResponseWriter, r *http.Request) error {
-	t, _, err := s.deployments.task(r.PathValue("id"), r.PathValue("task"))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, t)
-}
-
-func (s *server) cancelTask(w http.ResponseWriter, r *http.Request) error {
-	if err := s.deployments.cancel(r.PathValue("id"), r.PathValue("task")); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-// taskEvents streams a deployment task's events (see streamEvents).
-func (s *server) taskEvents(w http.ResponseWriter, r *http.Request) error {
-	_, log, err := s.deployments.task(r.PathValue("id"), r.PathValue("task"))
-	if err != nil {
-		return err
-	}
-	return streamEvents(w, r, log)
-}
-
-func (s *server) listFiles(w http.ResponseWriter, r *http.Request) error {
-	files, err := s.deployments.files(r.PathValue("id"), r.PathValue("tree"))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, files)
-}
-
-func (s *server) getFile(w http.ResponseWriter, r *http.Request) error {
-	f, err := s.deployments.file(r.PathValue("id"), r.PathValue("tree"), r.PathValue("path"))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusOK, f)
-}
-
 // Helpers.
 
 const maxBody = 8 << 20
@@ -529,8 +343,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errBusy),
-		errors.Is(err, errDeployed):
+	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning):
 		status = http.StatusConflict
 	}
 	writeJSON(w, status, body)
