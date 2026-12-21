@@ -284,6 +284,12 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		// What is found to hold keeps to the ontology as it is now.
+		if op.Outcome != semantic.Invalid {
+			if err := conforms(tx, Ref{op.Kind, op.Object}); err != nil {
+				return err
+			}
+		}
 		if err := r.Resolve(op.Outcome, fallen, at); err != nil {
 			return err
 		}

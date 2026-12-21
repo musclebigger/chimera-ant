@@ -111,6 +111,9 @@ func TestAConceptIsReusedForATermOfTheSameMeaning(t *testing.T) {
 	if !slices.Equal(c.Aliases, []string{"supplier", "vendor"}) || c.Version != 2 || c.ID != "C-merchant" {
 		t.Errorf("C-merchant reused for supplier %+v", c)
 	}
+	if open := rechecks(t, rt); len(open) != 0 {
+		t.Errorf("an alias added rechecks %v", sortedKeys(open))
+	}
 	before := current(t, rt)
 	rc, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "run-2", Key: "reuse-vendor", Base: before, Reason: "vendor means merchant here",
 		Ops: []semantic.Op{semantic.ReuseConcept{Concept: "C-merchant", Term: "vendor"}}})
@@ -333,4 +336,41 @@ func TestEveryLiveDomainIsCarried(t *testing.T) {
 	if len(p.Domains) != 2 {
 		t.Errorf("domains carried %+v", p.Domains)
 	}
+}
+
+// TestAConceptRevisedAndBackInOneRequestIsNoChange: a concept revised and
+// revised back in one request is as it was: no change, no version, nothing
+// rechecked.
+func TestAConceptRevisedAndBackInOneRequestIsNoChange(t *testing.T) {
+	rt := drafted(t)
+	before, number := current(t, rt), ontology(t, rt, runtime.Latest).Number
+	rc, err := submit(t, rt, agents,
+		semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many, by day"},
+		semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments"})
+	if err != nil || rc.Request.Status != runtime.NoOp || current(t, rt) != before {
+		t.Errorf("revised and back: %+v, %v", rc.Request, err)
+	}
+	o := ontology(t, rt, runtime.Latest)
+	if c := concept(o, "C-count"); c.Version != 1 || o.Number != number {
+		t.Errorf("C-count %+v, ontology v%d, was v%d", c, o.Number, number)
+	}
+	if open := rechecks(t, rt); len(open) != 0 {
+		t.Errorf("rechecks %v", sortedKeys(open))
+	}
+}
+
+// TestARelationBreakingItsConceptsIsNotFoundToHold: a relation a revised
+// concept no longer allows is not resolved as holding; invalidated, it is
+// resolved as invalid.
+func TestARelationBreakingItsConceptsIsNotFoundToHold(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-paid"}})
+	if open := rechecks(t, rt); open["relation:R1"] == nil {
+		t.Fatalf("rechecks %v: want R1, of RT-about, from N2, a count", sortedKeys(open))
+	}
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("R1, which C-count no longer allows, found to hold: %v", err)
+	}
+	apply(t, rt, agents, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "a count takes part in payments only"},
+		semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.Invalid})
 }
