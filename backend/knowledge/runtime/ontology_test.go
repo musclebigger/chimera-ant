@@ -535,3 +535,18 @@ func TestARelationInvalidatedAsItsPropagatingTypeIsRevisedRechecksWhatItCarried(
 		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
 	}
 }
+
+// TestARelationInvalidatedRechecksWhatItCarriedAChangeTo: invalidating a
+// relation of a type that propagates takes away what its To rested on: the
+// To, and what rests on it, are rechecked, whatever else the request did.
+func TestARelationInvalidatedRechecksWhatItCarriedAChangeTo(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, counted"},
+		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
+	}
+}

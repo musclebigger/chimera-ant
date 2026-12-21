@@ -402,6 +402,11 @@ func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
 	if err := tx.Save(obj); err != nil {
 		return err
 	}
+	if rel, ok := obj.(*semantic.Relation); ok {
+		if err := unrelated(tx, rel, at); err != nil {
+			return err
+		}
+	}
 	return retire(tx, Ref{op.Kind, op.ID}, at)
 }
 

@@ -343,6 +343,23 @@ func depend(tx Tx, by Ref, on []Ref, at semantic.Stamp) error {
 	return nil
 }
 
+// unrelated rechecks what an invalidated relation carried a change to: its
+// To, and what rests on it, if its type propagates, for the To rested on its
+// From through it.
+func unrelated(tx Tx, rel *semantic.Relation, at semantic.Stamp) error {
+	t, err := tx.RelationType(rel.Type)
+	if err != nil || !t.Propagates {
+		return err
+	}
+	from, to := Ref{semantic.KindRelation, rel.ID}, Ref{semantic.KindNode, rel.To}
+	rest, err := walk(tx, []step{{to, []Ref{from, to}}}, map[Ref]bool{from: true, to: true})
+	if err != nil {
+		return err
+	}
+	all := append([]Affected{{Ref: to, Direct: true, Path: []Ref{from, to}}}, rest...)
+	return reopen(tx, all, fmt.Sprintf("relation %s invalidated, which node %s rested on", rel.ID, rel.To), at)
+}
+
 // retire retires the recheck of an object no longer verified itself, if it
 // has one.
 func retire(tx Tx, ref Ref, at semantic.Stamp) error {
