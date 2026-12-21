@@ -175,7 +175,7 @@ func moveEvidence(t *txn) error {
 	if err := t.q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'`).Scan(&logged); err != nil {
 		return err
 	}
-	if _, err := t.q.ExecContext(ctx, evidenceTable("evidence_moved") + linksTable); err != nil {
+	if _, err := t.q.ExecContext(ctx, evidenceTable("evidence_moved")+linksTable); err != nil {
 		return err
 	}
 	rows, err := t.q.QueryContext(ctx, `SELECT body FROM evidence ORDER BY id`)
