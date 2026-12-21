@@ -436,3 +436,17 @@ func TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused(t *testing.
 		t.Errorf("N3 classified under C-club, deprecated in the same request: %v", err)
 	}
 }
+
+// TestAnIndexNewlyCoveringAConceptDeprecatedInTheRequestIsRefused: an index
+// does not come to cover a concept the same request deprecated; one it
+// covered before stays covered.
+func TestAnIndexNewlyCoveringAConceptDeprecatedInTheRequestIsRefused(t *testing.T) {
+	rt := drafted(t)
+	if err := try(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants", Concepts: []string{"C-merchant"}},
+		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("X1 covering C-merchant, deprecated in the same request: %v", err)
+	}
+	apply(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants", Concepts: []string{"C-merchant"}})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"})
+	apply(t, rt, agents, semantic.ScopeIndex{Index: "X1", Scope: "merchants we pay", Concepts: []string{"C-merchant"}})
+}

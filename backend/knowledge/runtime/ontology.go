@@ -438,8 +438,9 @@ func conforms(r Reader, ref Ref) error {
 
 // keepsToOntology reports, as an error, whether what a request committed
 // keeps to the ontology as the request leaves it: its nodes and relations in
-// effect, a node it classified under a concept in use, a relation it made of
-// a type in use, and what a recheck it resolved found to hold.
+// effect, a node it classified and a concept an index came to cover in use, a
+// relation it made of a type in use, and what a recheck it resolved found to
+// hold.
 func keepsToOntology(r Reader, changes []Change) error {
 	for _, c := range changes {
 		ref := Ref{c.Kind, c.Object}
@@ -484,6 +485,29 @@ func keepsToOntology(r Reader, changes []Change) error {
 			}
 			if err := t.Usable(); err != nil {
 				return fmt.Errorf("relation %s: %w", rel.ID, err)
+			}
+		case semantic.KindIndex:
+			// What an index came to cover in the request is in use.
+			var before, after struct{ Concepts []string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			for _, id := range after.Concepts {
+				if slices.Contains(before.Concepts, id) {
+					continue
+				}
+				concept, err := r.Concept(id)
+				if err != nil {
+					return err
+				}
+				if err := concept.Usable(); err != nil {
+					return fmt.Errorf("index %s: %w", c.Object, err)
+				}
 			}
 		case semantic.KindRecheck:
 			var rc semantic.Recheck
