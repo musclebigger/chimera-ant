@@ -1,10 +1,13 @@
 package runtime_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"knowledge/production"
 	"knowledge/runtime"
@@ -150,7 +153,7 @@ func TestAnUpdatedSourceLeavesItsEvidenceToBeVerifiedAgain(t *testing.T) {
 	// The payments are updated; the versions before can no longer be read.
 	rc, err := submit(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
 	must(t, err)
-	if got := summary(rc.Changes); !slices.Equal(got, []string{"evidence E1 modified", "evidence E2 modified"}) {
+	if got := summary(rc.Changes); !slices.Equal(got, []string{"data_source payments created", "evidence E1 modified", "evidence E2 modified"}) {
 		t.Errorf("the update changed %v", got)
 	}
 	for _, id := range []string{"E1", "E2"} {
@@ -187,15 +190,13 @@ func TestAnUpdatedSourceLeavesItsEvidenceToBeVerifiedAgain(t *testing.T) {
 	if e := evidence(t, rt, "E3"); e.Validity != semantic.Valid || e.SourceVersion != "sha256:77" {
 		t.Errorf("E3 verified again %+v: want valid, still of the version it was read from", e)
 	}
-	// Evidence that holds is not reviewed, and the same update again, or of
-	// the version evidence was read from, changes nothing.
+	// Evidence that holds is not reviewed, and the same update again changes
+	// nothing.
 	if err := try(t, rt, agents, semantic.ReviewEvidence{Evidence: "E3", Validity: semantic.Inapplicable}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("valid evidence reviewed: %v", err)
 	}
-	for _, again := range []semantic.UpdateSource{{Source: "payments", Version: "sha256:cd34"}, {Source: "manual.md", Version: "sha256:77", Historical: true}} {
-		if rc, err := submit(t, rt, person, again); err != nil || rc.Request.Status != runtime.NoOp {
-			t.Errorf("%+v: %+v, %v", again, rc.Request, err)
-		}
+	if rc, err := submit(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"}); err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("the same update again: %+v, %v", rc.Request, err)
 	}
 }
 
@@ -217,5 +218,69 @@ func TestARelationTracesToItsEvidenceAndItsEnds(t *testing.T) {
 	before, err := rt.TraceRelationAt(ctx, current(t, rt)-1, "R1")
 	if !runtime.IsNotFound(err) {
 		t.Errorf("R1 before it was made: %+v, %v", before, err)
+	}
+}
+
+// TestEvidenceRecordedAfterItsSourceWasUpdatedIsToBeVerified: evidence read
+// from a version its source was said, before, to have left is to be verified
+// again from the start.
+func TestEvidenceRecordedAfterItsSourceWasUpdatedIsToBeVerified(t *testing.T) {
+	rt := withManual(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending || e.Access != semantic.Unavailable || e.SourceNow != "sha256:cd34" {
+		t.Errorf("evidence recorded after its source was updated %+v", e)
+	}
+	// Evidence of the version the source is now is valid.
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:77"})
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W3", Candidate: "c1"}, Field: semantic.Field{Source: "manual.md", Name: "fraud definition"}, Quote: "amount"})
+	if e := evidence(t, rt, "E3"); e.Validity != semantic.Valid || e.SourceNow != "" {
+		t.Errorf("evidence of the source's version %+v", e)
+	}
+}
+
+// TestASourceUpdateIsAgainstWhatTheSourceWasLast: evidence follows its
+// source from the version it was last said to be, not only from the version
+// it was read from.
+func TestASourceUpdateIsAgainstWhatTheSourceWasLast(t *testing.T) {
+	rt := withManual(t)
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W3", Candidate: "c1"}, Field: semantic.Field{Source: "manual.md", Name: "fraud definition"}, Quote: "amount"})
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:78", Historical: true})
+	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E3", Validity: semantic.Valid})
+	// The same update again is no change: what was verified stays so.
+	if rc, err := submit(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:78", Historical: true}); err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("the same update again: %+v, %v", rc.Request, err)
+	}
+	if e := evidence(t, rt, "E3"); e.Validity != semantic.Valid {
+		t.Errorf("E3 after the same update again %+v", e)
+	}
+	// A new version leaves it to be verified again; the version it was read
+	// from coming back makes it hold again.
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:79"})
+	if e := evidence(t, rt, "E3"); e.Validity != semantic.Pending || e.Access != semantic.Unavailable {
+		t.Errorf("E3 after another version %+v", e)
+	}
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:77"})
+	if e := evidence(t, rt, "E3"); e.Validity != semantic.Valid || e.Access != semantic.Available || e.SourceNow != "" {
+		t.Errorf("E3 once its source is back at the version it was read from %+v", e)
+	}
+}
+
+// TestGroundingChecksEachNodeOnce: a synthesis drawn from the two before it,
+// many deep, is grounded without going through its nodes again and again.
+func TestGroundingChecksEachNodeOnce(t *testing.T) {
+	rt := fixture(t)
+	organized(t, rt)
+	prev, last := "N1", "N2"
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("S%d", i)
+		apply(t, rt, agents, semantic.AddNode{ID: id, Domain: "D-pay", Kind: semantic.Synthesis, Statement: "x", DerivedFrom: []string{prev, last}})
+		prev, last = last, id
+	}
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := rt.Submit(c, agents, runtime.ChangeRequest{Key: "deep", Base: current(t, rt),
+		Ops: []semantic.Op{semantic.Relate{ID: "R1", Type: "RT-about", From: last, To: "N1"}}}); err != nil {
+		t.Errorf("a relation to a deep synthesis: %v", err)
 	}
 }

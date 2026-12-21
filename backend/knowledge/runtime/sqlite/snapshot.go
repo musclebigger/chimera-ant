@@ -58,7 +58,21 @@ func (s *snapshot) Ontology() (runtime.Version, error) {
 }
 
 func (s *snapshot) IDs(kind semantic.ObjectKind) ([]string, error) {
-	return s.t.ids("SELECT DISTINCT object FROM changes WHERE kind = ? AND version <= ?", kind, s.v)
+	ids, err := s.t.ids("SELECT DISTINCT object FROM changes WHERE kind = ? AND version <= ?", kind, s.v)
+	if err != nil || kind != semantic.KindEvidenceLink {
+		return ids, err
+	}
+	// And the links that evidence attached before #5 became.
+	for _, field := range []string{"Node", "Relation"} {
+		old, err := s.t.ids("SELECT 'L-' || object FROM ("+latest+") WHERE json_extract(after, ?3) IS NOT NULL",
+			semantic.KindEvidence, s.v, "$."+field)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, old...)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // at reads the object of kind with id as it was at the snapshot's version.
@@ -188,6 +202,10 @@ func (s *snapshot) Evidence(id string) (*semantic.Evidence, error) {
 
 func (s *snapshot) Index(id string) (*semantic.Index, error) {
 	return at[semantic.Index](s, semantic.KindIndex, id)
+}
+
+func (s *snapshot) DataSource(id string) (*semantic.DataSource, error) {
+	return at[semantic.DataSource](s, semantic.KindDataSource, id)
 }
 
 func (s *snapshot) EvidenceLink(id string) (*semantic.EvidenceLink, error) {

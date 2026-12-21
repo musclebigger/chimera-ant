@@ -534,6 +534,8 @@ func refOf(obj any) (Ref, error) {
 		return Ref{semantic.KindEvidence, o.ID}, nil
 	case *semantic.EvidenceLink:
 		return Ref{semantic.KindEvidenceLink, o.ID}, nil
+	case *semantic.DataSource:
+		return Ref{semantic.KindDataSource, o.ID}, nil
 	case *semantic.Index:
 		return Ref{semantic.KindIndex, o.ID}, nil
 	}
@@ -558,6 +560,8 @@ func decode(kind semantic.ObjectKind, data json.RawMessage) (any, error) {
 		obj = new(semantic.Evidence)
 	case semantic.KindEvidenceLink:
 		obj = new(semantic.EvidenceLink)
+	case semantic.KindDataSource:
+		obj = new(semantic.DataSource)
 	case semantic.KindIndex:
 		obj = new(semantic.Index)
 	default:
@@ -583,6 +587,8 @@ func load(r Reader, ref Ref) (any, error) {
 		return r.Evidence(ref.ID)
 	case semantic.KindEvidenceLink:
 		return r.EvidenceLink(ref.ID)
+	case semantic.KindDataSource:
+		return r.DataSource(ref.ID)
 	case semantic.KindIndex:
 		return r.Index(ref.ID)
 	}

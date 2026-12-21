@@ -91,7 +91,7 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			if err != nil {
 				return err
 			}
-			if err := grounded(tx, id, map[string]bool{}); err != nil {
+			if err := grounded(tx, id, map[string]bool{}, map[string]bool{}); err != nil {
 				return err
 			}
 			from = append(from, n)
@@ -180,8 +180,9 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		}
 		// A relation rests on its ends, which trace to the work they come
 		// from; evidence linked to it is more.
+		ok := map[string]bool{}
 		for _, end := range []string{op.From, op.To} {
-			if err := grounded(tx, end, map[string]bool{}); err != nil {
+			if err := grounded(tx, end, map[string]bool{}, ok); err != nil {
 				return err
 			}
 		}
@@ -203,6 +204,13 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		// Its source may have been said to be of another version already.
+		switch d, err := tx.DataSource(op.Field.Source); {
+		case err == nil:
+			e.SourceChanged(d.Version, d.Historical)
+		case !IsNotFound(err):
+			return err
+		}
 		return tx.Insert(e)
 	case semantic.LinkEvidence:
 		return link(tx, op, at)
@@ -216,8 +224,24 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		}
 		return tx.Save(e)
 	case semantic.UpdateSource:
-		if op.Source == "" || op.Version == "" {
-			return fmt.Errorf("%w: a source updated names itself and its version", semantic.ErrInvalid)
+		switch d, err := tx.DataSource(op.Source); {
+		case err == nil:
+			if err := d.Update(op.Version, op.Historical, at); err != nil {
+				return err
+			}
+			if err := tx.Save(d); err != nil {
+				return err
+			}
+		case IsNotFound(err):
+			d, err := semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
+			if err != nil {
+				return err
+			}
+			if err := tx.Insert(d); err != nil {
+				return err
+			}
+		default:
+			return err
 		}
 		read, err := tx.EvidenceFrom(op.Source)
 		if err != nil {
@@ -339,8 +363,12 @@ func link(tx Tx, op semantic.LinkEvidence, at semantic.Stamp) error {
 
 // grounded checks that a node rests, directly or through the nodes it is
 // drawn from, on work of the knowledge production layer: a reference to
-// nothing, or a chain going round, is no ground.
-func grounded(r Reader, id string, seen map[string]bool) error {
+// nothing, or a chain going round, is no ground. Seen are the nodes on the way
+// to it, and ok those found grounded, which are not checked again.
+func grounded(r Reader, id string, seen, ok map[string]bool) error {
+	if ok[id] {
+		return nil
+	}
 	if seen[id] {
 		return fmt.Errorf("%w: node %s rests on itself", semantic.ErrInvalid, id)
 	}
@@ -359,10 +387,11 @@ func grounded(r Reader, id string, seen map[string]bool) error {
 		}
 	}
 	for _, d := range n.DerivedFrom {
-		if err := grounded(r, d, seen); err != nil {
+		if err := grounded(r, d, seen, ok); err != nil {
 			return err
 		}
 	}
+	ok[id] = true
 	return nil
 }
 

@@ -320,6 +320,15 @@ func TestEvidenceAttachedBeforeLinksBecomesItsLink(t *testing.T) {
 	if got := links(1); len(got) != 0 {
 		t.Errorf("N1's links at version 1: %v", got)
 	}
+	if err := rt.At(ctx, 2, func(snap runtime.Snapshot) error {
+		ids, err := snap.IDs(semantic.KindEvidenceLink)
+		if err == nil && (len(ids) != 1 || ids[0] != "L-E1") {
+			t.Errorf("the evidence links at version 2: %v", ids)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if tr, err := rt.TraceAt(ctx, 2, "N1"); err != nil || len(tr.Evidence) != 1 || tr.Evidence[0].Field.Version != "v1" {
 		t.Errorf("N1 traced at version 2: %+v, %v", tr, err)
 	}

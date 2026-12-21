@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS relations (
 	state TEXT NOT NULL, body TEXT NOT NULL);
 ` + evidenceTable("evidence") + `
 ` + linksTable + `
+CREATE TABLE IF NOT EXISTS data_sources (id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS indexes (
 	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id), parent TEXT REFERENCES indexes(id),
 	state TEXT NOT NULL, body TEXT NOT NULL);
@@ -111,7 +112,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "indexes", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "indexes", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -293,6 +294,10 @@ func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
 	return nodes, nil
 }
 
+func (t *txn) DataSource(id string) (*semantic.DataSource, error) {
+	return get[semantic.DataSource](t, "data_sources", "data source", id)
+}
+
 func (t *txn) EvidenceLink(id string) (*semantic.EvidenceLink, error) {
 	return get[semantic.EvidenceLink](t, "evidence_links", "evidence link", id)
 }
@@ -428,6 +433,11 @@ func (t *txn) Insert(obj any) error {
 		}
 		return t.exec("INSERT INTO evidence (id, work, candidate, source, state, body) VALUES (?, ?, ?, ?, ?, ?)",
 			o.ID, o.Source.Work, o.Source.Candidate, o.Field.Source, o.State, body)
+	case *semantic.DataSource:
+		if err := exists("data_sources", "data source", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO data_sources (id, body) VALUES (?, ?)", o.ID, body)
 	case *semantic.EvidenceLink:
 		if err := exists("evidence_links", "evidence link", o.ID); err != nil {
 			return err
@@ -471,6 +481,8 @@ func (t *txn) Save(obj any) error {
 		return t.update("UPDATE evidence SET state = ?, body = ? WHERE id = ?", "evidence", o.ID, o.State, body, o.ID)
 	case *semantic.EvidenceLink:
 		return t.update("UPDATE evidence_links SET state = ?, body = ? WHERE id = ?", "evidence link", o.ID, o.State, body, o.ID)
+	case *semantic.DataSource:
+		return t.update("UPDATE data_sources SET body = ? WHERE id = ?", "data source", o.ID, body, o.ID)
 	case *semantic.Index:
 		if err := t.update("UPDATE indexes SET state = ?, body = ? WHERE id = ?", "index", o.ID, o.State, body, o.ID); err != nil {
 			return err

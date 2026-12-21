@@ -36,6 +36,9 @@ const (
 	// KindEvidenceLink is a piece of evidence linked to a node or a
 	// relation, which belongs with Evidence.
 	KindEvidenceLink ObjectKind = "evidence_link"
+	// KindDataSource is what is told of a data source evidence is read
+	// from, which belongs with Evidence.
+	KindDataSource ObjectKind = "data_source"
 )
 
 // lifecycle is what the objects that are active until invalidated share.

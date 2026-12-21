@@ -44,6 +44,7 @@ type Reader interface {
 	// LinksFrom those of the evidence: invalidated ones included, in order.
 	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
 	LinksFrom(evidence string) ([]*semantic.EvidenceLink, error)
+	DataSource(id string) (*semantic.DataSource, error)
 	// EvidenceFrom returns the live evidence read from the data source.
 	EvidenceFrom(source string) ([]*semantic.Evidence, error)
 

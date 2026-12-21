@@ -110,22 +110,30 @@ func NewEvidence(id string, source Source, field Field, typ SourceType, location
 }
 
 // SourceChanged takes in that the evidence's source is now of version, and
-// whether the version it was read from can still be read: unless it was read
-// from that version, it is to be verified again. It reports whether the
+// whether the versions it was of before can still be read, against what the
+// source was last said to be. Back at the version it was read from, the
+// evidence holds, readable; at a version it was not last said to be, it is to
+// be verified again; at the version it was last said to be, only whether the
+// version it was read from can be read may change. It reports whether the
 // evidence changed.
 func (e *Evidence) SourceChanged(version string, historical bool) bool {
-	if !e.Live() || version == e.SourceVersion || e.Validity == Inapplicable {
+	if !e.Live() {
 		return false
 	}
+	was := *e
 	access := Unavailable
 	if historical {
 		access = Available
 	}
-	if e.Validity == Pending && e.SourceNow == version && e.Access == access {
-		return false
+	switch {
+	case version == e.SourceVersion:
+		e.Validity, e.SourceNow, e.Access = Valid, "", Available
+	case version != e.SourceNow:
+		e.Validity, e.SourceNow, e.Access = Pending, version, access
+	default:
+		e.Access = access
 	}
-	e.Validity, e.SourceNow, e.Access = Pending, version, access
-	return true
+	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
 }
 
 // Verifiable reports whether the evidence can be verified again: the version
@@ -157,6 +165,37 @@ func (e *Evidence) Review(v Validity) error {
 // Invalidate marks the evidence as no longer holding at all; it stays, and
 // so do its links.
 func (e *Evidence) Invalidate(inv Invalidation) error { return e.invalidate("evidence "+e.ID, inv) }
+
+// DataSource is what Knowledge Runtime was last told of a data source: the
+// version it is of, and whether the versions it was of before can still be
+// read. Evidence recorded later from another version is to be verified again
+// from the start.
+type DataSource struct {
+	ID         string
+	Version    string
+	Historical bool
+	Updated    Stamp
+}
+
+// NewDataSource returns what is told of a data source.
+func NewDataSource(id, version string, historical bool, at Stamp) (*DataSource, error) {
+	if err := firstError(required("a data source", id), required("the version of a data source", version)); err != nil {
+		return nil, err
+	}
+	return &DataSource{ID: id, Version: version, Historical: historical, Updated: at}, nil
+}
+
+// Update takes in what is told of the data source now; told as it is, it
+// changes nothing.
+func (d *DataSource) Update(version string, historical bool, at Stamp) error {
+	if err := required("the version of a data source", version); err != nil {
+		return err
+	}
+	if version != d.Version || historical != d.Historical {
+		d.Version, d.Historical, d.Updated = version, historical, at
+	}
+	return nil
+}
 
 // Stance is what evidence is to what it is linked to.
 type Stance string
