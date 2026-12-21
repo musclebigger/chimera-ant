@@ -267,6 +267,7 @@ var referrers = map[semantic.ObjectKind][]referrer{
 	},
 	semantic.KindRelationType: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE type = ? AND state = 'active'"},
+		{semantic.KindConcept, "SELECT c.id FROM concepts c, json_each(CAST(c.body AS TEXT), '$.Relations') r WHERE r.value = ? AND c.state = 'active'"},
 	},
 	semantic.KindNode: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE ? IN (from_node, to_node) AND state = 'active'"},

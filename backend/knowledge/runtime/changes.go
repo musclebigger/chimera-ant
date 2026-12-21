@@ -147,7 +147,17 @@ type Change struct {
 // it the same again gives the same digest, which is how going round in
 // circles shows.
 func (c Change) Digest() string {
-	sum := sha256.Sum256(content(c.After))
+	what := content(c.After)
+	// A concept or a relation type said again as it was is what it was,
+	// whatever version that makes it.
+	if c.Kind == semantic.KindConcept || c.Kind == semantic.KindRelationType {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(what, &fields) == nil {
+			delete(fields, "Version")
+			what, _ = json.Marshal(fields) // a map of raw values marshals
+		}
+	}
+	sum := sha256.Sum256(what)
 	return hex.EncodeToString(sum[:])
 }
 

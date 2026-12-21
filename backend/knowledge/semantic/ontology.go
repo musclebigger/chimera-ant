@@ -77,7 +77,8 @@ func (c *Concept) say(terms ConceptTerms, relations []*RelationType) error {
 		return err
 	}
 	for _, t := range relations {
-		if err := t.usable(); err != nil {
+		// A relation type deprecated since the concept said it may stay.
+		if err := t.usable(); err != nil && (!t.Live() || !slices.Contains(c.Relations, t.ID)) {
 			return err
 		}
 	}

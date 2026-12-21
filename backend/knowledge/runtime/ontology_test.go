@@ -229,3 +229,100 @@ func TestTheOntologyIsCarriedAsAPackage(t *testing.T) {
 		t.Errorf("the merchant packaged %+v", c)
 	}
 }
+
+// TestAClassificationKeepsToTheConceptsRelations: a node in a relation its
+// concept's members do not take part in is not classified under it.
+func TestAClassificationKeepsToTheConceptsRelations(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N3"})
+	if err := try(t, rt, agents, semantic.ClassifyNode{Node: "N3", Concept: "C-merchant"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("N3, in a relation of RT-paid, classified a merchant: %v", err)
+	}
+}
+
+// TestARelationTypeAConceptSaysStays: a relation type a concept says its
+// members take part in is not invalidated under it; deprecated, the concept
+// is revised and carried without it.
+func TestARelationTypeAConceptSaysStays(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about", "RT-paid"}})
+	if err := try(t, rt, person, semantic.Invalidate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("RT-paid, which C-merchant says, invalidated: %v", err)
+	}
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "says nothing"})
+	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-merchant", Term: "supplier"})
+	p, err := rt.ExportOntology(ctx, "x")
+	must(t, err)
+	for _, c := range p.Concepts {
+		if c.ID == "C-merchant" && !slices.Equal(c.Relations, []string{"RT-about"}) {
+			t.Errorf("C-merchant carried with relations %v", c.Relations)
+		}
+	}
+	read(t, rt, func(r runtime.Reader) error {
+		im, err := r.Referrers(semantic.KindRelationType, "RT-about")
+		for _, x := range im {
+			if x.Kind == semantic.KindConcept && x.ID != "C-merchant" {
+				t.Errorf("RT-about's referrers %v", im)
+			}
+		}
+		return err
+	})
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindRelationType, ID: "RT-about"}})
+	must(t, err)
+	for _, a := range im.Affected {
+		if a.Kind == semantic.KindConcept {
+			t.Errorf("impact of RT-about: %+v", im.Affected)
+		}
+	}
+}
+
+// TestARelationTypeNoLongerPropagatingRechecksWhatItCarriedTo: what a
+// relation type carried a change to before it was revised not to is
+// rechecked too.
+func TestARelationTypeNoLongerPropagatingRechecksWhatItCarriedTo(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"})
+	if open := rechecks(t, rt); open["node:N1"] == nil || open["relation:R1"] == nil {
+		t.Errorf("rechecks %v: want N1, which R1 carried a change to, and R1", sortedKeys(open))
+	}
+}
+
+// TestAConceptSaidAsBeforeIsTheSameChangeAgain: a concept revised back to
+// what it was is what it was, for telling that organization goes round.
+func TestAConceptSaidAsBeforeIsTheSameChangeAgain(t *testing.T) {
+	rt := drafted(t)
+	terms := func(def string) semantic.ReviseConcept {
+		return semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: def}
+	}
+	var digests []string
+	for _, def := range []string{"how many", "how many payments", "how many"} {
+		before := current(t, rt)
+		apply(t, rt, agents, terms(def))
+		read(t, rt, func(r runtime.Reader) error {
+			cs, err := r.Changes(runtime.ChangeFilter{Since: before, Kind: semantic.KindConcept})
+			if err == nil {
+				digests = append(digests, cs[0].Digest())
+			}
+			return err
+		})
+	}
+	if digests[0] != digests[2] || digests[0] == digests[1] {
+		t.Errorf("digests %v: want the first and the last alike", digests)
+	}
+}
+
+// TestEveryLiveDomainIsCarried: a domain with no concept yet is carried too.
+func TestEveryLiveDomainIsCarried(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.CreateDomain{ID: "D-geo", Name: "geography"})
+	p, err := rt.ExportOntology(ctx, "x")
+	must(t, err)
+	if len(p.Domains) != 2 {
+		t.Errorf("domains carried %+v", p.Domains)
+	}
+}

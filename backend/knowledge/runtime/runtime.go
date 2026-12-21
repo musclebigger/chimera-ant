@@ -128,6 +128,9 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		if err := keepsTo(tx, n, c); err != nil {
+			return err
+		}
 		if err := n.Classify(c, at); err != nil {
 			return err
 		}

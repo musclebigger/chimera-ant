@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 
 	"knowledge/semantic"
@@ -124,34 +123,44 @@ func (rt *Runtime) Ontology(ctx context.Context, v Version) (Ontology, error) {
 
 // ExportOntology returns the ontology in use now, as a package named
 // source: the live domains, and the concepts and relation types neither
-// invalidated nor deprecated.
+// invalidated nor deprecated, each concept saying the relation types carried
+// with it only.
 func (rt *Runtime) ExportOntology(ctx context.Context, source string) (semantic.OntologyPackage, error) {
 	o, err := rt.Ontology(ctx, Latest)
 	if err != nil {
 		return semantic.OntologyPackage{}, err
 	}
 	p := semantic.OntologyPackage{Source: source, Number: o.Number}
-	domains := map[string]bool{}
-	for _, c := range o.Concepts {
-		if c.Usable() != nil {
-			continue
-		}
-		p.Concepts = append(p.Concepts, semantic.PackagedConcept{ID: c.ID, Domain: c.Domain, ConceptTerms: c.Terms(), Version: c.Version})
-		domains[c.Domain] = true
-	}
+	carried := map[string]bool{}
 	for _, t := range o.RelationTypes {
 		if t.Live() && t.Deprecated == nil {
+			carried[t.ID] = true
 			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
 				Propagates: t.Propagates, Version: t.Version})
 		}
 	}
-	err = rt.store.View(ctx, func(r Reader) error {
-		for _, id := range slices.Sorted(maps.Keys(domains)) {
-			d, err := r.Domain(id)
+	for _, c := range o.Concepts {
+		if c.Usable() != nil {
+			continue
+		}
+		// A concept is carried with the relation types carried with it.
+		terms := c.Terms()
+		terms.Relations = slices.DeleteFunc(slices.Clone(terms.Relations), func(id string) bool { return !carried[id] })
+		p.Concepts = append(p.Concepts, semantic.PackagedConcept{ID: c.ID, Domain: c.Domain, ConceptTerms: terms, Version: c.Version})
+	}
+	err = rt.store.Snapshot(ctx, o.Version, func(snap Snapshot) error {
+		ids, err := snap.IDs(semantic.KindDomain)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			d, err := snap.Domain(id)
 			if err != nil {
 				return err
 			}
-			p.Domains = append(p.Domains, semantic.PackagedDomain{ID: d.ID, Name: d.Name, Description: d.Description})
+			if d.Live() {
+				p.Domains = append(p.Domains, semantic.PackagedDomain{ID: d.ID, Name: d.Name, Description: d.Description})
+			}
 		}
 		return nil
 	})
@@ -269,10 +278,59 @@ func reviseRelationType(tx Tx, op semantic.ReviseRelationType, at semantic.Stamp
 	if t.Version == was {
 		return nil
 	}
+	// What depended on the type as it was is rechecked, as what depends on
+	// it as it is: a type no longer propagating carried a change before.
+	ref := Ref{semantic.KindRelationType, t.ID}
+	before, err := affected(tx, []Ref{ref})
+	if err != nil {
+		return err
+	}
 	if err := tx.Save(t); err != nil {
 		return err
 	}
-	return recheck(tx, []Ref{{semantic.KindRelationType, t.ID}}, fmt.Sprintf("relation type %s revised to version %d", t.ID, t.Version), at)
+	after, err := affected(tx, []Ref{ref})
+	if err != nil {
+		return err
+	}
+	seen := map[Ref]bool{}
+	var all []Affected
+	for _, a := range slices.Concat(before, after) {
+		if !seen[a.Ref] {
+			seen[a.Ref] = true
+			all = append(all, a)
+		}
+	}
+	return reopen(tx, all, fmt.Sprintf("relation type %s revised to version %d", t.ID, t.Version), at)
+}
+
+// keepsTo reports, as an error, whether the node's live relations are of the
+// relation types the concept's members take part in, for it to be classified
+// under it.
+func keepsTo(r Reader, n *semantic.Node, c *semantic.Concept) error {
+	if len(c.Relations) == 0 {
+		return nil
+	}
+	refs, err := r.Referrers(semantic.KindNode, n.ID)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if ref.Kind != semantic.KindRelation {
+			continue
+		}
+		rel, err := r.Relation(ref.ID)
+		if err != nil {
+			return err
+		}
+		t, err := r.RelationType(rel.Type)
+		if err != nil {
+			return err
+		}
+		if err := c.Allows(t); err != nil {
+			return fmt.Errorf("node %s, in relation %s: %w", n.ID, rel.ID, err)
+		}
+	}
+	return nil
 }
 
 // relationTypesOf returns the relation types with ids.
