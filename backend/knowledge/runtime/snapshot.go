@@ -80,7 +80,7 @@ func (rt *Runtime) TraceAt(ctx context.Context, v Version, node string) (Trace, 
 	var t Trace
 	err := rt.store.Snapshot(ctx, v, func(s Snapshot) error {
 		var err error
-		t, err = trace(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, node, map[string]bool{})
+		t, err = trace(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, node, newTracing())
 		return err
 	})
 	return t, err

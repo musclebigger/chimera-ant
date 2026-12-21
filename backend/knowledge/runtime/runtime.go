@@ -473,11 +473,21 @@ func (rt *Runtime) Trace(ctx context.Context, node string) (Trace, error) {
 	var t Trace
 	err := rt.store.View(ctx, func(r Reader) error {
 		var err error
-		t, err = trace(r, node, map[string]bool{})
+		t, err = trace(r, node, newTracing())
 		return err
 	})
 	return t, err
 }
+
+// tracing is the state of one tracing: the nodes on the way to the one
+// traced, to tell a chain going round, and the traces made, which nodes
+// drawn from the same nodes share instead of making them again.
+type tracing struct {
+	seen map[string]bool
+	done map[string]Trace
+}
+
+func newTracing() tracing { return tracing{seen: map[string]bool{}, done: map[string]Trace{}} }
 
 // traced is what tracing reads: the current objects, or a snapshot.
 type traced interface {
@@ -510,12 +520,15 @@ func tracedEvidence(r traced, kind semantic.ObjectKind, id string) ([]TracedEvid
 	return all, nil
 }
 
-func trace(r traced, id string, seen map[string]bool) (Trace, error) {
-	if seen[id] {
+func trace(r traced, id string, g tracing) (Trace, error) {
+	if t, ok := g.done[id]; ok {
+		return t, nil
+	}
+	if g.seen[id] {
 		return Trace{}, fmt.Errorf("%w: node %s derives from itself", semantic.ErrState, id)
 	}
-	seen[id] = true
-	defer delete(seen, id)
+	g.seen[id] = true
+	defer delete(g.seen, id)
 	n, err := r.Node(id)
 	if err != nil {
 		return Trace{}, err
@@ -555,12 +568,13 @@ func trace(r traced, id string, seen map[string]bool) (Trace, error) {
 		t.Evidence = append(t.Evidence, ev...)
 	}
 	for _, d := range n.DerivedFrom {
-		dt, err := trace(r, d, seen)
+		dt, err := trace(r, d, g)
 		if err != nil {
 			return Trace{}, err
 		}
 		t.DerivedFrom = append(t.DerivedFrom, dt)
 	}
+	g.done[id] = t
 	return t, nil
 }
 
@@ -593,10 +607,11 @@ func traceRelation(r traced, id string) (RelationTrace, error) {
 	if t.Evidence, err = tracedEvidence(r, semantic.KindRelation, id); err != nil {
 		return RelationTrace{}, err
 	}
-	if t.From, err = trace(r, rel.From, map[string]bool{}); err != nil {
+	g := newTracing()
+	if t.From, err = trace(r, rel.From, g); err != nil {
 		return RelationTrace{}, err
 	}
-	if t.To, err = trace(r, rel.To, map[string]bool{}); err != nil {
+	if t.To, err = trace(r, rel.To, g); err != nil {
 		return RelationTrace{}, err
 	}
 	return t, nil

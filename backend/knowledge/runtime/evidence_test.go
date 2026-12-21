@@ -290,7 +290,15 @@ func TestGroundingChecksEachNodeOnce(t *testing.T) {
 	defer cancel()
 	if _, err := rt.Submit(c, agents, runtime.ChangeRequest{Key: "deep", Base: current(t, rt),
 		Ops: []semantic.Op{semantic.Relate{ID: "R1", Type: "RT-about", From: last, To: "N1"}}}); err != nil {
-		t.Errorf("a relation to a deep synthesis: %v", err)
+		t.Fatalf("a relation to a deep synthesis: %v", err)
+	}
+	// Tracing it goes through each node once too, now and at a version.
+	tr, err := rt.TraceRelation(c, "R1")
+	if err != nil || tr.From.Node.ID != last || len(tr.From.DerivedFrom) != 2 {
+		t.Errorf("R1 traced: %v", err)
+	}
+	if _, err := rt.TraceRelationAt(c, runtime.Latest, "R1"); err != nil {
+		t.Errorf("R1 traced at the latest version: %v", err)
 	}
 }
 
