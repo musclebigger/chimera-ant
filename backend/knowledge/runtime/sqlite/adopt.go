@@ -34,12 +34,12 @@ var tables = []struct {
 // would miss those objects, or have them out of date. With nothing to adopt,
 // it records nothing.
 func (s *Store) adopt(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	t := &txn{ctx: ctx, q: tx}
+	// Held for writing from the start: another opening the database at
+	// once adopts nothing this one does.
+	return immediately(ctx, s.db, adopt)
+}
+
+func adopt(t *txn) error {
 	var changes []runtime.Change
 	for _, k := range tables {
 		found, err := t.unlogged(k.kind, k.table)
@@ -63,10 +63,7 @@ func (s *Store) adopt(ctx context.Context) error {
 	for i := range changes {
 		changes[i].Version, changes[i].Request = v, req.ID
 	}
-	if err := t.Record(req, changes); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return t.Record(req, changes)
 }
 
 // unlogged returns, as changes, the objects of kind in table that the log

@@ -405,6 +405,70 @@ func TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept(t *tes
 	}
 }
 
+// TestADatabaseOpenedAtOnceRechecksOnce: a database of before rechecks were
+// kept, opened by several at once, rechecks what its evidence to be verified
+// again affects once.
+func TestADatabaseOpenedAtOnceRechecksOnce(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "v2", Base: v,
+		Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: "v2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE rechecks`, `DROP TRIGGER changes_never_deleted`, `DELETE FROM changes WHERE kind = 'recheck'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+	const n = 8
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.View(ctx, func(r runtime.Reader) error {
+		n1, err := r.Recheck("node:N1")
+		if err == nil && (n1.Impacts != 1 || len(n1.Causes) != 1) {
+			t.Errorf("N1's recheck, its database opened %d times at once: %+v", n, n1)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestEvidenceAttachedBeforeLinksBecomesItsLink: evidence that #3 attached to
 // a node is, opened by the code of #5, the same evidence and a link
 // supporting the node, recorded as a baseline; versions before read it as

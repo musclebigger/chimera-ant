@@ -43,7 +43,7 @@ func Open(path string) (*Store, error) {
 	// One connection: writes are serialized, and every transaction sees
 	// the foreign keys on.
 	db.SetMaxOpenConns(1)
-	if err := migrateEvidence(db); err != nil {
+	if err := migrateEvidence(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: move evidence to its links: %w", err)
 	}
@@ -313,27 +313,48 @@ func (t *txn) Built(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) 
 // createTables creates the tables there are not yet. A database of evidence
 // from before rechecks were kept has none of what its evidence to be verified
 // again affects, which are rechecked as the table for them is created: all
-// or nothing, so that a database opened again after a failure does it again.
+// or nothing, so that a database opened again after a failure does it again,
+// and once, however many open it at once.
 func createTables(ctx context.Context, db *sql.DB) error {
-	var unkept int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
-		AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
-		return err
-	}
-	tx, err := db.BeginTx(ctx, nil)
+	return immediately(ctx, db, func(t *txn) error {
+		var unkept int
+		if err := t.q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
+			AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
+			return err
+		}
+		if _, err := t.q.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		if unkept > 0 {
+			if err := recheckPending(t); err != nil {
+				return fmt.Errorf("recheck what evidence to be verified again affects: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// immediately does what do does in a transaction that holds the database for
+// writing from its start: what it reads, no one writes before it commits.
+// Others opening one wait for it, as long as the busy timeout says.
+func immediately(ctx context.Context, db *sql.DB, do func(*txn) error) error {
+	c, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	if unkept > 0 {
-		if err := recheckPending(&txn{ctx: ctx, q: tx}); err != nil {
-			return fmt.Errorf("recheck what evidence to be verified again affects: %w", err)
-		}
+	err = do(&txn{ctx: ctx, q: c})
+	if err == nil {
+		_, err = c.ExecContext(ctx, "COMMIT")
 	}
-	return tx.Commit()
+	if err != nil {
+		// The context may be done: the transaction is rolled back anyway.
+		c.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	}
+	return err
 }
 
 // recheckPending rechecks what the live evidence to be verified again
