@@ -438,8 +438,8 @@ func conforms(r Reader, ref Ref) error {
 
 // keepsToOntology reports, as an error, whether what a request committed
 // keeps to the ontology as the request leaves it: its nodes and relations in
-// effect, a relation it made of a type in use, and what a recheck it resolved
-// found to hold.
+// effect, a node it classified under a concept in use, a relation it made of
+// a type in use, and what a recheck it resolved found to hold.
 func keepsToOntology(r Reader, changes []Change) error {
 	for _, c := range changes {
 		ref := Ref{c.Kind, c.Object}
@@ -447,6 +447,25 @@ func keepsToOntology(r Reader, changes []Change) error {
 		case semantic.KindNode:
 			if err := conforms(r, ref); err != nil {
 				return err
+			}
+			// A node classified by the request is under a concept in use.
+			var before, after struct{ Concept string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			if after.Concept != "" && after.Concept != before.Concept {
+				concept, err := r.Concept(after.Concept)
+				if err != nil {
+					return err
+				}
+				if err := concept.Usable(); err != nil {
+					return fmt.Errorf("node %s: %w", c.Object, err)
+				}
 			}
 		case semantic.KindRelation:
 			if err := conforms(r, ref); err != nil {

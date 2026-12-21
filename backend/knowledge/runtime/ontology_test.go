@@ -424,3 +424,15 @@ func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
 		t.Errorf("a relation of a type deprecated within the request: %v", err)
 	}
 }
+
+// TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused: a node
+// is not left classified under a concept the same request deprecated.
+func TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
+	if err := try(t, rt, agents, semantic.DefineConcept{ID: "C-club", Domain: "D-pay", Name: "club", Definition: "x"},
+		semantic.ClassifyNode{Node: "N3", Concept: "C-club"},
+		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-club", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N3 classified under C-club, deprecated in the same request: %v", err)
+	}
+}

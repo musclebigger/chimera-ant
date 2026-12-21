@@ -70,8 +70,8 @@ func NewConcept(id string, domain *Domain, terms ConceptTerms, relations []*Rela
 	return c, nil
 }
 
-// say makes the concept what terms say, its relation types relations, live
-// and not deprecated.
+// say makes the concept what terms say, its members taking part in the
+// relation types relations, which are in use, or were said before.
 func (c *Concept) say(terms ConceptTerms, relations []*RelationType) error {
 	if err := firstError(required("a concept's name", terms.Name), required("a concept's definition", terms.Definition)); err != nil {
 		return err
@@ -82,8 +82,13 @@ func (c *Concept) say(terms ConceptTerms, relations []*RelationType) error {
 			return err
 		}
 	}
+	// What its members take part in are the relation types it was given.
+	var said []string
+	for _, t := range relations {
+		said = append(said, t.ID)
+	}
 	c.Name, c.Definition, c.Scope, c.Source = terms.Name, terms.Definition, terms.Scope, terms.Source
-	c.Aliases, c.Attributes, c.Relations = set(terms.Aliases, terms.Name), set(terms.Attributes, ""), set(terms.Relations, "")
+	c.Aliases, c.Attributes, c.Relations = set(terms.Aliases, terms.Name), set(terms.Attributes, ""), set(said, "")
 	return nil
 }
 
