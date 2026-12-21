@@ -22,6 +22,10 @@
 // correction (Corrections). Rules people set for later judgment are read
 // where they apply (Rules); one that keeps nodes apart is kept at commit.
 //
+// Facts counts, from the change log, what was asked and what came of it,
+// what took effect and people's corrections, over a window of versions;
+// Knowledge Runner keeps the records of its runs here too (#19).
+//
 // Still to come on these ways in: the changes waiting to be organized (#10).
 //
 // It depends on the semantic and production packages, and on its Store; the

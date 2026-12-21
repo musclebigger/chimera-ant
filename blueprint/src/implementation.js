@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-22'
-export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针'
+export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针、issue-19 分支上的客观事实接口'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -204,7 +204,7 @@ const objectProgress = {
     ['对外', [
       ['供 Task Agents 读取问数', 'todo', ''],
       ['回流给 Semantic Agents', 'todo', ''],
-      ['上报知识观测、接收纠正', 'partial', '接收纠正的契约已有（#13，Runtime.Correct、Runtime.Corrections）；KCP 的纠正入口和观测在 #12、#17'],
+      ['上报知识观测、接收纠正', 'partial', '接收纠正的契约已有（#13，Runtime.Correct、Runtime.Corrections）；客观事实按版本窗口从变更日志计数：请求、实际变更、人工纠正三类分开（#19，Runtime.Facts）；KCP 的纠正入口和观测在 #12、#17'],
     ]],
   ],
   42: [
@@ -323,9 +323,9 @@ objectProgress[62] = [
     ['纠正后调度修复任务、创建重新验证任务', 'partial', '来源变化和人工纠正影响到的对象由 Runtime 列为待复核（#14、#13），Runner 作为 verify 任务交给语义空间；非运行时由纠正触发整理在 #10'],
   ]],
   ['运行事实', [
-    ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
+    ['稳定的 Run ID 与运行状态', 'done', '#8 的运行记录（RunRecord）由 Knowledge Runtime 保存，代次由数据库原子分配，按状态可列出（#19，Runtime.Begin、SaveRun、LoadRun、Runs）'],
     ['记录每次运行绑定的语义版本', 'done', '#8 的运行记录里每层和退出都记着语义版本；#11 之后可按这些版本读回当时的语义层'],
-    ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'todo', '#19'],
+    ['运行事实接口：待处理增量、处理结果、失败与 no-op', 'done', '运行记录里有每层交给语义空间的对象、Runner 的判断、退出原因与遗留范围；请求的生效、无变化、被拒、失败按 Run 从变更日志计数（#19，Runtime.Facts）'],
   ]],
 ]
 objectProgress[63] = [
@@ -508,6 +508,7 @@ export const sediment = {
       ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
       ['按请求最终的 Diff 判断要不要做某项检查时，要想到同一请求里新建又改掉的对象：规则「这些节点不得归并为一」的检查第一版只在 Diff 里出现「归并」时触发，可同一请求里新建再归并的节点，Diff 记的是「新建」，检查被绕了过去。testbed 让成员一批提交「建节点、归并」时才暴露出来。触发条件改为按请求的操作判断。', '2026-12-22 #13 testbed 单元测试 TestKnowledgeKeepsToPeoplesRules'],
       ['由日志派生的关系要在整个日志上算，不能只在筛选后的子集上算：纠正记录按运行筛选时，第一版只在这个运行的请求里找「谁撤销了它」，别的运行（比如另一次 KCP 会话）撤销的纠正仍显示为生效，同一个纠正还能被撤销第二次。', '2026-12-22 #13 提交前自查'],
+      ['客观事实要能和来源逐项对上，才算没有另建一份账：功能测试每次运行后拿 Runtime.Facts 的计数和变更日志里的请求逐个操作对账（一次 78 个操作全部生效、62 条实际变更、1 次规则纠正），并确认运行记录由 Runtime 保存、已结束。运行记录原先只在 testbed 替身的内存里，进程一停事实就没了。', '2026-12-22 #19 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-015124'],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },

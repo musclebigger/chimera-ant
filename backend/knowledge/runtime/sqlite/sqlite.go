@@ -24,6 +24,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"knowledge/production"
+	"knowledge/runner"
 	"knowledge/runtime"
 	"knowledge/semantic"
 )
@@ -100,6 +101,8 @@ CREATE TABLE IF NOT EXISTS index_nodes (
 CREATE TABLE IF NOT EXISTS index_concepts (
 	idx TEXT NOT NULL REFERENCES indexes(id), concept TEXT NOT NULL REFERENCES concepts(id), PRIMARY KEY (idx, concept));
 CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS run_generations (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, state TEXT NOT NULL, started INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unresolved (
 	id TEXT PRIMARY KEY, idx TEXT NOT NULL REFERENCES indexes(id), state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS change_requests (
@@ -121,7 +124,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "run_generations", "runs", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -748,6 +751,48 @@ func (t *txn) Version() (runtime.Version, error) {
 }
 
 // RequestByKey implements runtime.Reader.
+func (t *txn) Run(id string) (*runner.RunRecord, error) {
+	return get[runner.RunRecord](t, "runs", "run", id)
+}
+
+func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
+	rows, err := t.q.QueryContext(t.ctx, "SELECT id, body FROM runs WHERE ?1 = '' OR state = ?1 ORDER BY started, id", state)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*runner.RunRecord
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return nil, err
+		}
+		rec := new(runner.RunRecord)
+		if err := json.Unmarshal([]byte(body), rec); err != nil {
+			return nil, fmt.Errorf("sqlite: run %s: %w", id, err)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) NextGeneration(run string) (int64, error) {
+	var generation int64
+	err := t.q.QueryRowContext(t.ctx, `INSERT INTO run_generations (id, generation) VALUES (?, 1)
+		ON CONFLICT (id) DO UPDATE SET generation = generation + 1 RETURNING generation`, run).Scan(&generation)
+	return generation, err
+}
+
+func (t *txn) KeepRun(rec runner.RunRecord) error {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return t.exec(`INSERT INTO runs (id, state, started, body) VALUES (?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET state = excluded.state, started = excluded.started, body = excluded.body`,
+		rec.ID, rec.State, rec.Started.UnixNano(), body)
+}
+
 func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
 	found, err := t.requests(" WHERE key = ?", key)
 	if err != nil {

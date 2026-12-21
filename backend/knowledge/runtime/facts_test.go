@@ -1,0 +1,96 @@
+package runtime_test
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// TestFactsCountWhatWasAskedAndWhatTookEffect: the facts of a window count
+// the operations asked for by what came of them, the changes that actually
+// took effect, and people's corrections, each apart; of a run, or of all; and
+// of the versions named, the latest resolved, never past them.
+func TestFactsCountWhatWasAskedAndWhatTookEffect(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	n := 0
+	ask := func(run string, caller semantic.Caller, from runtime.Version, ops ...semantic.Op) error {
+		n++
+		_, err := rt.Submit(ctx, caller, runtime.ChangeRequest{Run: run, Key: fmt.Sprintf("F%d", n), Base: from, Reason: "x", Ops: ops})
+		return err
+	}
+	must(t, ask("r1", agents, base, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}))
+	if err := ask("r1", agents, current(t, rt), semantic.MergeNodes{Into: "N3", Nodes: []string{"N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Fatalf("merging a merged node: %v", err)
+	}
+	must(t, ask("r1", agents, current(t, rt), semantic.VerifyNode{Node: "N3", Verification: semantic.Verified}))
+	if err := ask("r1", agents, base, semantic.VerifyNode{Node: "N3", Verification: semantic.Refuted}); !errors.Is(err, runtime.ErrConflict) {
+		t.Fatalf("on a stale base: %v", err)
+	}
+	must(t, ask("r1", agents, current(t, rt), semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}))
+	beforeCorrection := current(t, rt)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "refuted by the data",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+
+	run, err := rt.Facts(ctx, runtime.FactFilter{Run: "r1", From: base, To: runtime.Latest})
+	must(t, err)
+	if run.To != current(t, rt) {
+		t.Errorf("the window up to the latest ends at %d, want %d", run.To, current(t, rt))
+	}
+	asked := map[string]runtime.RequestFacts{}
+	for _, f := range run.Requests {
+		asked[string(f.Kind)+" "+f.Verb] = f
+	}
+	if m := asked["organization merge nodes"]; m.Committed != 1 || m.Rejected != 1 || m.Conflicted != 0 {
+		t.Errorf("merges asked for %+v", m)
+	}
+	if v := asked["organization verify node"]; v.Rejected != 1 || v.Conflicted != 1 || v.NoOp != 1 || v.Committed != 1 {
+		t.Errorf("verifications asked for %+v", v)
+	}
+	if len(run.Corrections) != 0 || asked["correction verify node"] != (runtime.RequestFacts{}) {
+		t.Errorf("a run's facts with people's corrections in: %+v", run)
+	}
+	merged := 0
+	for _, c := range run.Changes {
+		if c.Type == runtime.Merged {
+			merged += c.Count
+			if c.By != runtime.Organization || c.Kind != semantic.KindNode || c.Domain != "D-pay" {
+				t.Errorf("merges took effect %+v", c)
+			}
+		}
+	}
+	if merged != 1 {
+		t.Errorf("%d merges took effect, want 1: %+v", merged, run.Changes)
+	}
+
+	later, err := rt.Facts(ctx, runtime.FactFilter{Run: "r1", From: base + 1, To: runtime.Latest})
+	must(t, err)
+	for _, f := range later.Requests {
+		if f.Verb == "merge nodes" && f.Committed != 0 {
+			t.Errorf("the merge that made version %d, in the window after it: %+v", base+1, f)
+		}
+	}
+
+	all, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: runtime.Latest})
+	must(t, err)
+	if len(all.Corrections) != 1 || all.Corrections[0] != (runtime.CorrectionFacts{Type: runtime.CorrectsVerification, Status: runtime.CorrectionEffective, Count: 1}) {
+		t.Errorf("corrections %+v", all.Corrections)
+	}
+	before, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: beforeCorrection})
+	must(t, err)
+	if len(before.Corrections) != 0 {
+		t.Errorf("corrections before the correction %+v", before.Corrections)
+	}
+	for _, f := range before.Requests {
+		if f.Kind == runtime.Correction {
+			t.Errorf("a correction asked for before it was made %+v", f)
+		}
+	}
+	if _, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: current(t, rt) + 1}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a window past the latest version: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"knowledge/production"
+	"knowledge/runner"
 	"knowledge/semantic"
 )
 
@@ -83,6 +84,14 @@ type Reader interface {
 	Requests(f RequestFilter) ([]*Request, error)
 	// Changes returns the changes the filter selects, in their order.
 	Changes(f ChangeFilter) ([]Change, error)
+
+	// Semantic Runs' records.
+
+	// Run returns the record kept for the run with id.
+	Run(id string) (*runner.RunRecord, error)
+	// Runs returns the records of the runs in a state, or of all if state
+	// is empty, in the order they started.
+	Runs(state runner.State) ([]*runner.RunRecord, error)
 }
 
 // Tx reads and writes the objects in a transaction.
@@ -98,6 +107,11 @@ type Tx interface {
 	// Record records a change request and the changes it committed, and
 	// gives each change its ID. Nothing recorded is ever changed.
 	Record(req *Request, changes []Change) error
+	// NextGeneration assigns the run with id its next generation, greater
+	// than every one assigned to it before.
+	NextGeneration(run string) (int64, error)
+	// KeepRun keeps a run's record, in place of the one kept.
+	KeepRun(rec runner.RunRecord) error
 }
 
 // Ref names an object.

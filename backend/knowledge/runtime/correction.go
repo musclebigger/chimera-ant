@@ -191,32 +191,42 @@ func (rt *Runtime) Corrections(ctx context.Context, f CorrectionFilter) ([]Corre
 		if err != nil {
 			return err
 		}
-		revokedBy, err := revocations(r)
-		if err != nil {
-			return err
-		}
-		for _, q := range requests {
-			if q.Correction == nil {
-				continue
-			}
-			rec := CorrectionRecord{ID: q.ID, Actor: q.Caller, Run: q.Run, Type: q.Correction.Type, Target: q.Correction.Target,
-				Revokes: q.Correction.Revokes, Base: q.Base, Reason: q.Reason, Evidence: q.Evidence, Ops: q.Ops,
-				RevokedBy: revokedBy[q.ID], Status: correctionStatus(q, revokedBy[q.ID])}
-			if q.Status == Committed {
-				rec.Result = q.Version
-				if rec.Changes, err = r.Changes(ChangeFilter{Request: q.ID}); err != nil {
-					return err
-				}
-			} else {
-				rec.Detail = q.Result
-			}
+		records, err := correctionsOf(r, requests)
+		for _, rec := range records {
 			if f.Status == "" || f.Status == rec.Status {
 				out = append(out, rec)
 			}
 		}
-		return nil
+		return err
 	})
 	return out, err
+}
+
+// correctionsOf returns the records of the corrections among requests.
+func correctionsOf(r Reader, requests []*Request) ([]CorrectionRecord, error) {
+	revokedBy, err := revocations(r)
+	if err != nil {
+		return nil, err
+	}
+	var out []CorrectionRecord
+	for _, q := range requests {
+		if q.Correction == nil {
+			continue
+		}
+		rec := CorrectionRecord{ID: q.ID, Actor: q.Caller, Run: q.Run, Type: q.Correction.Type, Target: q.Correction.Target,
+			Revokes: q.Correction.Revokes, Base: q.Base, Reason: q.Reason, Evidence: q.Evidence, Ops: q.Ops,
+			RevokedBy: revokedBy[q.ID], Status: correctionStatus(q, revokedBy[q.ID])}
+		if q.Status == Committed {
+			rec.Result = q.Version
+			if rec.Changes, err = r.Changes(ChangeFilter{Request: q.ID}); err != nil {
+				return nil, err
+			}
+		} else {
+			rec.Detail = q.Result
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 func correctionStatus(q *Request, revokedBy string) CorrectionStatus {
