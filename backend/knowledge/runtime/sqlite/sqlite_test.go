@@ -584,3 +584,97 @@ func TestEvidenceAttachedToWhatEndedMovesToAnEndedLink(t *testing.T) {
 		}
 	}
 }
+
+// TestALinkEndsWhenWhatItJoinedFirstEnded: evidence of #3 attached to a node
+// that was invalidated before it was becomes a link invalidated as the node
+// was, at every version after.
+func TestALinkEndsWhenWhatItJoinedFirstEnded(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At version 3, N1 invalidated; at version 4, E1 attached to it.
+	ended := func(reason string) string {
+		return `"State":"invalidated","Invalidated":{"By":{"Role":"human","Name":"auditor"},"At":"2026-12-20T01:00:00Z","Reason":"` + reason + `"}`
+	}
+	var n1, e1 string
+	if err := db.QueryRow(`SELECT body FROM nodes WHERE id = 'N1'`).Scan(&n1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT body FROM evidence WHERE id = 'E1'`).Scan(&e1); err != nil {
+		t.Fatal(err)
+	}
+	n1 = strings.Replace(n1, `"State":"unclassified"`, ended("node first"), 1)
+	e1 = strings.Replace(e1, `"State":"active"`, ended("evidence after"), 1)
+	for _, q := range []string{
+		`INSERT INTO change_requests (id, key, status, version, body) VALUES ('CR3', 'k3', 'committed', 3, '{}'), ('CR4', 'k4', 'committed', 4, '{}')`,
+		`UPDATE nodes SET state = 'invalidated', body = '` + n1 + `' WHERE id = 'N1'`,
+		`INSERT INTO changes (request, version, kind, object, type, after) VALUES ('CR3', 3, 'node', 'N1', 'invalidated', '` + n1 + `')`,
+		`UPDATE evidence SET state = 'invalidated', body = '` + e1 + `' WHERE id = 'E1'`,
+		`INSERT INTO changes (request, version, kind, object, type, after) VALUES ('CR4', 4, 'evidence', 'E1', 'invalidated', '` + e1 + `')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	for _, v := range []runtime.Version{3, 4, runtime.Latest} {
+		if err := rt.At(ctx, v, func(snap runtime.Snapshot) error {
+			l, err := snap.EvidenceLink("L-E1")
+			if err == nil && (l.State != semantic.Invalidated || l.Invalidated == nil || l.Invalidated.Reason != "node first") {
+				t.Errorf("L-E1 at version %d %+v: want it ended as the node did", v, l)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestADatabaseFromBeforeTheLogIsMoved: a database of #3, which had no change
+// log, with evidence attached to a node that ended, opens: the link ends as
+// the evidence did, there being no log to tell which ended first.
+func TestADatabaseFromBeforeTheLogIsMoved(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := `"State":"invalidated","Invalidated":{"By":{"Role":"human","Name":"auditor"},"At":"2026-12-20T01:00:00Z","Reason":"wrong"}`
+	for _, q := range []string{
+		`DROP TABLE changes`, `DROP TABLE change_requests`,
+		`UPDATE nodes SET state = 'invalidated', body = replace(body, '"State":"unclassified"', '` + ended + `') WHERE id = 'N1'`,
+		`UPDATE evidence SET state = 'invalidated', body = replace(body, '"State":"active"', '` + strings.Replace(ended, "wrong", "evidence", 1) + `') WHERE id = 'E1'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("open a database of #3: %v", err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		l, err := snap.EvidenceLink("L-E1")
+		if err == nil && (l.State != semantic.Invalidated || l.Invalidated == nil || l.Invalidated.Reason != "evidence") {
+			t.Errorf("L-E1 %+v: want it ended as the evidence did", l)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

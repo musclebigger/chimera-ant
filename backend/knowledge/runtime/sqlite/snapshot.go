@@ -163,7 +163,7 @@ func (s *snapshot) attachedLinks(field, value string) ([]*semantic.EvidenceLink,
 		case !errors.Is(err, semantic.ErrNotFound):
 			return nil, err
 		}
-		data, err := a.link(to)
+		data, err := a.link(to, s.t, s.v)
 		if err != nil {
 			return nil, err
 		}
