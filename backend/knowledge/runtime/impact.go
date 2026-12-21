@@ -50,15 +50,23 @@ func (rt *Runtime) Impact(ctx context.Context, changed []Ref) (Impact, error) {
 // first, each object once: a chain going round ends where it began.
 func affected(r Reader, changed []Ref) ([]Affected, error) {
 	seen := map[Ref]bool{}
-	type step struct {
-		ref  Ref
-		path []Ref
-	}
 	var queue []step
 	for _, c := range changed {
 		seen[c] = true
 		queue = append(queue, step{c, []Ref{c}})
 	}
+	return walk(r, queue, seen)
+}
+
+// step is an object reached, along path.
+type step struct {
+	ref  Ref
+	path []Ref
+}
+
+// walk goes on from the objects reached to what depends on them, but for
+// those seen.
+func walk(r Reader, queue []step, seen map[Ref]bool) ([]Affected, error) {
 	var all []Affected
 	for ; len(queue) > 0; queue = queue[1:] {
 		at := queue[0]
@@ -168,12 +176,12 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	switch op.Change {
 	case "", semantic.Updated, semantic.Gone:
 	case semantic.Corrected:
-		if len(op.Locations) == 0 {
-			return fmt.Errorf("%w: a correction of a source names its records or places", semantic.ErrInvalid)
+		if len(op.Locations) == 0 || len(op.Fields) > 0 {
+			return fmt.Errorf("%w: a correction of a source names its records or places, and only them", semantic.ErrInvalid)
 		}
 	case semantic.Restructured:
-		if len(op.Fields) == 0 {
-			return fmt.Errorf("%w: a restructuring of a source names its fields", semantic.ErrInvalid)
+		if len(op.Fields) == 0 || len(op.Locations) > 0 {
+			return fmt.Errorf("%w: a restructuring of a source names its fields, and only them", semantic.ErrInvalid)
 		}
 	default:
 		return fmt.Errorf("%w: unknown change of a source %q", semantic.ErrInvalid, op.Change)
@@ -223,18 +231,23 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 		was := *e
 		touches := e.Touched(op.Change, op.Fields, op.Locations)
 		if touches {
+			// Each change touching it asks for it to be verified again: a
+			// correction of where it was read too, of whatever version
+			// it was read from.
+			e.Touch()
 			d.Settle(e)
+			if op.Change == semantic.Corrected || op.Change == semantic.Restructured {
+				e.Corrected(op.Version)
+			}
+			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
 		// Whether the version it was read from can be read follows every
 		// change, touched or not; what was said to be gone stays gone.
 		e.Readable(op.Version, op.Historical, d.Gone(e))
-		if e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access {
+		if *e != was {
 			if err := tx.Save(e); err != nil {
 				return err
 			}
-		}
-		if touches {
-			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
 	}
 	return recheck(tx, touched, sourceCause(op), at)
@@ -271,6 +284,28 @@ func recheck(tx Tx, changed []Ref, cause string, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
+	return reopen(tx, all, cause, at)
+}
+
+// linked rechecks what evidence to be verified again was linked to, and what
+// depends on it: the change that touched the evidence could not reach it
+// before.
+func linked(tx Tx, l *semantic.EvidenceLink, at semantic.Stamp) error {
+	from, to := Ref{semantic.KindEvidence, l.Evidence}, Ref{semantic.KindNode, l.Node}
+	if l.Node == "" {
+		to = Ref{semantic.KindRelation, l.Relation}
+	}
+	path := []Ref{from, to}
+	rest, err := walk(tx, []step{{to, path}}, map[Ref]bool{from: true, to: true})
+	if err != nil {
+		return err
+	}
+	all := append([]Affected{{Ref: to, Direct: true, Path: path}}, rest...)
+	return reopen(tx, all, fmt.Sprintf("evidence %s, to be verified again, linked by %s", l.Evidence, l.ID), at)
+}
+
+// reopen rechecks the objects affected, for cause.
+func reopen(tx Tx, all []Affected, cause string, at semantic.Stamp) error {
 	for _, a := range all {
 		path := make([]string, len(a.Path))
 		for i, p := range a.Path {

@@ -84,6 +84,10 @@ type Evidence struct {
 	// SourceNow is the version its source was last said to be, once that is
 	// not the version it was read from.
 	SourceNow string `json:",omitempty"`
+	// SourceChanges counts the changes of its source that touched it: each
+	// asks for it to be verified again, so that a review made before one is
+	// not taken.
+	SourceChanges int `json:",omitempty"`
 	lifecycle
 }
 
@@ -130,6 +134,13 @@ func (e *Evidence) SourceChanged(version string, historical bool) {
 		e.Validity, e.SourceNow, e.Access = Pending, version, access
 	default:
 		e.Access = access
+	}
+}
+
+// Touch takes in that a change of its source touched it.
+func (e *Evidence) Touch() {
+	if e.Live() {
+		e.SourceChanges++
 	}
 }
 
@@ -245,12 +256,11 @@ type DataSource struct {
 	AllGone       bool     `json:",omitempty"`
 	GoneFields    []string `json:",omitempty"`
 	GoneLocations []string `json:",omitempty"`
-	// The places in CorrectedLocations were corrected, and the fields in
-	// RestructuredFields changed their shape, since the source was last of
-	// another version: evidence from them is to be verified again, recorded
-	// before or after.
-	CorrectedLocations []string `json:",omitempty"`
-	RestructuredFields []string `json:",omitempty"`
+	// Amendments are, for each version of the source, the places corrected
+	// and the fields restructured in it: evidence read from that version
+	// there is to be verified again, recorded before or after, whatever
+	// versions the source was of since.
+	Amendments []Amendment `json:",omitempty"`
 	// Changes are the changes taken in since the source was last of
 	// another version, or said otherwise of its older versions, each once,
 	// as identified: a change told again is nothing new, while the same
@@ -283,40 +293,58 @@ func (d *DataSource) Update(version string, historical bool, at Stamp) error {
 	if err := required("the version of a data source", version); err != nil {
 		return err
 	}
-	if version != d.Version {
-		d.CorrectedLocations, d.RestructuredFields = nil, nil
-	}
 	if version != d.Version || historical != d.Historical {
 		d.Version, d.Historical, d.Changes, d.Updated = version, historical, nil, at
 	}
 	return nil
 }
 
+// Amendment is what was changed in a version of a data source, the source
+// keeping the version: the places corrected and the fields restructured.
+type Amendment struct {
+	Version   string
+	Locations []string `json:",omitempty"`
+	Fields    []string `json:",omitempty"`
+}
+
 // Amend takes in that the places in locations were corrected, and the fields
-// in fields changed their shape, the source keeping its version.
+// in fields changed their shape, in the version the source is of.
 func (d *DataSource) Amend(fields, locations []string, at Stamp) {
+	i := slices.IndexFunc(d.Amendments, func(a Amendment) bool { return a.Version == d.Version })
+	if i < 0 {
+		d.Amendments, i = append(d.Amendments, Amendment{Version: d.Version}), len(d.Amendments)
+	}
+	a := &d.Amendments[i]
 	for _, l := range locations {
-		if !slices.Contains(d.CorrectedLocations, l) {
-			d.CorrectedLocations, d.Updated = append(d.CorrectedLocations, l), at
+		if !slices.Contains(a.Locations, l) {
+			a.Locations, d.Updated = append(a.Locations, l), at
 		}
 	}
 	for _, f := range fields {
-		if !slices.Contains(d.RestructuredFields, f) {
-			d.RestructuredFields, d.Updated = append(d.RestructuredFields, f), at
+		if !slices.Contains(a.Fields, f) {
+			a.Fields, d.Updated = append(a.Fields, f), at
 		}
 	}
+}
+
+// Amended reports whether what the evidence says was changed in the version
+// it was read from.
+func (d *DataSource) Amended(e *Evidence) bool {
+	return slices.ContainsFunc(d.Amendments, func(a Amendment) bool {
+		return a.Version == e.SourceVersion && (slices.Contains(a.Fields, e.Field.Name) || e.at(a.Locations))
+	})
 }
 
 // Settle brings the evidence, read from the source, to what is known of the
 // source now: of its version, as historical says of older ones; what it says
 // gone, it stays to be verified again and cannot be; corrected or of a
-// changed shape, it stays to be verified again.
+// changed shape where it was read, it stays to be verified again.
 func (d *DataSource) Settle(e *Evidence) {
 	e.SourceChanged(d.Version, d.Historical)
 	switch {
 	case d.Gone(e):
 		e.Lost(d.Version)
-	case slices.Contains(d.RestructuredFields, e.Field.Name) || e.at(d.CorrectedLocations):
+	case d.Amended(e):
 		e.Corrected(d.Version)
 	}
 }

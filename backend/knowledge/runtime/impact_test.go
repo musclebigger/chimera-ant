@@ -356,9 +356,11 @@ func TestALocalChangeNamesWhereItIs(t *testing.T) {
 	for _, op := range []semantic.UpdateSource{
 		{Source: "payments", Version: "v9", Change: semantic.Corrected},
 		{Source: "payments", Version: "v9", Change: semantic.Restructured},
+		{Source: "payments", Version: "v9", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}, Fields: []string{"mcc"}},
+		{Source: "payments", Version: "v9", Change: semantic.Restructured, Fields: []string{"mcc"}, Locations: []string{"psp_reference=1"}},
 	} {
 		if err := try(t, rt, person, op); !errors.Is(err, semantic.ErrInvalid) {
-			t.Errorf("%s naming nothing: %v", op.Change, err)
+			t.Errorf("%s naming %v and %v: %v", op.Change, op.Locations, op.Fields, err)
 		}
 	}
 }
@@ -515,12 +517,67 @@ func TestAnUpdateOfTheSameVersionKeepsACorrectionToBeVerified(t *testing.T) {
 	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
 		t.Errorf("E1, its record corrected, with its source said again to be of its version %+v", e)
 	}
+}
+
+// TestACorrectionOutlastsTheSourceMoving: evidence read from a version since
+// corrected where it was read stays to be verified, the source moving to
+// another version and back; evidence recorded then from there starts so.
+func TestACorrectionOutlastsTheSourceMoving(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
 	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
-	read(t, rt, func(r runtime.Reader) error {
-		d, err := r.DataSource("payments")
-		if err == nil && len(d.CorrectedLocations) != 0 {
-			t.Errorf("payments, of another version, still corrected at %v", d.CorrectedLocations)
-		}
-		return err
-	})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12"})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1, its record corrected, its source back at its version %+v", e)
+	}
+	if e := evidence(t, rt, "E2"); e.Validity != semantic.Valid {
+		t.Errorf("E2, its record not corrected, its source back at its version %+v", e)
+	}
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E9", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"})
+	if e := evidence(t, rt, "E9"); e.Validity != semantic.Pending {
+		t.Errorf("evidence recorded from a record corrected in its version %+v", e)
+	}
+}
+
+// TestAReviewBeforeASecondCorrectionIsNotTaken: evidence verified against a
+// version before a second correction touching it is not found valid by it.
+func TestAReviewBeforeASecondCorrectionIsNotTaken(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	base := current(t, rt)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1", "psp_reference=3"}})
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "review-E1", Base: base,
+		Ops: []semantic.Op{semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Valid}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a review made before the second correction: %v", err)
+	}
+}
+
+// TestLinkingEvidenceToBeVerifiedRechecks: what evidence to be verified again
+// is linked to, after the change that touched it, is rechecked.
+func TestLinkingEvidenceToBeVerifiedRechecks(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, agents, semantic.LinkEvidence{ID: "L9", Evidence: "E1", Node: "N3", Stance: semantic.Supports})
+	n3 := rechecks(t, rt)["node:N3"]
+	if n3 == nil || !reflect.DeepEqual(n3.Paths, [][]string{{"evidence E1", "node N3"}}) || !n3.Direct {
+		t.Errorf("N3, linked to E1 to be verified again: %+v", n3)
+	}
+	apply(t, rt, agents, semantic.LinkEvidence{ID: "L8", Evidence: "E2", Node: "N3", Stance: semantic.Supports})
+	if n3 := rechecks(t, rt)["node:N3"]; len(n3.Causes) != 1 {
+		t.Errorf("N3, linked to E2 too, which holds: %+v", n3)
+	}
+}
+
+// TestACorrectionAsksAgainForEvidenceOfAnOlderVersion: evidence of an older
+// version, verified again since, is to be verified again when a correction of
+// the version its source is of touches it.
+func TestACorrectionAsksAgainForEvidenceOfAnOlderVersion(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Valid})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1, of an older version, its record corrected since %+v", e)
+	}
 }

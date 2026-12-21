@@ -338,7 +338,13 @@ func link(tx Tx, op semantic.LinkEvidence, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
-	return tx.Insert(l)
+	if err := tx.Insert(l); err != nil {
+		return err
+	}
+	if e.Validity == semantic.Pending {
+		return linked(tx, l, at)
+	}
+	return nil
 }
 
 // grounded checks that a node rests, directly or through the nodes it is
