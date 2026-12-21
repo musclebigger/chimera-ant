@@ -7,8 +7,10 @@
 //   - Domain: a space of knowledge its concepts, nodes and indexes belong to.
 //   - Ontology: the concepts of each domain and the relation types, each at
 //     a version, never overwritten (drafting and versioned activation: #7).
-//   - Index: the state of organization of part of a domain, never full text:
-//     its parent and the nodes it organizes (the rest of its state: #4).
+//   - Index: the state of organization of part of a domain, never full text,
+//     in trees: its one parent or none, its scope and the concepts it covers,
+//     the nodes it organizes, which other indexes may organize too, and what
+//     it leaves unresolved, each item an object of its own.
 //   - Node: a fact, an entity, a claim or a synthesis, organized out of the
 //     Workers' candidates, which it traces back to; unclassified, classified,
 //     merged into its canonical node, or invalidated; unverified until the

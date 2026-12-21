@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-21'
-export const basis = 'main（c0fa8fe：#8、#3、#18、#11、#5 已合并），加上 issue-14-impact-trace 分支上的影响识别与重新验证'
+export const basis = 'main（ef33544：#8、#3、#18、#11、#5、#14 已合并），加上 issue-4-index-state 分支上的 Index 组织状态'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -211,7 +211,7 @@ const objectProgress = {
     ['六类核心对象', [
       ['Semantic Domain', 'done', '#3，backend/knowledge/semantic'],
       ['Ontology', 'partial', '概念与关系类型的存储，带版本，不预置任何业务类型（#3）；起草与按版本生效在 #7'],
-      ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'partial', '父 Index、Node 引用、语义范围（#3）；统计、覆盖概念、未解决问题等组织状态在 #4'],
+      ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'done', '树形单父、Node 多引用、语义范围与覆盖概念、挪动与调整（#3、#4）；未解决事项是结构化对象，记种类、对象、状态和依据；统计与最后变化的版本读时计算，按稳定 ID 去重（Runtime.IndexState）；按范围和概念检索'],
       ['Node', 'done', '未分类、已分类、归并进统一节点、失效；稳定身份，追溯到多个候选节点（#3）'],
       ['Relation', 'done', '类型须是 Ontology 定义过的，可跨语义域（#3）'],
       ['Evidence（来源、位置、原文引用或哈希、来源版本）', 'done', '只记客观来源，类型、版本、位置取自 Work 的字段（#3、#5）；来源类型可扩展，非数据库来源必须写明位置；有效性与旧版本可读性随来源变化，复核由 Semantic Agents 做（#5）'],
@@ -489,6 +489,9 @@ export const sediment = {
       ['影响识别不能只在变化发生的那一刻做：变化之后才建立的依赖（把待复核的证据链上节点、从待复核节点派生综合结论、建关系、归并、放进索引），当时的遍历看不到，以后也没有通知会再触发。已改为每个建立依赖的操作都检查它依赖的对象是否还在待复核，是就沿新依赖把它和下游列为待复核；是否待复核要在建立依赖之前判断，否则关系的一端经关系传到另一端后，又把关系自己再算一次。', '2026-12-21 PR #28 codex 第 7、8 轮审查（#14）'],
       ['复核结论的名字要说清楚是关于对象还是关于判断：成员把一个早已标为 refuted 的节点复核为 still_holds，理由是「NL 最严重仍为 refuted，状态不变」——它说的是「我上次的判断仍成立」，而 still_holds 在契约里是「对象仍成立」。Runtime 拒绝了，这个复核一直开着。已在协议提示词里写明结论说的是对象本身，refuted 或已作废的对象复核后仍是 invalid。', '2026-12-21 #14 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-223418'],
       ['变化之后才建立的依赖在真实运行里确实会出现：来源变化后，成员从还在待复核的 N-03 派生了综合结论 S-09，Runtime 沿 node N-03 → node S-09 把它列为待复核，成员复算后记为仍成立。只在变化那一刻做影响识别会漏掉它。', '2026-12-21 #14 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-223418'],
+      ['未解决事项做成结构化对象后，成员真的在用它接力：一次运行登记了 7 条（重复候选、语义冲突、证据不足、其他），都写明涉及的对象；其中 4 条由别的成员处理并写下依据，比如冲突那条回数据核对后写明「两种口径都与数据相符，不是事实矛盾」。同一条被两个成员先后处理，第二次被拒，拦得对。只存一段文字的旧做法看不出这些。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
+      ['索引的语义域边界会挡住成员想做的组织：抽象成员两次想把另一个域的综合结论放进本域索引，都被拒（索引只组织本域节点，#3 定下的约束）。提示词里没讲清这个约束，白交了两次；已补上。是否允许索引跨域组织，等真有跨域组织的需求时再定。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
+      ['不预设目录时，成员按语义域各建了一个根索引，没有拆分层级，也没有每个概念一个：3 个域 10 个概念，3 个索引，各覆盖本域的概念、组织 5 到 7 个节点。层级要等索引里的东西多到需要拆的时候才会出现。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
       ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
@@ -541,7 +544,7 @@ const relationProgress = {
   59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
   61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],
   68: ['todo', '', '首轮完成后触发首次构建，之后定时或达量触发旁路整理。'],
-  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Index 状态信号由 Knowledge Runtime 给出（#4）；Knowledge 接口的正式实现。'],
+  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Knowledge 接口的正式实现：Runtime 已给出 Index 的状态和开着的未解决事项（#4），testbed 替身把它们作为信号交给 Runner。'],
   64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],
   65: ['partial', '实际 Diff 可按版本、Run、对象读取（#18）；testbed 里经 Knowledge Runner 交给语义空间。', 'Semantic Agents 正式组装后直接消费。'],
   66: ['partial', 'Knowledge Runner 分层交给语义空间，总线安静时决定下一层或退出（#8，backend/knowledge/runner、backend/agents/semanticagents）。', '正式组装的 Semantic Agents。'],

@@ -824,3 +824,18 @@ func TestARecheckReopenedAsItWasIsChanged(t *testing.T) {
 		t.Errorf("a resolution made before N1 was opened again: %v", err)
 	}
 }
+
+// TestAChangeGoesThroughAMergedNodeWhoseCanonicalIsGone: what rests on a node
+// merged into one since invalidated is rechecked still.
+func TestAChangeGoesThroughAMergedNodeWhoseCanonicalIsGone(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{}})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N9", Reason: "not a fact"})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	if open := rechecks(t, rt); open["relation:R1"] == nil || open["node:S1"] == nil {
+		t.Errorf("rechecks %v: want R1 and S1, resting on N1", sortedKeys(open))
+	}
+}

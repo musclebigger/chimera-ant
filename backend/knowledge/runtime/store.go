@@ -56,6 +56,14 @@ type Reader interface {
 	// OpenRechecks returns the rechecks waiting for their objects to be
 	// verified again, in order.
 	OpenRechecks() ([]*semantic.Recheck, error)
+	Unresolved(id string) (*semantic.Unresolved, error)
+	// UnresolvedOf returns what the index left to organize, settled or
+	// not, and OpenUnresolved what the live indexes leave open: in order.
+	UnresolvedOf(index string) ([]*semantic.Unresolved, error)
+	OpenUnresolved() ([]*semantic.Unresolved, error)
+	// FindIndexes returns the live indexes whose scope says scope, as
+	// words in it, and that cover concept: either, if empty, any.
+	FindIndexes(scope, concept string) ([]*semantic.Index, error)
 	// EvidenceFrom returns the live evidence read from the data source.
 	EvidenceFrom(source string) ([]*semantic.Evidence, error)
 

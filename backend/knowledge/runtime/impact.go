@@ -103,7 +103,16 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
 	case semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType:
-		return r.Built(ref.Kind, ref.ID)
+		built, err := r.Built(ref.Kind, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		// An open item is about what it names, not resting on it.
+		for _, b := range built {
+			if b.Kind != semantic.KindUnresolved {
+				out = append(out, b)
+			}
+		}
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
 		if err != nil {
@@ -348,7 +357,9 @@ func retire(tx Tx, ref Ref, at semantic.Stamp) error {
 }
 
 // standing reports whether an object is in effect, and whether it is so
-// itself: a node merged into another is in effect through that one only.
+// itself: a node merged into another is in effect through that one only. What
+// rests on a merged node rests on it still, whatever became of that one, so
+// a change goes through it.
 func standing(r Reader, ref Ref) (in, itself bool, err error) {
 	o, err := load(r, ref)
 	if err != nil {

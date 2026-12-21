@@ -538,6 +538,8 @@ func refOf(obj any) (Ref, error) {
 		return Ref{semantic.KindDataSource, o.ID}, nil
 	case *semantic.Recheck:
 		return Ref{semantic.KindRecheck, o.ID}, nil
+	case *semantic.Unresolved:
+		return Ref{semantic.KindUnresolved, o.ID}, nil
 	case *semantic.Index:
 		return Ref{semantic.KindIndex, o.ID}, nil
 	}
@@ -566,6 +568,8 @@ func decode(kind semantic.ObjectKind, data json.RawMessage) (any, error) {
 		obj = new(semantic.DataSource)
 	case semantic.KindRecheck:
 		obj = new(semantic.Recheck)
+	case semantic.KindUnresolved:
+		obj = new(semantic.Unresolved)
 	case semantic.KindIndex:
 		obj = new(semantic.Index)
 	default:
@@ -595,6 +599,8 @@ func load(r Reader, ref Ref) (any, error) {
 		return r.DataSource(ref.ID)
 	case semantic.KindRecheck:
 		return r.Recheck(ref.ID)
+	case semantic.KindUnresolved:
+		return r.Unresolved(ref.ID)
 	case semantic.KindIndex:
 		return r.Index(ref.ID)
 	}

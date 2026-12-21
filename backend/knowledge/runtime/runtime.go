@@ -268,11 +268,41 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 				return err
 			}
 		}
-		x, err := semantic.NewIndex(op.ID, d, parent, op.Scope, at)
+		concepts, err := conceptsOf(tx, op.Concepts)
+		if err != nil {
+			return err
+		}
+		x, err := semantic.NewIndex(op.ID, d, parent, op.Scope, concepts, at)
 		if err != nil {
 			return err
 		}
 		return tx.Insert(x)
+	case semantic.MoveIndex:
+		return moveIndex(tx, op, at)
+	case semantic.ScopeIndex:
+		x, err := tx.Index(op.Index)
+		if err != nil {
+			return err
+		}
+		concepts, err := conceptsOf(tx, op.Concepts)
+		if err != nil {
+			return err
+		}
+		if err := x.Rescope(op.Scope, concepts, at); err != nil {
+			return err
+		}
+		return tx.Save(x)
+	case semantic.RaiseUnresolved:
+		return raise(tx, op, at)
+	case semantic.SettleUnresolved:
+		u, err := tx.Unresolved(op.ID)
+		if err != nil {
+			return err
+		}
+		if err := u.Settle(op.State, op.Basis, at); err != nil {
+			return err
+		}
+		return tx.Save(u)
 	case semantic.SetIndexNodes:
 		x, err := tx.Index(op.Index)
 		if err != nil {
