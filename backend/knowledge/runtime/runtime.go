@@ -86,12 +86,13 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			}
 		}
 		var from []*semantic.Node
+		ok := map[string]bool{}
 		for _, id := range op.DerivedFrom {
 			n, err := tx.Node(id)
 			if err != nil {
 				return err
 			}
-			if err := grounded(tx, id, map[string]bool{}, map[string]bool{}); err != nil {
+			if err := grounded(tx, id, map[string]bool{}, ok); err != nil {
 				return err
 			}
 			from = append(from, n)

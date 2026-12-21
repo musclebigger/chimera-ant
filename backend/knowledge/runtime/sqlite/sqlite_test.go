@@ -325,6 +325,11 @@ func TestEvidenceAttachedBeforeLinksBecomesItsLink(t *testing.T) {
 		if err == nil && (len(ids) != 1 || ids[0] != "L-E1") {
 			t.Errorf("the evidence links at version 2: %v", ids)
 		}
+		// Read as it was then, it is what the move made of it.
+		e, err := snap.Evidence("E1")
+		if err == nil && (e.Validity != semantic.Valid || e.Type != semantic.Database || !e.Verifiable()) {
+			t.Errorf("E1 at version 2 %+v", e)
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)

@@ -197,7 +197,11 @@ func (s *snapshot) Relation(id string) (*semantic.Relation, error) {
 }
 
 func (s *snapshot) Evidence(id string) (*semantic.Evidence, error) {
-	return at[semantic.Evidence](s, semantic.KindEvidence, id)
+	e, err := at[semantic.Evidence](s, semantic.KindEvidence, id)
+	if err != nil {
+		return nil, err
+	}
+	return attachedEvidence(e), nil
 }
 
 func (s *snapshot) Index(id string) (*semantic.Index, error) {

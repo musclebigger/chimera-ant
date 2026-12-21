@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"knowledge/production"
 	"knowledge/runtime"
+	"knowledge/runtime/sqlite"
 	"knowledge/semantic"
 )
 
@@ -282,5 +284,56 @@ func TestGroundingChecksEachNodeOnce(t *testing.T) {
 	if _, err := rt.Submit(c, agents, runtime.ChangeRequest{Key: "deep", Base: current(t, rt),
 		Ops: []semantic.Op{semantic.Relate{ID: "R1", Type: "RT-about", From: last, To: "N1"}}}); err != nil {
 		t.Errorf("a relation to a deep synthesis: %v", err)
+	}
+}
+
+// counting is a store that counts the nodes its transactions read.
+type counting struct {
+	runtime.Store
+	nodes int
+}
+
+func (s *counting) Update(ctx context.Context, f func(runtime.Tx) error) error {
+	return s.Store.Update(ctx, func(tx runtime.Tx) error { return f(&countingTx{Tx: tx, s: s}) })
+}
+
+type countingTx struct {
+	runtime.Tx
+	s *counting
+}
+
+func (t *countingTx) Node(id string) (*semantic.Node, error) {
+	t.s.nodes++
+	return t.Tx.Node(id)
+}
+
+// TestASynthesisChecksItsSharedNodesOnce: a synthesis drawn from every node
+// of a chain grounds each node of the chain once.
+func TestASynthesisChecksItsSharedNodesOnce(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "knowledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &counting{Store: db}
+	rt := runtime.New(s)
+	t.Cleanup(func() { rt.Close() })
+	must(t, rt.WriteWork(ctx, worker1, "W1", "T1", []production.Candidate{
+		{ID: "c1", Kind: semantic.Entity, Statement: "x", Fields: []production.Field{field("merchant")}},
+		{ID: "c2", Kind: semantic.Fact, Statement: "y", Fields: []production.Field{field("merchant")}},
+	}, accepted("worker-1", "T1")))
+	apply(t, rt, agents, semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}})
+	chain := []string{"N1", "N2"}
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("S%d", i)
+		apply(t, rt, agents, semantic.AddNode{ID: id, Domain: "D-pay", Kind: semantic.Synthesis, Statement: "x", DerivedFrom: chain[len(chain)-2:]})
+		chain = append(chain, id)
+	}
+	s.nodes = 0
+	apply(t, rt, agents, semantic.AddNode{ID: "S-all", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "x", DerivedFrom: chain})
+	// Each node of the chain read once to draw from it and once to ground it.
+	if s.nodes > 2*len(chain)+2 {
+		t.Errorf("%d nodes read for a synthesis of %d", s.nodes, len(chain))
 	}
 }

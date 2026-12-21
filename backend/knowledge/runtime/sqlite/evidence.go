@@ -49,6 +49,15 @@ func (a attached) link() (json.RawMessage, error) {
 		"Stance": semantic.Supports, "State": semantic.Active, "Created": a.Created})
 }
 
+// attachedEvidence is evidence attached before #5, as it is since: of a
+// database, which was all evidence then, valid and readable.
+func attachedEvidence(e *semantic.Evidence) *semantic.Evidence {
+	if e.Validity == "" {
+		e.Type, e.Validity, e.Access = semantic.Database, semantic.Valid, semantic.Available
+	}
+	return e
+}
+
 // migrateEvidence moves a database of evidence attached to nodes and relations
 // to evidence and its links: each piece of evidence becomes the same evidence,
 // valid, and the link it was. It runs before the tables are created, once:
@@ -99,8 +108,7 @@ func migrateEvidence(db *sql.DB) error {
 		if err := json.Unmarshal([]byte(body), &e); err != nil {
 			return err
 		}
-		e.Type, e.Validity, e.Access = semantic.Database, semantic.Valid, semantic.Available
-		moved, err := json.Marshal(&e)
+		moved, err := json.Marshal(attachedEvidence(&e))
 		if err != nil {
 			return err
 		}
