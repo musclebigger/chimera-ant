@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"knowledge/semantic"
 )
@@ -77,12 +78,20 @@ func affected(r Reader, changed []Ref) ([]Affected, error) {
 	return all, nil
 }
 
-// dependents are the live objects that depend on an object: what evidence is
-// linked to; the relations, indexes and syntheses resting on a node, and the
+// dependents are the live objects that depend on an object: the evidence read
+// from a data source; what evidence is linked to; the relations, indexes and syntheses resting on a node, and the
 // node it was merged into; the To of a relation of a type that propagates.
 func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
+	case semantic.KindDataSource:
+		read, err := r.EvidenceFrom(ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range read {
+			out = append(out, Ref{semantic.KindEvidence, e.ID})
+		}
 	case semantic.KindEvidence:
 		links, err := r.LinksFrom(ref.ID)
 		if err != nil {
@@ -140,23 +149,26 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	default:
 		return fmt.Errorf("%w: unknown change of a source %q", semantic.ErrInvalid, op.Change)
 	}
-	switch d, err := tx.DataSource(op.Source); {
-	case err == nil:
-		if err := d.Update(op.Version, op.Historical, at); err != nil {
-			return err
-		}
-		if err := tx.Save(d); err != nil {
-			return err
-		}
+	d, err := tx.DataSource(op.Source)
+	known := err == nil
+	switch {
+	case known:
+		err = d.Update(op.Version, op.Historical, at)
 	case IsNotFound(err):
-		d, err := semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
-		if err != nil {
-			return err
-		}
-		if err := tx.Insert(d); err != nil {
-			return err
-		}
-	default:
+		d, err = semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
+	}
+	if err != nil {
+		return err
+	}
+	if op.Change == semantic.Gone {
+		d.Lose(op.Fields, op.Locations, at)
+	}
+	if known {
+		err = tx.Save(d)
+	} else {
+		err = tx.Insert(d)
+	}
+	if err != nil {
 		return err
 	}
 	read, err := tx.EvidenceFrom(op.Source)
@@ -182,8 +194,20 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 		}
 		touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 	}
-	cause := fmt.Sprintf("source %s %s to %s", op.Source, sourceChange(op.Change), op.Version)
-	return recheck(tx, touched, cause, at)
+	return recheck(tx, touched, sourceCause(op), at)
+}
+
+// sourceCause names a change of a source: what changed, where, and the
+// version it is now of. Two changes of different places are two causes.
+func sourceCause(op semantic.UpdateSource) string {
+	cause := fmt.Sprintf("source %s %s", op.Source, sourceChange(op.Change))
+	if len(op.Fields) > 0 {
+		cause += " fields " + strings.Join(op.Fields, ", ")
+	}
+	if len(op.Locations) > 0 {
+		cause += " at " + strings.Join(op.Locations, ", ")
+	}
+	return cause + " to " + op.Version
 }
 
 func sourceChange(c semantic.SourceChange) semantic.SourceChange {

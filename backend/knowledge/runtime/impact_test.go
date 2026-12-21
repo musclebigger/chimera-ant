@@ -1,6 +1,7 @@
 package runtime_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -80,7 +81,7 @@ func TestACorrectedRecordRechecksWhatRestsOnIt(t *testing.T) {
 	if got := sortedKeys(open); !slices.Equal(got, []string{"index:X1", "node:N1", "node:S1", "relation:R1"}) {
 		t.Fatalf("rechecks %v", got)
 	}
-	if n1 := open["node:N1"]; !n1.Direct || !strings.Contains(n1.Causes[0], "source payments corrected to sha256:cd34") {
+	if n1 := open["node:N1"]; !n1.Direct || !strings.Contains(n1.Causes[0], "source payments corrected at psp_reference=1 to sha256:cd34") {
 		t.Errorf("N1's recheck %+v", n1)
 	}
 	if s1 := open["node:S1"]; s1.Direct || !slices.Equal(s1.Paths[0], []string{"evidence E1", "node N1", "node S1"}) {
@@ -170,5 +171,89 @@ func TestARecheckIsResolvedAndOpensAgainOnTheNextChange(t *testing.T) {
 		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid}}})
 	if !errors.Is(err, runtime.ErrConflict) {
 		t.Errorf("a resolution on the version before: %v", err)
+	}
+}
+
+// TestTwoCorrectionsOfOneVersionAreTwoCauses: two corrections of different
+// records, saying the same version, affect a synthesis twice: a resolution
+// made after the first only is not taken.
+func TestTwoCorrectionsOfOneVersionAreTwoCauses(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	base := current(t, rt)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if s1 := rechecks(t, rt)["node:S1"]; s1 == nil || len(s1.Causes) != 2 {
+		t.Fatalf("S1's recheck %+v: want both corrections", s1)
+	}
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "after-first", Base: base,
+		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "S1", Outcome: semantic.StillHolds}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a resolution made after the first correction only: %v", err)
+	}
+}
+
+// TestEvidenceRecordedFromWhatIsGoneCannotBeVerified: evidence recorded after
+// part of its source was said to be gone, from that part, is to be verified
+// again and cannot be; from elsewhere, it is as its version says.
+func TestEvidenceRecordedFromWhatIsGoneCannotBeVerified(t *testing.T) {
+	rt := withManual(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Historical: true, Change: semantic.Gone, Fields: []string{"mcc"}})
+	apply(t, rt, agents,
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"},
+		semantic.RecordEvidence{ID: "E2", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending || e.Verifiable() {
+		t.Errorf("evidence from a field gone %+v", e)
+	}
+	if e := evidence(t, rt, "E2"); e.Validity != semantic.Valid || !e.Verifiable() {
+		t.Errorf("evidence from a field not gone %+v", e)
+	}
+}
+
+// TestTheImpactOfASourceIsWhatItsEvidenceSupports: what a change of a data
+// source would affect is what an update of it rechecks.
+func TestTheImpactOfASourceIsWhatItsEvidenceSupports(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:77", Historical: true})
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindDataSource, ID: "manual.md"}})
+	must(t, err)
+	var got []string
+	for _, a := range im.Affected {
+		got = append(got, string(a.Kind)+" "+a.ID)
+	}
+	if !slices.Equal(got, []string{"evidence E3", "node N5", "relation R2", "node N2", "node S1"}) {
+		t.Errorf("impact of manual.md: %v", got)
+	}
+}
+
+// TestARecheckReadsAsItWasAtAVersion: a recheck, kept by version, reads as it
+// was then.
+func TestARecheckReadsAsItWasAtAVersion(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	opened := current(t, rt)
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	at(t, rt, opened, func(s runtime.Snapshot) error {
+		r, err := s.Recheck(semantic.RecheckID(semantic.KindNode, "N1"))
+		if err == nil && (r.State != semantic.Open || len(r.Paths) != 1) {
+			t.Errorf("N1's recheck at version %d %+v", opened, r)
+		}
+		return err
+	})
+}
+
+// TestOperationsReadAsBeforeWhatTheyDidNotSay: an operation that says
+// nothing of what #14 added reads as it did before, so a request recorded
+// before replays under its key.
+func TestOperationsReadAsBeforeWhatTheyDidNotSay(t *testing.T) {
+	for _, c := range []struct {
+		op     semantic.Op
+		before string
+	}{
+		{semantic.UpdateSource{Source: "payments", Version: "v2"}, `{"Source":"payments","Version":"v2","Historical":false}`},
+		{semantic.DefineRelationType{ID: "RT1", Name: "about", Definition: "x"}, `{"ID":"RT1","Name":"about","Definition":"x"}`},
+	} {
+		if data, err := json.Marshal(c.op); err != nil || string(data) != c.before {
+			t.Errorf("%T reads %s, %v; before it read %s", c.op, data, err, c.before)
+		}
 	}
 }

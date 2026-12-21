@@ -31,7 +31,7 @@ type DefineConcept struct{ ID, Domain, Name, Definition string }
 // from a relation's From to its To, or not.
 type DefineRelationType struct {
 	ID, Name, Definition string
-	Propagates           bool
+	Propagates           bool `json:",omitempty"`
 }
 
 // AddNode adds a node, made out of the candidates it comes from or drawn
@@ -99,9 +99,9 @@ type ReviewEvidence struct {
 type UpdateSource struct {
 	Source, Version string
 	Historical      bool
-	Change          SourceChange
-	Fields          []string
-	Locations       []string
+	Change          SourceChange `json:",omitempty"`
+	Fields          []string     `json:",omitempty"`
+	Locations       []string     `json:",omitempty"`
 }
 
 // ResolveRecheck records what verifying again an object a change affected

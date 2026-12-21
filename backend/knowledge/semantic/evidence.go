@@ -207,7 +207,13 @@ type DataSource struct {
 	ID         string
 	Version    string
 	Historical bool
-	Updated    Stamp
+	// AllGone, or the fields and the places in GoneFields and
+	// GoneLocations, can no longer be read: evidence recorded later from
+	// them cannot be verified again.
+	AllGone       bool     `json:",omitempty"`
+	GoneFields    []string `json:",omitempty"`
+	GoneLocations []string `json:",omitempty"`
+	Updated       Stamp
 }
 
 // NewDataSource returns what is told of a data source.
@@ -228,6 +234,37 @@ func (d *DataSource) Update(version string, historical bool, at Stamp) error {
 		d.Version, d.Historical, d.Updated = version, historical, at
 	}
 	return nil
+}
+
+// Lose takes in that what fields and locations name, or all of the source
+// if they name nothing, can no longer be read; what was gone stays gone.
+func (d *DataSource) Lose(fields, locations []string, at Stamp) {
+	was := len(d.GoneFields) + len(d.GoneLocations)
+	if len(fields)+len(locations) == 0 {
+		if !d.AllGone {
+			d.AllGone, d.Updated = true, at
+		}
+		return
+	}
+	for _, f := range fields {
+		if !slices.Contains(d.GoneFields, f) {
+			d.GoneFields = append(d.GoneFields, f)
+		}
+	}
+	for _, l := range locations {
+		if !slices.Contains(d.GoneLocations, l) {
+			d.GoneLocations = append(d.GoneLocations, l)
+		}
+	}
+	if len(d.GoneFields)+len(d.GoneLocations) != was {
+		d.Updated = at
+	}
+}
+
+// Gone reports whether what the evidence says, from the source, can no longer
+// be read.
+func (d *DataSource) Gone(e *Evidence) bool {
+	return d.AllGone || slices.Contains(d.GoneFields, e.Field.Name) || slices.Contains(d.GoneLocations, e.Location)
 }
 
 // Stance is what evidence is to what it is linked to.
