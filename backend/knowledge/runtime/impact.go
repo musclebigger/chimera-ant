@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -167,14 +168,16 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	default:
 		return fmt.Errorf("%w: unknown change of a source %q", semantic.ErrInvalid, op.Change)
 	}
-	// A change told again is nothing new; told for the first time, it is
-	// an impact on all the evidence it touches, whatever the evidence was.
-	cause := sourceCause(op)
+	// A change told again, the source not having moved since, is nothing
+	// new; told for the first time, it is an impact on all the evidence it
+	// touches, whatever the evidence was.
+	id, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
 	d, err := tx.DataSource(op.Source)
 	known := err == nil
 	switch {
-	case known && d.Told(cause):
-		return nil
 	case known:
 		err = d.Update(op.Version, op.Historical, at)
 	case IsNotFound(err):
@@ -183,7 +186,10 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
-	d.Tell(cause, at)
+	if d.Told(string(id)) {
+		return nil
+	}
+	d.Tell(string(id), at)
 	if op.Change == semantic.Gone {
 		d.Lose(op.Fields, op.Locations, at)
 	}
@@ -204,9 +210,12 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 		was := *e
 		touches := e.Touched(op.Change, op.Fields, op.Locations)
 		switch {
-		case touches && op.Change == semantic.Gone:
+		case !touches:
+		case op.Change == semantic.Gone:
 			e.Lost(op.Version)
-		case touches:
+		case op.Change == semantic.Corrected || op.Change == semantic.Restructured:
+			e.Corrected(op.Version)
+		default:
 			e.SourceChanged(op.Version, op.Historical)
 		}
 		// Whether the version it was read from can be read follows every
@@ -221,13 +230,12 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
 	}
-	return recheck(tx, touched, cause, at)
+	return recheck(tx, touched, sourceCause(op), at)
 }
 
-// sourceCause names a change of a source: what changed, where, the version
-// it is now of, and whether older versions can be read. Changes named alike
-// are one change; changes of different places, or saying different things of
-// older versions, are two.
+// sourceCause tells, for people, a change of a source: what changed, where,
+// the version it is now of, and whether older versions can be read. A change
+// is identified by its operation, which this may tell alike for two.
 func sourceCause(op semantic.UpdateSource) string {
 	cause := fmt.Sprintf("source %s %s", op.Source, sourceChange(op.Change))
 	if len(op.Fields) > 0 {

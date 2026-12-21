@@ -409,3 +409,40 @@ func TestAReviewedLossStaysReviewed(t *testing.T) {
 		t.Errorf("E1 after the loss was told again %+v", e)
 	}
 }
+
+// TestANewCorrectionLeavesTouchedEvidenceToBeVerified: evidence verified again
+// after a correction is to be verified again after another touching it, of
+// the same version.
+func TestANewCorrectionLeavesTouchedEvidenceToBeVerified(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Valid})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Corrected,
+		Locations: []string{"psp_reference=1", "psp_reference=3"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1 after another correction touching it %+v", e)
+	}
+}
+
+// TestASourceBackAtAVersionIsTakenIn: a source updated to a version, another,
+// and back is back at the first.
+func TestASourceBackAtAVersionIsTakenIn(t *testing.T) {
+	rt := layered(t)
+	for _, v := range []string{"sha256:78", "sha256:79", "sha256:78"} {
+		apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: v, Historical: true})
+	}
+	if e := evidence(t, rt, "E3"); e.SourceNow != "sha256:78" || e.Validity != semantic.Pending {
+		t.Errorf("E3 once its source is back at 78 %+v", e)
+	}
+}
+
+// TestChangesAreToldApartByWhatTheyName: a place named with a comma in it is
+// not the two places it reads like.
+func TestChangesAreToldApartByWhatTheyName(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1, psp_reference=3"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1", "psp_reference=3"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1 after a correction of its record %+v", e)
+	}
+}

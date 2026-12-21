@@ -153,6 +153,19 @@ func (e *Evidence) Readable(version string, historical, gone bool) {
 	}
 }
 
+// Corrected takes in that what the evidence says was corrected, or changed
+// its shape, its source being now of version: it is to be verified again,
+// however it was found before.
+func (e *Evidence) Corrected(version string) {
+	if !e.Live() {
+		return
+	}
+	e.Validity, e.SourceNow = Pending, version
+	if version == e.SourceVersion {
+		e.SourceNow = ""
+	}
+}
+
 // Lost takes in that what the evidence says can no longer be read where it
 // was, its source being now of version: it is to be verified again, and
 // cannot be from where it was read. It reports whether the evidence changed.
@@ -237,16 +250,18 @@ type DataSource struct {
 	AllGone       bool     `json:",omitempty"`
 	GoneFields    []string `json:",omitempty"`
 	GoneLocations []string `json:",omitempty"`
-	// Changes are the changes of the source taken in, each once, as named:
-	// a change told again is nothing new.
+	// Changes are the changes taken in since the source was last of
+	// another version, or said otherwise of its older versions, each once,
+	// as identified: a change told again is nothing new, while the same
+	// change after the source moved is.
 	Changes []string `json:",omitempty"`
 	Updated Stamp
 }
 
-// Told reports whether the change named so was taken in already.
+// Told reports whether the change identified so was taken in already.
 func (d *DataSource) Told(change string) bool { return slices.Contains(d.Changes, change) }
 
-// Tell takes in the change named so.
+// Tell takes in the change identified so.
 func (d *DataSource) Tell(change string, at Stamp) {
 	if !d.Told(change) {
 		d.Changes, d.Updated = append(d.Changes, change), at
@@ -262,13 +277,13 @@ func NewDataSource(id, version string, historical bool, at Stamp) (*DataSource, 
 }
 
 // Update takes in what is told of the data source now; told as it is, it
-// changes nothing.
+// changes nothing. A source that moved has taken in no change since.
 func (d *DataSource) Update(version string, historical bool, at Stamp) error {
 	if err := required("the version of a data source", version); err != nil {
 		return err
 	}
 	if version != d.Version || historical != d.Historical {
-		d.Version, d.Historical, d.Updated = version, historical, at
+		d.Version, d.Historical, d.Changes, d.Updated = version, historical, nil, at
 	}
 	return nil
 }
