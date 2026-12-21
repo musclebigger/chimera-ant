@@ -147,19 +147,23 @@ type Change struct {
 // it the same again gives the same digest, which is how going round in
 // circles shows.
 func (c Change) Digest() string {
-	sum := sha256.Sum256(content(c.After))
+	sum := sha256.Sum256(content(c.Kind, c.After))
 	return hex.EncodeToString(sum[:])
 }
 
-// content is what an object is, without when and by whom it was made and
-// last changed.
-func content(obj json.RawMessage) []byte {
+// content is what an object of kind is, without when and by whom it was made
+// and last changed; a concept or a relation type, without the version it is
+// at, so that one said again as it was is what it was.
+func content(kind semantic.ObjectKind, obj json.RawMessage) []byte {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(obj, &fields) != nil {
 		return obj
 	}
 	delete(fields, "Created")
 	delete(fields, "Updated")
+	if kind == semantic.KindConcept || kind == semantic.KindRelationType {
+		delete(fields, "Version")
+	}
 	data, _ := json.Marshal(fields) // a map of raw values marshals
 	return data
 }
@@ -320,13 +324,33 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		}
 	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
+	ontology := map[Ref]bool{}
 	for i, op := range req.Ops {
+		// A request goes through no ontology but the one it leaves: each
+		// concept or relation type changes once in it.
+		if ref, ok := ontologyTarget(op); ok {
+			if ontology[ref] {
+				return nil, fmt.Errorf("op %d (%s): %w: %s %s is changed once in a request", i+1, op.Verb(), semantic.ErrInvalid, ref.Kind, ref.ID)
+			}
+			ontology[ref] = true
+		}
 		if err := apply(rec, op, at); err != nil {
 			return nil, fmt.Errorf("op %d (%s): %w", i+1, op.Verb(), err)
 		}
 	}
 	changes, err := rec.settle()
 	if err != nil {
+		return nil, err
+	}
+	// What the ontology changes committed affect is rechecked, as they are
+	// once the request settled: a revision undone in it affects nothing.
+	if err := ontologyImpact(rec, changes, at); err != nil {
+		return nil, err
+	}
+	if changes, err = rec.settle(); err != nil {
+		return nil, err
+	}
+	if err := keepsToOntology(tx, changes); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {
@@ -482,7 +506,7 @@ func (r *recorder) wrote(ref Ref, before json.RawMessage, obj any) error {
 func (r *recorder) settle() ([]Change, error) {
 	var changes []Change
 	for _, t := range r.touched {
-		if t.before == nil || !bytes.Equal(content(t.before), content(t.after)) {
+		if t.before == nil || !bytes.Equal(content(t.ref.Kind, t.before), content(t.ref.Kind, t.after)) {
 			changes = append(changes, Change{Kind: t.ref.Kind, Object: t.ref.ID, Type: changeType(t.before, t.after), Before: t.before, After: t.after})
 			continue
 		}

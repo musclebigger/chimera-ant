@@ -70,19 +70,25 @@ func NewConcept(id string, domain *Domain, terms ConceptTerms, relations []*Rela
 	return c, nil
 }
 
-// say makes the concept what terms say, its relation types relations, live
-// and not deprecated.
+// say makes the concept what terms say, its members taking part in the
+// relation types relations, which are in use, or were said before.
 func (c *Concept) say(terms ConceptTerms, relations []*RelationType) error {
 	if err := firstError(required("a concept's name", terms.Name), required("a concept's definition", terms.Definition)); err != nil {
 		return err
 	}
 	for _, t := range relations {
-		if err := t.usable(); err != nil {
+		// A relation type deprecated since the concept said it may stay.
+		if err := t.Usable(); err != nil && (!t.Live() || !slices.Contains(c.Relations, t.ID)) {
 			return err
 		}
 	}
+	// What its members take part in are the relation types it was given.
+	var said []string
+	for _, t := range relations {
+		said = append(said, t.ID)
+	}
 	c.Name, c.Definition, c.Scope, c.Source = terms.Name, terms.Definition, terms.Scope, terms.Source
-	c.Aliases, c.Attributes, c.Relations = set(terms.Aliases, terms.Name), set(terms.Attributes, ""), set(terms.Relations, "")
+	c.Aliases, c.Attributes, c.Relations = set(terms.Aliases, terms.Name), set(terms.Attributes, ""), set(said, "")
 	return nil
 }
 
@@ -206,7 +212,7 @@ func NewRelationType(id, name, definition string, propagates bool, source string
 // Revise makes the relation type what name, definition and propagates say,
 // at its next version. Saying it as it is changes nothing.
 func (t *RelationType) Revise(name, definition string, propagates bool, at Stamp) error {
-	if err := t.usable(); err != nil {
+	if err := t.Usable(); err != nil {
 		return err
 	}
 	if err := firstError(required("a relation type's name", name), required("a relation type's definition", definition)); err != nil {
@@ -222,12 +228,12 @@ func (t *RelationType) Revise(name, definition string, propagates bool, at Stamp
 // Deprecate takes in that the relation type is no longer to be used, for
 // reason, replaced by replacement, a usable relation type, or by none.
 func (t *RelationType) Deprecate(reason string, replacement *RelationType, at Stamp) error {
-	if err := t.usable(); err != nil {
+	if err := t.Usable(); err != nil {
 		return err
 	}
 	d := &Deprecation{Stamp: at, Reason: reason}
 	if replacement != nil {
-		if err := replacement.usable(); err != nil {
+		if err := replacement.Usable(); err != nil {
 			return err
 		}
 		if replacement.ID == t.ID {
@@ -242,9 +248,9 @@ func (t *RelationType) Deprecate(reason string, replacement *RelationType, at St
 	return nil
 }
 
-// usable reports, as an error, whether the relation type may be used: live
+// Usable reports, as an error, whether the relation type may be used: live
 // and not deprecated.
-func (t *RelationType) usable() error {
+func (t *RelationType) Usable() error {
 	switch {
 	case !t.Live():
 		return fmt.Errorf("%w: relation type %s is invalidated", ErrState, t.ID)

@@ -30,9 +30,12 @@ type PackagedConcept struct {
 }
 
 // PackagedRelationType is a relation type as a package carries it, at its
-// version.
+// version. A deprecated one is carried when a concept carried says its
+// members take part in it, so that what the concept allows is told whole.
 type PackagedRelationType struct {
 	ID, Name, Definition string
-	Propagates           bool `json:",omitempty"`
+	Propagates           bool   `json:",omitempty"`
+	Source               string `json:",omitempty"`
+	Deprecated           bool   `json:",omitempty"`
 	Version              int
 }

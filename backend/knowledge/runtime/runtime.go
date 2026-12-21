@@ -128,6 +128,9 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		if err := keepsTo(tx, n, c); err != nil {
+			return err
+		}
 		if err := n.Classify(c, at); err != nil {
 			return err
 		}
@@ -283,6 +286,12 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		// What is found to hold keeps to the ontology as it is now.
+		if op.Outcome != semantic.Invalid {
+			if err := conforms(tx, Ref{op.Kind, op.Object}); err != nil {
+				return err
+			}
+		}
 		if err := r.Resolve(op.Outcome, fallen, at); err != nil {
 			return err
 		}
@@ -394,6 +403,11 @@ func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
 	}
 	if err := tx.Save(obj); err != nil {
 		return err
+	}
+	if rel, ok := obj.(*semantic.Relation); ok {
+		if err := unrelated(tx, rel, at); err != nil {
+			return err
+		}
 	}
 	return retire(tx, Ref{op.Kind, op.ID}, at)
 }

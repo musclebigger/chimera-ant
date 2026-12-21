@@ -107,11 +107,14 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		// An open item is about what it names, not resting on it.
+		// An open item is about what it names, not resting on it; a concept
+		// saying a relation type its members take part in, and a concept or
+		// a relation type deprecated for one, do not rest on what it means.
 		for _, b := range built {
-			if b.Kind != semantic.KindUnresolved {
-				out = append(out, b)
+			if b.Kind == semantic.KindUnresolved || (ref.Kind != semantic.KindDomain && (b.Kind == semantic.KindConcept || b.Kind == semantic.KindRelationType)) {
+				continue
 			}
+			out = append(out, b)
 		}
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
@@ -338,6 +341,23 @@ func depend(tx Tx, by Ref, on []Ref, at semantic.Stamp) error {
 		}
 	}
 	return nil
+}
+
+// unrelated rechecks what an invalidated relation carried a change to: its
+// To, and what rests on it, if its type propagates, for the To rested on its
+// From through it.
+func unrelated(tx Tx, rel *semantic.Relation, at semantic.Stamp) error {
+	t, err := tx.RelationType(rel.Type)
+	if err != nil || !t.Propagates {
+		return err
+	}
+	from, to := Ref{semantic.KindRelation, rel.ID}, Ref{semantic.KindNode, rel.To}
+	rest, err := walk(tx, []step{{to, []Ref{from, to}}}, map[Ref]bool{from: true, to: true})
+	if err != nil {
+		return err
+	}
+	all := append([]Affected{{Ref: to, Direct: true, Path: []Ref{from, to}}}, rest...)
+	return reopen(tx, all, fmt.Sprintf("relation %s invalidated, which node %s rested on", rel.ID, rel.To), at)
 }
 
 // retire retires the recheck of an object no longer verified itself, if it

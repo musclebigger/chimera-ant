@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"knowledge/semantic"
@@ -113,52 +115,77 @@ func (rt *Runtime) Ontology(ctx context.Context, v Version) (Ontology, error) {
 	if err != nil {
 		return Ontology{}, err
 	}
-	history, err := rt.OntologyHistory(ctx)
-	for _, rev := range history {
-		if rev.Version <= o.Version {
-			o.Number = rev.Number
-		}
-	}
+	err = rt.store.View(ctx, func(r Reader) (err error) {
+		o.Number, err = ontologyNumber(r, o.Version)
+		return err
+	})
 	return o, err
 }
 
+// ontologyNumber returns the number of the version of the ontology in effect
+// at semantic version v: how many commits up to it changed the ontology.
+func ontologyNumber(r Reader, v Version) (int, error) {
+	versions := map[Version]bool{}
+	for _, kind := range []semantic.ObjectKind{semantic.KindConcept, semantic.KindRelationType} {
+		changes, err := r.Changes(ChangeFilter{Kind: kind})
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range changes {
+			if c.Version <= v {
+				versions[c.Version] = true
+			}
+		}
+	}
+	return len(versions), nil
+}
+
 // ExportOntology returns the ontology in use now, as a package named
-// source: the live domains, and the concepts and relation types neither
-// invalidated nor deprecated.
+// source: the live domains, the concepts neither invalidated nor deprecated,
+// and the relation types in use, with those deprecated that a concept carried
+// still says its members take part in, so that what it allows is told whole.
 func (rt *Runtime) ExportOntology(ctx context.Context, source string) (semantic.OntologyPackage, error) {
 	o, err := rt.Ontology(ctx, Latest)
 	if err != nil {
 		return semantic.OntologyPackage{}, err
 	}
 	p := semantic.OntologyPackage{Source: source, Number: o.Number}
-	domains := map[string]bool{}
+	said := map[string]bool{}
 	for _, c := range o.Concepts {
 		if c.Usable() != nil {
 			continue
 		}
 		p.Concepts = append(p.Concepts, semantic.PackagedConcept{ID: c.ID, Domain: c.Domain, ConceptTerms: c.Terms(), Version: c.Version})
-		domains[c.Domain] = true
-	}
-	for _, t := range o.RelationTypes {
-		if t.Live() && t.Deprecated == nil {
-			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
-				Propagates: t.Propagates, Version: t.Version})
+		for _, id := range c.Relations {
+			said[id] = true
 		}
 	}
-	err = rt.store.View(ctx, func(r Reader) error {
-		for _, id := range slices.Sorted(maps.Keys(domains)) {
-			d, err := r.Domain(id)
+	for _, t := range o.RelationTypes {
+		if t.Live() && (t.Deprecated == nil || said[t.ID]) {
+			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
+				Propagates: t.Propagates, Source: t.Source, Deprecated: t.Deprecated != nil, Version: t.Version})
+		}
+	}
+	err = rt.store.Snapshot(ctx, o.Version, func(snap Snapshot) error {
+		ids, err := snap.IDs(semantic.KindDomain)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			d, err := snap.Domain(id)
 			if err != nil {
 				return err
 			}
-			p.Domains = append(p.Domains, semantic.PackagedDomain{ID: d.ID, Name: d.Name, Description: d.Description})
+			if d.Live() {
+				p.Domains = append(p.Domains, semantic.PackagedDomain{ID: d.ID, Name: d.Name, Description: d.Description})
+			}
 		}
 		return nil
 	})
 	return p, err
 }
 
-// reviseConcept says a concept anew; revised, what rests on it is rechecked.
+// reviseConcept says a concept anew.
 func reviseConcept(tx Tx, id string, terms semantic.ConceptTerms, at semantic.Stamp) error {
 	c, err := tx.Concept(id)
 	if err != nil {
@@ -175,15 +202,11 @@ func reviseConcept(tx Tx, id string, terms semantic.ConceptTerms, at semantic.St
 	if c.Version == was {
 		return nil
 	}
-	if err := tx.Save(c); err != nil {
-		return err
-	}
-	return recheck(tx, []Ref{{semantic.KindConcept, c.ID}}, fmt.Sprintf("concept %s revised to version %d", c.ID, c.Version), at)
+	return tx.Save(c)
 }
 
 // reuseConcept takes a term to mean a concept already defined: an alias of
-// it, if it is not one yet. What the concept means is as it was, so nothing
-// resting on it is rechecked.
+// it, if it is not one yet.
 func reuseConcept(tx Tx, op semantic.ReuseConcept, at semantic.Stamp) error {
 	c, err := tx.Concept(op.Concept)
 	if err != nil {
@@ -207,13 +230,8 @@ func reuseConcept(tx Tx, op semantic.ReuseConcept, at semantic.Stamp) error {
 	return tx.Save(c)
 }
 
-// deprecate deprecates a concept or a relation type; what rests on it is
-// rechecked, to be organized under what replaces it.
+// deprecate deprecates a concept or a relation type.
 func deprecate(tx Tx, op semantic.Deprecate, at semantic.Stamp) error {
-	cause := fmt.Sprintf("%s %s deprecated", op.Kind, op.ID)
-	if op.ReplacedBy != "" {
-		cause += ", replaced by " + op.ReplacedBy
-	}
 	switch op.Kind {
 	case semantic.KindConcept:
 		c, err := tx.Concept(op.ID)
@@ -229,9 +247,7 @@ func deprecate(tx Tx, op semantic.Deprecate, at semantic.Stamp) error {
 		if err := c.Deprecate(op.Reason, by, at); err != nil {
 			return err
 		}
-		if err := tx.Save(c); err != nil {
-			return err
-		}
+		return tx.Save(c)
 	case semantic.KindRelationType:
 		t, err := tx.RelationType(op.ID)
 		if err != nil {
@@ -246,17 +262,12 @@ func deprecate(tx Tx, op semantic.Deprecate, at semantic.Stamp) error {
 		if err := t.Deprecate(op.Reason, by, at); err != nil {
 			return err
 		}
-		if err := tx.Save(t); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("%w: concepts and relation types are deprecated, not a %s", semantic.ErrInvalid, op.Kind)
+		return tx.Save(t)
 	}
-	return recheck(tx, []Ref{{op.Kind, op.ID}}, cause, at)
+	return fmt.Errorf("%w: concepts and relation types are deprecated, not a %s", semantic.ErrInvalid, op.Kind)
 }
 
-// reviseRelationType says a relation type anew; revised, the relations of it
-// are rechecked.
+// reviseRelationType says a relation type anew.
 func reviseRelationType(tx Tx, op semantic.ReviseRelationType, at semantic.Stamp) error {
 	t, err := tx.RelationType(op.ID)
 	if err != nil {
@@ -269,10 +280,367 @@ func reviseRelationType(tx Tx, op semantic.ReviseRelationType, at semantic.Stamp
 	if t.Version == was {
 		return nil
 	}
-	if err := tx.Save(t); err != nil {
+	return tx.Save(t)
+}
+
+// ontologyImpact rechecks what the ontology changes a request committed
+// affect, as they are once it settled: what rests on a concept or a relation
+// type revised or deprecated, a relation type's relations, and, of one that
+// propagated, what its relations carried a change to, those the request
+// invalidated too. An alias added changes no meaning, and affects nothing.
+func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
+	for _, c := range changes {
+		if c.Type == Created || (c.Kind != semantic.KindConcept && c.Kind != semantic.KindRelationType) || !meaningChanged(c) {
+			continue
+		}
+		ref := Ref{c.Kind, c.Object}
+		all, err := affected(tx, []Ref{ref})
+		if err != nil {
+			return err
+		}
+		var before, after struct {
+			Propagates bool
+			Version    int
+			Deprecated *semantic.Deprecation
+		}
+		if err := errors.Join(json.Unmarshal(c.Before, &before), json.Unmarshal(c.After, &after)); err != nil {
+			return err
+		}
+		if c.Kind == semantic.KindRelationType && before.Propagates {
+			carried, err := carriedTo(tx, ref, all, changes)
+			if err != nil {
+				return err
+			}
+			all = append(all, carried...)
+		}
+		how := fmt.Sprintf("revised to version %d", after.Version)
+		if after.Deprecated != nil && before.Deprecated == nil {
+			how = "deprecated"
+			if after.Deprecated.ReplacedBy != "" {
+				how += ", replaced by " + after.Deprecated.ReplacedBy
+			}
+		}
+		if err := reopen(tx, all, fmt.Sprintf("%s %s %s", c.Kind, c.Object, how), at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// meaningChanged reports whether a change of a concept or a relation type
+// changed more than adding aliases: one taken back says the term was taken
+// wrongly to mean it.
+func meaningChanged(c Change) bool {
+	var before, after struct{ Aliases []string }
+	if json.Unmarshal(c.Before, &before) != nil || json.Unmarshal(c.After, &after) != nil {
+		return true
+	}
+	for _, a := range before.Aliases {
+		if !slices.Contains(after.Aliases, a) {
+			return true
+		}
+	}
+	strip := func(obj json.RawMessage) []byte {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(content(c.Kind, obj), &fields) != nil {
+			return obj
+		}
+		delete(fields, "Aliases")
+		data, _ := json.Marshal(fields) // a map of raw values marshals
+		return data
+	}
+	return !bytes.Equal(strip(c.Before), strip(c.After))
+}
+
+// carriedTo returns what the relations of the relation type ref carried a
+// change to while it propagated, but for what affected holds already: their
+// To nodes, and what rests on them. Its relations are those in effect, and
+// those the request, its changes, invalidated.
+func carriedTo(tx Tx, ref Ref, affected []Affected, changes []Change) ([]Affected, error) {
+	seen := map[Ref]bool{ref: true}
+	for _, a := range affected {
+		seen[a.Ref] = true
+	}
+	refs, err := tx.Referrers(ref.Kind, ref.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range changes {
+		var rel struct{ Type string }
+		if c.Kind == semantic.KindRelation && c.Type == Invalidated && json.Unmarshal(c.After, &rel) == nil && rel.Type == ref.ID {
+			refs = append(refs, Ref{semantic.KindRelation, c.Object})
+		}
+	}
+	var queue []step
+	for _, x := range refs {
+		if x.Kind != semantic.KindRelation {
+			continue
+		}
+		rel, err := tx.Relation(x.ID)
+		if err != nil {
+			return nil, err
+		}
+		to := Ref{semantic.KindNode, rel.To}
+		if !seen[to] {
+			seen[to] = true
+			queue = append(queue, step{to, []Ref{ref, x, to}})
+		}
+	}
+	var all []Affected
+	for _, s := range queue {
+		all = append(all, Affected{Ref: s.ref, Path: s.path})
+	}
+	rest, err := walk(tx, queue, seen)
+	return append(all, rest...), err
+}
+
+// ontologyTarget returns the concept or the relation type op changes, if any.
+func ontologyTarget(op semantic.Op) (Ref, bool) {
+	switch o := op.(type) {
+	case semantic.DefineConcept:
+		return Ref{semantic.KindConcept, o.ID}, true
+	case semantic.ReviseConcept:
+		return Ref{semantic.KindConcept, o.Concept}, true
+	case semantic.ReuseConcept:
+		return Ref{semantic.KindConcept, o.Concept}, true
+	case semantic.Deprecate:
+		return Ref{o.Kind, o.ID}, true
+	case semantic.DefineRelationType:
+		return Ref{semantic.KindRelationType, o.ID}, true
+	case semantic.ReviseRelationType:
+		return Ref{semantic.KindRelationType, o.ID}, true
+	case semantic.Invalidate:
+		if o.Kind == semantic.KindConcept || o.Kind == semantic.KindRelationType {
+			return Ref{o.Kind, o.ID}, true
+		}
+	}
+	return Ref{}, false
+}
+
+// keepsTo reports, as an error, whether the node's live relations are of the
+// relation types the concept's members take part in, for it to be classified
+// under it.
+func keepsTo(r Reader, n *semantic.Node, c *semantic.Concept) error {
+	if len(c.Relations) == 0 {
+		return nil
+	}
+	refs, err := r.Referrers(semantic.KindNode, n.ID)
+	if err != nil {
 		return err
 	}
-	return recheck(tx, []Ref{{semantic.KindRelationType, t.ID}}, fmt.Sprintf("relation type %s revised to version %d", t.ID, t.Version), at)
+	for _, ref := range refs {
+		if ref.Kind != semantic.KindRelation {
+			continue
+		}
+		rel, err := r.Relation(ref.ID)
+		if err != nil {
+			return err
+		}
+		t, err := r.RelationType(rel.Type)
+		if err != nil {
+			return err
+		}
+		if err := c.Allows(t); err != nil {
+			return fmt.Errorf("node %s, in relation %s: %w", n.ID, rel.ID, err)
+		}
+	}
+	return nil
+}
+
+// conforms reports, as an error, whether a node or a relation in effect keeps
+// to the relation types the concepts of the nodes in it say their members
+// take part in.
+func conforms(r Reader, ref Ref) error {
+	switch ref.Kind {
+	case semantic.KindNode:
+		// A node refuted no longer holds, to keep to anything.
+		n, err := r.Node(ref.ID)
+		if err != nil || n.Concept == "" || !n.Live() || n.Verification == semantic.Refuted {
+			return err
+		}
+		c, err := r.Concept(n.Concept)
+		if err != nil {
+			return err
+		}
+		return keepsTo(r, n, c)
+	case semantic.KindRelation:
+		rel, err := r.Relation(ref.ID)
+		if err != nil || !rel.Live() {
+			return err
+		}
+		t, err := r.RelationType(rel.Type)
+		if err != nil {
+			return err
+		}
+		for _, end := range []string{rel.From, rel.To} {
+			n, err := r.Node(end)
+			if err != nil {
+				return err
+			}
+			if n.Concept == "" {
+				continue
+			}
+			c, err := r.Concept(n.Concept)
+			if err != nil {
+				return err
+			}
+			if err := c.Allows(t); err != nil {
+				return fmt.Errorf("relation %s, node %s: %w", rel.ID, end, err)
+			}
+		}
+	}
+	return nil
+}
+
+// keepsToOntology reports, as an error, whether what a request committed
+// keeps to the ontology as the request leaves it: its nodes and relations in
+// effect, a node it classified, a concept an index came to cover and a
+// relation type a concept came to say in use, a relation it made of a type in
+// use, and what a recheck it resolved found to hold. What replaces a
+// deprecated concept or relation type stays, as what refers to it.
+func keepsToOntology(r Reader, changes []Change) error {
+	for _, c := range changes {
+		ref := Ref{c.Kind, c.Object}
+		switch c.Kind {
+		case semantic.KindNode:
+			if err := conforms(r, ref); err != nil {
+				return err
+			}
+			// A node classified by the request is under a concept in use.
+			var before, after struct{ Concept string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			if after.Concept != "" && after.Concept != before.Concept {
+				concept, err := r.Concept(after.Concept)
+				if err != nil {
+					return err
+				}
+				if err := concept.Usable(); err != nil {
+					return fmt.Errorf("node %s: %w", c.Object, err)
+				}
+			}
+		case semantic.KindRelation:
+			if err := conforms(r, ref); err != nil {
+				return err
+			}
+			if c.Type != Created {
+				continue
+			}
+			rel, err := r.Relation(c.Object)
+			if err != nil {
+				return err
+			}
+			t, err := r.RelationType(rel.Type)
+			if err != nil {
+				return err
+			}
+			if err := t.Usable(); err != nil {
+				return fmt.Errorf("relation %s: %w", rel.ID, err)
+			}
+		case semantic.KindConcept, semantic.KindRelationType:
+			if err := replacedInUse(r, c); err != nil {
+				return err
+			}
+			if c.Kind == semantic.KindRelationType {
+				continue
+			}
+			// What a concept came to say its members take part in is in use.
+			var before, after struct{ Relations []string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			for _, id := range after.Relations {
+				if slices.Contains(before.Relations, id) {
+					continue
+				}
+				t, err := r.RelationType(id)
+				if err != nil {
+					return err
+				}
+				if err := t.Usable(); err != nil {
+					return fmt.Errorf("concept %s: %w", c.Object, err)
+				}
+			}
+		case semantic.KindIndex:
+			// What an index came to cover in the request is in use.
+			var before, after struct{ Concepts []string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			for _, id := range after.Concepts {
+				if slices.Contains(before.Concepts, id) {
+					continue
+				}
+				concept, err := r.Concept(id)
+				if err != nil {
+					return err
+				}
+				if err := concept.Usable(); err != nil {
+					return fmt.Errorf("index %s: %w", c.Object, err)
+				}
+			}
+		case semantic.KindRecheck:
+			var rc semantic.Recheck
+			if err := json.Unmarshal(c.After, &rc); err != nil {
+				return err
+			}
+			if rc.State == semantic.Resolved && rc.Outcome != semantic.Invalid {
+				if err := conforms(r, Ref{rc.Kind, rc.Object}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// replacedInUse reports, as an error, whether what a concept or a relation
+// type was deprecated for in the change is in use, as the request leaves it.
+func replacedInUse(r Reader, c Change) error {
+	var before, after struct{ Deprecated *semantic.Deprecation }
+	if c.Before != nil {
+		if err := json.Unmarshal(c.Before, &before); err != nil {
+			return err
+		}
+	}
+	if err := json.Unmarshal(c.After, &after); err != nil {
+		return err
+	}
+	if after.Deprecated == nil || after.Deprecated.ReplacedBy == "" || before.Deprecated != nil {
+		return nil
+	}
+	var err error
+	if c.Kind == semantic.KindConcept {
+		var by *semantic.Concept
+		if by, err = r.Concept(after.Deprecated.ReplacedBy); err == nil {
+			err = by.Usable()
+		}
+	} else {
+		var by *semantic.RelationType
+		if by, err = r.RelationType(after.Deprecated.ReplacedBy); err == nil {
+			err = by.Usable()
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s, replaced: %w", c.Kind, c.Object, err)
+	}
+	return nil
 }
 
 // relationTypesOf returns the relation types with ids.
