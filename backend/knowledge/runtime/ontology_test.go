@@ -253,12 +253,20 @@ func TestARelationTypeAConceptSaysStays(t *testing.T) {
 	}
 	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "says nothing"})
 	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-merchant", Term: "supplier"})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-about", Reason: "says nothing either"})
 	p, err := rt.ExportOntology(ctx, "x")
 	must(t, err)
 	for _, c := range p.Concepts {
-		if c.ID == "C-merchant" && !slices.Equal(c.Relations, []string{"RT-about"}) {
-			t.Errorf("C-merchant carried with relations %v", c.Relations)
+		if c.ID == "C-merchant" && !slices.Equal(c.Relations, []string{"RT-about", "RT-paid"}) {
+			t.Errorf("C-merchant carried with relations %v: the types it says, deprecated or not", c.Relations)
 		}
+	}
+	carried := map[string]bool{}
+	for _, t := range p.RelationTypes {
+		carried[t.ID] = t.Deprecated
+	}
+	if d, ok := carried["RT-paid"]; !ok || !d || !carried["RT-about"] {
+		t.Errorf("relation types carried %+v: want the deprecated ones C-merchant says, as deprecated", p.RelationTypes)
 	}
 	read(t, rt, func(r runtime.Reader) error {
 		im, err := r.Referrers(semantic.KindRelationType, "RT-about")

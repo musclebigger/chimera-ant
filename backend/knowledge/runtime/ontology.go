@@ -122,31 +122,30 @@ func (rt *Runtime) Ontology(ctx context.Context, v Version) (Ontology, error) {
 }
 
 // ExportOntology returns the ontology in use now, as a package named
-// source: the live domains, and the concepts and relation types neither
-// invalidated nor deprecated, each concept saying the relation types carried
-// with it only.
+// source: the live domains, the concepts neither invalidated nor deprecated,
+// and the relation types in use, with those deprecated that a concept carried
+// still says its members take part in, so that what it allows is told whole.
 func (rt *Runtime) ExportOntology(ctx context.Context, source string) (semantic.OntologyPackage, error) {
 	o, err := rt.Ontology(ctx, Latest)
 	if err != nil {
 		return semantic.OntologyPackage{}, err
 	}
 	p := semantic.OntologyPackage{Source: source, Number: o.Number}
-	carried := map[string]bool{}
-	for _, t := range o.RelationTypes {
-		if t.Live() && t.Deprecated == nil {
-			carried[t.ID] = true
-			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
-				Propagates: t.Propagates, Version: t.Version})
-		}
-	}
+	said := map[string]bool{}
 	for _, c := range o.Concepts {
 		if c.Usable() != nil {
 			continue
 		}
-		// A concept is carried with the relation types carried with it.
-		terms := c.Terms()
-		terms.Relations = slices.DeleteFunc(slices.Clone(terms.Relations), func(id string) bool { return !carried[id] })
-		p.Concepts = append(p.Concepts, semantic.PackagedConcept{ID: c.ID, Domain: c.Domain, ConceptTerms: terms, Version: c.Version})
+		p.Concepts = append(p.Concepts, semantic.PackagedConcept{ID: c.ID, Domain: c.Domain, ConceptTerms: c.Terms(), Version: c.Version})
+		for _, id := range c.Relations {
+			said[id] = true
+		}
+	}
+	for _, t := range o.RelationTypes {
+		if t.Live() && (t.Deprecated == nil || said[t.ID]) {
+			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
+				Propagates: t.Propagates, Deprecated: t.Deprecated != nil, Version: t.Version})
+		}
 	}
 	err = rt.store.Snapshot(ctx, o.Version, func(snap Snapshot) error {
 		ids, err := snap.IDs(semantic.KindDomain)
