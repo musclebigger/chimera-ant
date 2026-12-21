@@ -369,6 +369,17 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			}
 		}
 		return depend(tx, Ref{semantic.KindIndex, x.ID}, nodeRefs(added), at)
+	case semantic.SetRule:
+		return setRule(tx, op, at)
+	case semantic.RevokeRule:
+		r, err := tx.Rule(op.ID)
+		if err != nil {
+			return err
+		}
+		if err := r.Revoke(op.Reason, at); err != nil {
+			return err
+		}
+		return tx.Save(r)
 	case semantic.Invalidate:
 		return invalidate(tx, op, at)
 	}

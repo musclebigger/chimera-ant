@@ -46,6 +46,7 @@ type Snapshot interface {
 	Evidence(id string) (*semantic.Evidence, error)
 	Index(id string) (*semantic.Index, error)
 	Unresolved(id string) (*semantic.Unresolved, error)
+	Rule(id string) (*semantic.Rule, error)
 	EvidenceLink(id string) (*semantic.EvidenceLink, error)
 	DataSource(id string) (*semantic.DataSource, error)
 	Recheck(id string) (*semantic.Recheck, error)

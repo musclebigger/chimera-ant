@@ -21,6 +21,8 @@ type Op interface {
 var (
 	organizers = []Role{RoleSemanticAgents}
 	correctors = []Role{RoleSemanticAgents, RoleHuman}
+	// people alone set the rules later judgment keeps to (#13).
+	people = []Role{RoleHuman}
 )
 
 // CreateDomain creates a semantic domain.
@@ -190,6 +192,17 @@ type ScopeIndex struct {
 	Concepts     []string `json:",omitempty"`
 }
 
+// SetRule sets a rule for later semantic judgment: what it says, where it
+// applies, and the nodes it keeps apart, if any; set again, it is revised.
+type SetRule struct {
+	ID, Statement string
+	Scope         RuleScope
+	Apart         []string `json:",omitempty"`
+}
+
+// RevokeRule revokes a rule, which stays, with what it said.
+type RevokeRule struct{ ID, Reason string }
+
 // RaiseUnresolved records what an index leaves to organize later.
 type RaiseUnresolved struct {
 	ID, Index string
@@ -236,6 +249,8 @@ func (MoveIndex) Verb() string          { return "move index" }
 func (ScopeIndex) Verb() string         { return "scope index" }
 func (RaiseUnresolved) Verb() string    { return "raise unresolved" }
 func (SettleUnresolved) Verb() string   { return "settle unresolved" }
+func (SetRule) Verb() string            { return "set rule" }
+func (RevokeRule) Verb() string         { return "revoke rule" }
 func (Invalidate) Verb() string         { return "invalidate" }
 
 // Organizing the semantic layer is the Semantic Agents'; a person may correct
@@ -264,6 +279,8 @@ func (MoveIndex) Allowed() []Role          { return correctors }
 func (ScopeIndex) Allowed() []Role         { return correctors }
 func (RaiseUnresolved) Allowed() []Role    { return correctors }
 func (SettleUnresolved) Allowed() []Role   { return correctors }
+func (SetRule) Allowed() []Role            { return people }
+func (RevokeRule) Allowed() []Role         { return people }
 func (Invalidate) Allowed() []Role         { return correctors }
 
 // Permit checks that caller states who it is and may perform op.

@@ -45,6 +45,8 @@ const (
 	// KindUnresolved is what an index leaves to organize later, which
 	// belongs with Index.
 	KindUnresolved ObjectKind = "unresolved"
+	// KindRule is a rule a person set for later semantic judgment.
+	KindRule ObjectKind = "rule"
 )
 
 // lifecycle is what the objects that are active until invalidated share.

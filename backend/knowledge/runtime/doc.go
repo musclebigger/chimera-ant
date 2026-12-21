@@ -17,8 +17,12 @@
 // change of a data source rechecks what rests on the evidence it touches, in
 // the same transaction, for the Semantic Agents to verify again.
 //
-// Still to come on these ways in: the changes waiting to be organized (#10),
-// and corrections from Knowledge Control Plane (#13).
+// A person's correction is a change request too, by one contract for every
+// kind (Correct): checked and taking effect as any other, and recorded as a
+// correction (Corrections). Rules people set for later judgment are read
+// where they apply (Rules); one that keeps nodes apart is kept at commit.
+//
+// Still to come on these ways in: the changes waiting to be organized (#10).
 //
 // It depends on the semantic and production packages, and on its Store; the
 // store in a SQLite database is in package sqlite.

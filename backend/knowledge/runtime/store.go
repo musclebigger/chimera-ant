@@ -57,6 +57,9 @@ type Reader interface {
 	// verified again, in order.
 	OpenRechecks() ([]*semantic.Recheck, error)
 	Unresolved(id string) (*semantic.Unresolved, error)
+	// Rule returns the rule with id; Rules, the rules in effect, in order.
+	Rule(id string) (*semantic.Rule, error)
+	Rules() ([]*semantic.Rule, error)
 	// UnresolvedOf returns what the index left to organize, settled or
 	// not, and OpenUnresolved what the live indexes leave open: in order.
 	UnresolvedOf(index string) ([]*semantic.Unresolved, error)

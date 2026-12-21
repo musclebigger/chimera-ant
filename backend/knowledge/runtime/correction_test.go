@@ -1,0 +1,245 @@
+package runtime_test
+
+import (
+	"errors"
+	"testing"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// correct submits a person's correction against the current version.
+func correct(t *testing.T, rt *runtime.Runtime, c runtime.Corrected, reason string, ops ...semantic.Op) (runtime.Receipt, error) {
+	t.Helper()
+	return rt.Correct(ctx, person, c, runtime.ChangeRequest{Run: "kcp", Key: "C-" + reason, Base: current(t, rt), Reason: reason, Ops: ops})
+}
+
+// TestEveryKindOfCorrectionGoesByOneContract: corrections of each type take
+// effect at once by one contract, and are recorded as such; one taking an
+// operation not of its type, made by an agent, saying no why, or correcting
+// nothing that is, is refused.
+func TestEveryKindOfCorrectionGoesByOneContract(t *testing.T) {
+	rt := layered(t)
+	for _, c := range []struct {
+		c   runtime.Corrected
+		why string
+		ops []semantic.Op
+	}{
+		{runtime.Corrected{Type: runtime.CorrectsClassification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}}, "N2 is a merchant",
+			[]semantic.Op{semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}}},
+		{runtime.Corrected{Type: runtime.CorrectsRelationship, Target: runtime.Ref{Kind: semantic.KindRelation, ID: "R1"}}, "R1 is not about N3",
+			[]semantic.Op{semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"}}},
+		{runtime.Corrected{Type: runtime.CorrectsOntology, Target: runtime.Ref{Kind: semantic.KindConcept, ID: "C-merchant"}}, "a merchant is paid by card",
+			[]semantic.Op{semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid by card"}}},
+		{runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "N1 checked against the data",
+			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}}},
+		{runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}, "names alike are not one firm",
+			[]semantic.Op{semantic.SetRule{ID: "RULE-1", Statement: "a name alike does not make two firms one", Scope: semantic.RuleScope{Domain: "D-pay", Task: "consolidate"}}}},
+	} {
+		if rc, err := correct(t, rt, c.c, c.why, c.ops...); err != nil || rc.Request.Status != runtime.Committed {
+			t.Errorf("a %s correction: %+v, %v", c.c.Type, rc.Request, err)
+		}
+	}
+	records, err := rt.Corrections(ctx, runtime.CorrectionFilter{Run: "kcp"})
+	must(t, err)
+	if len(records) != 5 {
+		t.Fatalf("records %d, want 5", len(records))
+	}
+	if r := records[0]; r.Type != runtime.CorrectsClassification || r.Actor != person || r.Status != runtime.CorrectionEffective ||
+		r.Result <= r.Base || len(r.Changes) != 1 || r.Changes[0].Before == nil || r.Reason != "N2 is a merchant" {
+		t.Errorf("the classification's record %+v", r)
+	}
+	for name, c := range map[string]struct {
+		c      runtime.Corrected
+		caller semantic.Caller
+		why    string
+		ops    []semantic.Op
+		want   error
+	}{
+		"merging, as a classification": {runtime.Corrected{Type: runtime.CorrectsClassification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}}, person, "x",
+			[]semantic.Op{semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}}, semantic.ErrInvalid},
+		"by an agent": {runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, agents, "x",
+			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrForbidden},
+		"saying no why": {runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, person, "",
+			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrInvalid},
+		"of what is not": {runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N9"}}, person, "x",
+			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrNotFound},
+		"of no type": {runtime.Corrected{Type: "taste", Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, person, "x",
+			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrInvalid},
+	} {
+		_, err := rt.Correct(ctx, c.caller, c.c, runtime.ChangeRequest{Key: "bad-" + name, Base: current(t, rt), Reason: c.why, Ops: c.ops})
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+// TestACorrectionMadeOnAnOldVersionIsAConflict: a correction made against a
+// version before a later change of what it corrects is refused, and recorded
+// as a conflict.
+func TestACorrectionMadeOnAnOldVersionIsAConflict(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"})
+	_, err := rt.Correct(ctx, person, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}},
+		runtime.ChangeRequest{Run: "kcp", Key: "late", Base: base, Reason: "seen before it was classified",
+			Ops: []semantic.Op{semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Fatalf("a correction on an old version: %v", err)
+	}
+	records, err := rt.Corrections(ctx, runtime.CorrectionFilter{Status: runtime.CorrectionConflicting})
+	must(t, err)
+	if len(records) != 1 || records[0].Detail == "" {
+		t.Errorf("conflicting corrections %+v", records)
+	}
+}
+
+// TestACorrectionIsTakenBack: a correction taken back by a later one is
+// recorded revoked; one taking back no correction in effect is refused.
+func TestACorrectionIsTakenBack(t *testing.T) {
+	rt := layered(t)
+	first, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "refuted",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}, Revokes: first.Request.ID},
+		"refuted wrongly", semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := rt.Corrections(ctx, runtime.CorrectionFilter{Status: runtime.CorrectionRevoked})
+	must(t, err)
+	if len(records) != 1 || records[0].ID != first.Request.ID || records[0].RevokedBy == "" {
+		t.Errorf("revoked corrections %+v", records)
+	}
+	// Taken back in another run, it is revoked in its own run's records too.
+	other, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}}, "N2 verified",
+		semantic.VerifyNode{Node: "N2", Verification: semantic.Verified})
+	must(t, err)
+	if _, err := rt.Correct(ctx, person, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}, Revokes: other.Request.ID},
+		runtime.ChangeRequest{Run: "kcp-2", Key: "back elsewhere", Base: current(t, rt), Reason: "verified too soon",
+			Ops: []semantic.Op{semantic.VerifyNode{Node: "N2", Verification: semantic.Unverified}}}); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := rt.Corrections(ctx, runtime.CorrectionFilter{Run: "kcp", Status: runtime.CorrectionRevoked}); err != nil || len(records) != 2 {
+		t.Errorf("revoked corrections of run kcp %+v, %v", records, err)
+	}
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}, Revokes: first.Request.ID},
+		"again", semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("taking back a correction taken back already: %v", err)
+	}
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}, Revokes: "CR-none"},
+		"x", semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("taking back no correction: %v", err)
+	}
+}
+
+// TestARuleKeepsNodesApart: nodes a rule keeps apart are not merged into
+// one, in the request that sets it or after, until it is revoked; the
+// Semantic Agents may not set, revise or revoke a rule.
+func TestARuleKeepsNodesApart(t *testing.T) {
+	rt := layered(t)
+	rule := semantic.SetRule{ID: "RULE-1", Statement: "N1 and N2 are not one merchant", Scope: semantic.RuleScope{Domain: "D-pay"}, Apart: []string{"N1", "N2"}}
+	setRule := func(why string, ops ...semantic.Op) error {
+		_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}, why, ops...)
+		return err
+	}
+	if err := try(t, rt, agents, rule); !errors.Is(err, semantic.ErrForbidden) {
+		t.Errorf("a rule set by an agent: %v", err)
+	}
+	must(t, setRule("apart", rule))
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 and N2 merged against RULE-1: %v", err)
+	}
+	apply(t, rt, agents, semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N9", Nodes: []string{"N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N2 merged into N9, which N1 is merged into: %v", err)
+	}
+	must(t, setRule("not yet made", semantic.SetRule{ID: "RULE-1", Statement: rule.Statement, Scope: rule.Scope, Apart: []string{"N1", "N2", "N6"}}))
+	if err := try(t, rt, agents, semantic.AddNode{ID: "N6", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N6"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N6, kept apart before it was made, merged into N9 as it is made: %v", err)
+	}
+	if err := try(t, rt, person, semantic.SetRule{ID: "RULE-2", Statement: "x", Apart: []string{"N1", "N9"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a rule keeping apart nodes one already: %v", err)
+	}
+	must(t, setRule("one after all", semantic.RevokeRule{ID: "RULE-1", Reason: "they are one after all"}))
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N9", Nodes: []string{"N2"}})
+	read(t, rt, func(r runtime.Reader) error {
+		rules, err := r.Rules()
+		if err == nil && len(rules) != 0 {
+			t.Errorf("rules in effect %+v", rules)
+		}
+		r1, err := r.Rule("RULE-1")
+		if err == nil && (r1.State != semantic.RuleRevoked || r1.Version != 3) {
+			t.Errorf("RULE-1 %+v", r1)
+		}
+		return err
+	})
+}
+
+// TestARuleAppliesWithinItsScope: a rule applies in its domain, to its
+// concept and task, from its version on, and nowhere else.
+func TestARuleAppliesWithinItsScope(t *testing.T) {
+	r, err := semantic.NewRule("RULE-1", "x", semantic.RuleScope{Domain: "D-pay", Task: "consolidate", From: 5}, nil, semantic.Stamp{})
+	must(t, err)
+	for scope, want := range map[semantic.RuleScope]bool{
+		{Domain: "D-pay", Task: "consolidate", From: 6}:                        true,
+		{Domain: "D-pay", Concept: "C-merchant", Task: "consolidate", From: 5}: true,
+		{Domain: "D-geo", Task: "consolidate", From: 6}:                        false,
+		{Domain: "D-pay", Task: "classify", From: 6}:                           false,
+		{Domain: "D-pay", Task: "consolidate", From: 4}:                        false,
+	} {
+		if r.Applies(scope) != want {
+			t.Errorf("applies to %+v: %v", scope, !want)
+		}
+	}
+}
+
+// TestTheRulesThatApplyAreRead: a Semantic Agent reads the rules in effect
+// that apply where it judges, as of the version it reads; it may record that
+// evidence conflicts with a rule in effect, as an open item about it, but not
+// about a rule revoked.
+func TestTheRulesThatApplyAreRead(t *testing.T) {
+	rt := layered(t)
+	rule := runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}
+	before := current(t, rt)
+	_, err := correct(t, rt, rule, "names alike", semantic.SetRule{ID: "RULE-1", Statement: "a name alike does not make two firms one",
+		Scope: semantic.RuleScope{Domain: "D-pay", Task: "consolidate"}})
+	must(t, err)
+	_, err = correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-2"}}, "geo only",
+		semantic.SetRule{ID: "RULE-2", Statement: "a country is named by its code", Scope: semantic.RuleScope{Domain: "D-geo"}})
+	must(t, err)
+	ids := func(v runtime.Version, scope semantic.RuleScope) []string {
+		t.Helper()
+		rules, err := rt.Rules(ctx, v, scope)
+		must(t, err)
+		var out []string
+		for _, r := range rules {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got := ids(runtime.Latest, semantic.RuleScope{Domain: "D-pay", Task: "consolidate"}); len(got) != 1 || got[0] != "RULE-1" {
+		t.Errorf("rules consolidating in D-pay %v", got)
+	}
+	if got := ids(runtime.Latest, semantic.RuleScope{Domain: "D-pay", Task: "classify"}); len(got) != 0 {
+		t.Errorf("rules classifying in D-pay %v", got)
+	}
+	if got := ids(before, semantic.RuleScope{Domain: "D-pay", Task: "consolidate"}); len(got) != 0 {
+		t.Errorf("rules before any was set %v", got)
+	}
+	conflict := func(id string) error {
+		return try(t, rt, agents, semantic.RaiseUnresolved{ID: id, Index: "X1", Kind: semantic.SemanticConflict,
+			Subjects: []semantic.Subject{{Kind: semantic.KindRule, ID: "RULE-1"}, {Kind: semantic.KindNode, ID: "N1"}},
+			Note:     "the data say these two are one firm"})
+	}
+	must(t, conflict("U-1"))
+	_, err = correct(t, rt, rule, "revoked", semantic.RevokeRule{ID: "RULE-1", Reason: "too broad"})
+	must(t, err)
+	if got := ids(runtime.Latest, semantic.RuleScope{Domain: "D-pay", Task: "consolidate"}); len(got) != 0 {
+		t.Errorf("rules after RULE-1 was revoked %v", got)
+	}
+	if err := conflict("U-2"); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("an open item about a revoked rule: %v", err)
+	}
+}

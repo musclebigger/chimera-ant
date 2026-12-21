@@ -54,6 +54,9 @@ type ChangeRequest struct {
 	// Reason is why the request is made, and Evidence what it rests on.
 	Reason   string
 	Evidence []string
+	// Correction, when a person corrects the semantic layer, is what the
+	// request corrects, by the contract of corrections (#13).
+	Correction *Corrected `json:",omitempty"`
 	// Ops are the operations, applied in order, all at once or not at all.
 	Ops []semantic.Op
 }
@@ -95,11 +98,12 @@ type Request struct {
 	Run    string `json:",omitempty"`
 	// Key is the idempotency key it was submitted under; a baseline, which
 	// no one submits, has none.
-	Key      string `json:",omitempty"`
-	Base     Version
-	Reason   string   `json:",omitempty"`
-	Evidence []string `json:",omitempty"`
-	Ops      []LoggedOp
+	Key        string `json:",omitempty"`
+	Base       Version
+	Reason     string     `json:",omitempty"`
+	Evidence   []string   `json:",omitempty"`
+	Correction *Corrected `json:",omitempty"`
+	Ops        []LoggedOp
 	// Digest identifies what was asked for: the run, the reason, the
 	// evidence and the operations.
 	Digest    string
@@ -108,8 +112,10 @@ type Request struct {
 	// Version is the version the request committed; for one that committed
 	// nothing, the version that was current.
 	Version Version
-	// Result says why the request was rejected or failed.
-	Result string `json:",omitempty"`
+	// Result says why the request was rejected or failed; Conflicted, that
+	// it was rejected for something it changes was changed after its base.
+	Result     string `json:",omitempty"`
+	Conflicted bool   `json:",omitempty"`
 }
 
 // LoggedOp is an operation as the log keeps it: what it does, and its fields.
@@ -191,6 +197,7 @@ type ChangeFilter struct {
 // RequestFilter selects change requests: of a run, with a status. Zero fields
 // select all.
 type RequestFilter struct {
+	ID     string
 	Run    string
 	Status Status
 }
@@ -232,7 +239,7 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	}
 	at := rt.stamp(caller)
 	r := &Request{ID: id, Kind: kindOf(caller), Caller: caller, Run: req.Run, Key: req.Key, Base: req.Base,
-		Reason: req.Reason, Evidence: req.Evidence, Ops: ops, Digest: digest, Submitted: at.At}
+		Reason: req.Reason, Evidence: req.Evidence, Correction: req.Correction, Ops: ops, Digest: digest, Submitted: at.At}
 
 	var receipt Receipt
 	var refused error // why the request was rejected or failed
@@ -278,7 +285,7 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	// meanwhile, which is then what came of it.
 	r.Status, r.Result = Failed, refused.Error()
 	if rejected(refused) {
-		r.Status = Rejected
+		r.Status, r.Conflicted = Rejected, errors.Is(refused, ErrConflict)
 	}
 	err = rt.store.Update(ctx, func(tx Tx) error {
 		var done bool
@@ -323,6 +330,9 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 			return nil, fmt.Errorf("op %d: %w", i+1, err)
 		}
 	}
+	if err := req.Correction.check(tx, caller, req.Ops); err != nil {
+		return nil, err
+	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
 	ontology := map[Ref]bool{}
 	for i, op := range req.Ops {
@@ -351,6 +361,12 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, err
 	}
 	if err := keepsToOntology(tx, changes); err != nil {
+		return nil, err
+	}
+	if err := keepsToRules(tx, req.Ops); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.reached(tx); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {
@@ -419,11 +435,12 @@ func logged(req ChangeRequest) ([]LoggedOp, string, error) {
 		ops[i] = LoggedOp{Verb: op.Verb(), Op: data}
 	}
 	asked, err := json.Marshal(struct {
-		Run      string
-		Reason   string
-		Evidence []string
-		Ops      []LoggedOp
-	}{req.Run, req.Reason, req.Evidence, ops})
+		Run        string
+		Reason     string
+		Evidence   []string
+		Correction *Corrected `json:",omitempty"`
+		Ops        []LoggedOp
+	}{req.Run, req.Reason, req.Evidence, req.Correction, ops})
 	if err != nil {
 		return nil, "", err
 	}
@@ -564,6 +581,8 @@ func refOf(obj any) (Ref, error) {
 		return Ref{semantic.KindRecheck, o.ID}, nil
 	case *semantic.Unresolved:
 		return Ref{semantic.KindUnresolved, o.ID}, nil
+	case *semantic.Rule:
+		return Ref{semantic.KindRule, o.ID}, nil
 	case *semantic.Index:
 		return Ref{semantic.KindIndex, o.ID}, nil
 	}
@@ -594,6 +613,8 @@ func decode(kind semantic.ObjectKind, data json.RawMessage) (any, error) {
 		obj = new(semantic.Recheck)
 	case semantic.KindUnresolved:
 		obj = new(semantic.Unresolved)
+	case semantic.KindRule:
+		obj = new(semantic.Rule)
 	case semantic.KindIndex:
 		obj = new(semantic.Index)
 	default:
@@ -625,6 +646,8 @@ func load(r Reader, ref Ref) (any, error) {
 		return r.Recheck(ref.ID)
 	case semantic.KindUnresolved:
 		return r.Unresolved(ref.ID)
+	case semantic.KindRule:
+		return r.Rule(ref.ID)
 	case semantic.KindIndex:
 		return r.Index(ref.ID)
 	}
