@@ -331,6 +331,22 @@ func depend(tx Tx, by Ref, on []Ref, at semantic.Stamp) error {
 	return nil
 }
 
+// retire retires the recheck of an object no longer verified itself, if it
+// has one.
+func retire(tx Tx, ref Ref, at semantic.Stamp) error {
+	r, err := tx.Recheck(semantic.RecheckID(ref.Kind, ref.ID))
+	switch {
+	case IsNotFound(err):
+		return nil
+	case err != nil:
+		return err
+	case r.State != semantic.Open:
+		return nil
+	}
+	r.Retire(at)
+	return tx.Save(r)
+}
+
 // standing reports whether an object is in effect, and whether it is so
 // itself: a node merged into another is in effect through that one only.
 func standing(r Reader, ref Ref) (in, itself bool, err error) {

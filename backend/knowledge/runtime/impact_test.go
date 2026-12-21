@@ -734,3 +734,31 @@ func TestOnlyWhatIsInEffectIsRechecked(t *testing.T) {
 		}
 	}
 }
+
+// TestARecheckRetiresWithItsObject: an object waiting to be verified again
+// that is merged into another, or invalidated, is no longer waited for; its
+// recheck stays, retired.
+func TestARecheckRetiresWithItsObject(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
+	open := rechecks(t, rt)
+	for _, id := range []string{"node:N1", "relation:R1"} {
+		if r := open[id]; r != nil {
+			t.Errorf("%s still waits: %+v", id, r)
+		}
+	}
+	if open["node:N9"] == nil {
+		t.Error("N9, N1 merged into it, does not wait")
+	}
+	read(t, rt, func(r runtime.Reader) error {
+		n1, err := r.Recheck("node:N1")
+		if err == nil && n1.State != semantic.Retired {
+			t.Errorf("N1's recheck %+v", n1)
+		}
+		return err
+	})
+}

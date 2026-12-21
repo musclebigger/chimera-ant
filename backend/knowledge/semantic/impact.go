@@ -46,6 +46,9 @@ type RecheckState string
 const (
 	Open     RecheckState = "open"
 	Resolved RecheckState = "resolved"
+	// Retired: its object, merged into another or invalidated, is no longer
+	// verified itself.
+	Retired RecheckState = "retired"
 )
 
 // Recheck is an object a change may have affected, waiting to be verified
@@ -86,16 +89,24 @@ func NewRecheck(kind ObjectKind, id, cause string, path []string, at Stamp) (*Re
 }
 
 // Affect takes in that cause affected the object again, along path: an
-// impact of its own, however alike it is told to another. A resolved recheck
-// opens again, with this impact only; an open one keeps its impacts.
+// impact of its own, however alike it is told to another. A recheck not
+// open opens again, with this impact only; an open one keeps its impacts.
 func (r *Recheck) Affect(cause string, path []string, at Stamp) {
-	if r.State == Resolved {
+	if r.State != Open {
 		r.State, r.Outcome, r.Causes, r.Paths, r.Direct = Open, "", nil, nil, false
 	}
 	r.Updated = at
 	r.Causes = append(r.Causes, cause)
 	r.Paths = append(r.Paths, path)
 	r.Direct = r.Direct || len(path) == 2
+}
+
+// Retire takes in that the object is no longer verified itself: it was
+// merged into another, or invalidated. A recheck not waiting stays as it is.
+func (r *Recheck) Retire(at Stamp) {
+	if r.State == Open {
+		r.State, r.Updated = Retired, at
+	}
 }
 
 // Resolve records what verifying the object again found.

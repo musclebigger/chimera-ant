@@ -366,6 +366,22 @@ func TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept(t *tes
 			t.Fatal(q, err)
 		}
 	}
+	// Opening it fails the first time, N1 unreadable, and keeps nothing of
+	// it: opened again, N1 readable, it rechecks.
+	var n1 string
+	if err := db.QueryRow(`SELECT body FROM nodes WHERE id = 'N1'`).Scan(&n1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE nodes SET body = '{' WHERE id = 'N1'`); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Fatal("opened with N1 unreadable")
+	}
+	if _, err := db.Exec(`UPDATE nodes SET body = ? WHERE id = 'N1'`, n1); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	if s, err = Open(path); err != nil {
 		t.Fatal(err)

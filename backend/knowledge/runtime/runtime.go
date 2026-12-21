@@ -176,6 +176,9 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			if err := depend(tx, Ref{semantic.KindNode, into.ID}, nodeRefs([]string{n.ID}), at); err != nil {
 				return err
 			}
+			if err := retire(tx, Ref{semantic.KindNode, n.ID}, at); err != nil {
+				return err
+			}
 		}
 		return nil
 	case semantic.Relate:
@@ -325,7 +328,10 @@ func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
 	if err := obj.Invalidate(semantic.Invalidation{Stamp: at, Reason: op.Reason}); err != nil {
 		return err
 	}
-	return tx.Save(obj)
+	if err := tx.Save(obj); err != nil {
+		return err
+	}
+	return retire(tx, Ref{op.Kind, op.ID}, at)
 }
 
 // link links evidence to a node or a relation, once: the same evidence linked

@@ -47,26 +47,13 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: move evidence to its links: %w", err)
 	}
-	// A database of evidence from before rechecks were kept has none of
-	// what its evidence to be verified again affects.
-	var unkept int
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
-		AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("sqlite: find whether rechecks were kept: %w", err)
-	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := createTables(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
 	}
 	s := &Store{db: db}
-	if unkept > 0 {
-		if err := s.recheckPending(context.Background()); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("sqlite: recheck what evidence to be verified again affects: %w", err)
-		}
-	}
-	// What is rechecked so is adopted with the rest written without the log.
+	// What was rechecked creating them is adopted with the rest written
+	// without the log.
 	if err := s.adopt(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: adopt the objects written without the change log: %w", err)
@@ -323,15 +310,35 @@ func (t *txn) Built(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) 
 	return refs, err
 }
 
-// recheckPending rechecks what the live evidence to be verified again
-// affects, as Knowledge Runtime does: no one asks for it.
-func (s *Store) recheckPending(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// createTables creates the tables there are not yet. A database of evidence
+// from before rechecks were kept has none of what its evidence to be verified
+// again affects, which are rechecked as the table for them is created: all
+// or nothing, so that a database opened again after a failure does it again.
+func createTables(ctx context.Context, db *sql.DB) error {
+	var unkept int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
+		AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	t := &txn{ctx: ctx, q: tx}
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	if unkept > 0 {
+		if err := recheckPending(&txn{ctx: ctx, q: tx}); err != nil {
+			return fmt.Errorf("recheck what evidence to be verified again affects: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// recheckPending rechecks what the live evidence to be verified again
+// affects, as Knowledge Runtime does: no one asks for it.
+func recheckPending(t *txn) error {
 	ids, err := t.ids(`SELECT id FROM evidence WHERE state = 'active' AND json_extract(CAST(body AS TEXT), '$.Validity') = 'pending'`)
 	if err != nil {
 		return err
@@ -340,10 +347,7 @@ func (s *Store) recheckPending(ctx context.Context) error {
 	for i, id := range ids {
 		refs[i] = runtime.Ref{Kind: semantic.KindEvidence, ID: id}
 	}
-	if err := runtime.RecheckPending(t, refs, semantic.Stamp{At: time.Now().UTC()}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runtime.RecheckPending(t, refs, semantic.Stamp{At: time.Now().UTC()})
 }
 
 func (t *txn) Syntheses(node string) ([]string, error) {
