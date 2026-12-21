@@ -193,6 +193,8 @@ func correctionFacts(records []CorrectionRecord) []CorrectionFacts {
 		k.Count = n
 		out = append(out, k)
 	}
-	slices.SortFunc(out, func(a, b CorrectionFacts) int { return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Status, b.Status)) })
+	slices.SortFunc(out, func(a, b CorrectionFacts) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Status, b.Status))
+	})
 	return out
 }
