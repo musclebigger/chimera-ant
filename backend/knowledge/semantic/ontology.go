@@ -36,21 +36,25 @@ func (c *Concept) Invalidate(inv Invalidation) error { return c.invalidate("conc
 
 // RelationType is a type of relation the ontology defines, such as one
 // thing supporting or contradicting another: the system presets none.
+// Propagates says that a relation of it makes its To depend on its From, as
+// one thing derived from another does: a change of the From affects the To.
+// A relation of any other type carries no change between its ends.
 type RelationType struct {
 	ID         string
 	Name       string
 	Definition string
+	Propagates bool `json:",omitempty"`
 	Version    int
 	lifecycle
 }
 
 // NewRelationType returns a new relation type, at its first version.
-func NewRelationType(id, name, definition string, at Stamp) (*RelationType, error) {
+func NewRelationType(id, name, definition string, propagates bool, at Stamp) (*RelationType, error) {
 	if err := firstError(required("a relation type's ID", id), required("a relation type's name", name),
 		required("a relation type's definition", definition)); err != nil {
 		return nil, err
 	}
-	return &RelationType{ID: id, Name: name, Definition: definition, Version: 1, lifecycle: newLifecycle(at)}, nil
+	return &RelationType{ID: id, Name: name, Definition: definition, Propagates: propagates, Version: 1, lifecycle: newLifecycle(at)}, nil
 }
 
 // Invalidate ends the relation type. Knowledge Runtime refuses it while live

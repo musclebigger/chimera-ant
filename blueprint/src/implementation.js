@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-21'
-export const basis = 'main（3434ab2：#8、#3、#18、#11 已合并），加上 issue-5-evidence-trace 分支上的证据与证据关联'
+export const basis = 'main（c0fa8fe：#8、#3、#18、#11、#5 已合并），加上 issue-14-impact-trace 分支上的影响识别与重新验证'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -221,6 +221,8 @@ const objectProgress = {
     ['追溯', [
       ['每条语义追溯到知识产出层的具体字段', 'done', 'Runtime.Trace：节点及归并进来的节点 → Worker、Work、候选节点、字段与证据；综合结论 → 所依据的节点（#3）；关系 → 证据与两端（#5，TraceRelation）'],
       ['按证据反查它支撑或反驳的语义', 'done', '#5，LinksFrom'],
+      ['影响识别：从变化沿依赖找出直接与间接受影响的对象和路径；关系类型标明传播才传播，循环即止', 'done', '#14，Runtime.Impact'],
+      ['来源变更定位到记录、字段或位置；受影响对象列为待复核而非判定失效，复核结论进变更日志', 'done', '#14，UpdateSource、Recheck、ResolveRecheck'],
       ['写入要有依据：综合结论和关系所依据的节点能追到 Work，悬空引用与循环依赖被拒', 'done', '#5'],
     ]],
     ['写入约束', [
@@ -310,7 +312,7 @@ objectProgress[62] = [
   ]],
   ['组织任务', [
     ['四类组织任务的派发与生命周期', 'todo', '#6'],
-    ['纠正后调度修复任务、创建重新验证任务', 'todo', '#13、#14'],
+    ['纠正后调度修复任务、创建重新验证任务', 'partial', '来源变化影响到的对象由 Runtime 列为待复核，Runner 作为 verify 任务交给语义空间（#14）；人工纠正后的修复在 #13'],
   ]],
   ['运行事实', [
     ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
@@ -390,6 +392,7 @@ const sclRun2 = '2026-12-21 #18 功能测试（PR 复审修正后重跑）：bac
 const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261221-001831'
 const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版本，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-005503 与 TestE2EKnowledgeRunnerResume/20261221-010033'
 const evRun = '2026-12-21 #5 功能测试：成员记证据、标支持或反驳、验证节点，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-135411 与 TestE2EKnowledgeRunnerResume/20261221-140310'
+const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据所在的数据源，再跑一轮复核，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-183424'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -414,6 +417,7 @@ export const sediment = {
       ['关系类型有编号也有名字，成员会拿名字当编号用：接着做的那次，关联成员用 depends_on、describes、supports 等名字提交关系，而定义好的类型编号是 RT-depends_on 等，15 条被拒里有 12 条是这个原因。拒绝时只说「没有这个关系类型」，成员看不出是写错了编号。协议要说清引用用编号，拒绝原因要列出名字相同的已定义类型。', sclResumeRun],
       ['把证据和验证分开后，成员能区分「有证据」和「成立」：两次运行成员共记了 8 条证据，用一条按金额算欺诈率的证据反驳了按笔数算的 N-03，把 N-03 标为被反驳、N-04 标为成立；有证据支持的说法仍要成员自己判断后才标为成立。', evRun],
       ['成员会把一个候选节点的几条证据行拼成一条提交：证据要原样抄录其中一条，拒绝原因列出可选的证据行之后，才看得出该抄哪一条。给 agent 的选择最好可枚举，拒绝时列出可选项。', evRun],
+      ['复核交给成员后，成员会回到数据重新计算，而不是因为来源变了就作废：一次来源变化列出 9 个待复核对象，归并成员逐一复算并写明理由（如笔数 NL 2955 > BE 2493 仍成立），9 个都记为仍成立——测试里来源只换了版本号、数据没变，这个判断是对的。受影响不等于错误，这一点提示词里讲清楚就能做到。', impRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
@@ -481,6 +485,11 @@ export const sediment = {
       ['一批请求里，成员当然知道自己前面的请求做了什么：分类成员以 v0 为基础一批提交，后面的验证正好改到同一批前面刚建的节点，被判冲突 7 次。基础版本冲突要排除提交者自己在这批里的改动；testbed 在成员读的正是这批开始时的版本时，让后面的请求以这批自己最后的提交为基础。正式实现要么把一批作为一个原子请求，要么让提交者的基础版本随自己的提交前进。', evRun],
       ['状态随外部事件变化的对象，要和「最后已知的状态」比，不能只和最初的状态比：证据第一版只拿来源当前版本和读取时的版本比，结果来源回到原版本后证据仍待复核，同一个更新再通知一次又把复核过的证据打回待复核；而先通知来源更新、后记录的证据，因为没有地方记着来源现在是什么版本，被当成有效。已改为 Runtime 记下每个数据源最后一次通知的版本。', '2026-12-21 PR #27 codex 审查（#5）'],
       ['沿依赖图递归的检查要缓存已经通过的节点：依据检查只用了防循环的路径集合，共享依据被反复遍历，一串每个都依据前两个的综合结论会让查询次数成倍增长；建 30 层就卡住了。', '2026-12-21 PR #27 codex 审查（#5）'],
+      ['数据源收到过的事要记在数据源上，并由同一个函数套到每条证据上：#14 前几版把「不可读」「被修正」只套给通知当时已有的证据，结果之后记录的证据从有效开始，来源回到证据读取时的版本又把不可读、被修正的证据判回有效。已改为数据源记下不可读的部分，并按版本记下被修正的位置和结构变更的字段：修正属于它发生的那个版本，不属于「当前状态」，第 6 轮先做成换版本就清空，来源换走再换回来，修正过的证据又变回有效。新记录的证据和每次通知触及的证据都经 DataSource.Settle 得出状态；证据还记着触及它的来源变化次数，否则第二次修正若没改动证据的字段，就不算一次变更，基于第一次修正做出的复核能通过冲突检查。', '2026-12-21 PR #28 codex 第 6、7 轮审查（#14）'],
+      ['影响识别不能只在变化发生的那一刻做：变化之后才建立的依赖（把待复核的证据链上节点、从待复核节点派生综合结论、建关系、归并、放进索引），当时的遍历看不到，以后也没有通知会再触发。已改为每个建立依赖的操作都检查它依赖的对象是否还在待复核，是就沿新依赖把它和下游列为待复核；是否待复核要在建立依赖之前判断，否则关系的一端经关系传到另一端后，又把关系自己再算一次。', '2026-12-21 PR #28 codex 第 7、8 轮审查（#14）'],
+      ['复核结论的名字要说清楚是关于对象还是关于判断：成员把一个早已标为 refuted 的节点复核为 still_holds，理由是「NL 最严重仍为 refuted，状态不变」——它说的是「我上次的判断仍成立」，而 still_holds 在契约里是「对象仍成立」。Runtime 拒绝了，这个复核一直开着。已在协议提示词里写明结论说的是对象本身，refuted 或已作废的对象复核后仍是 invalid。', '2026-12-21 #14 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-223418'],
+      ['变化之后才建立的依赖在真实运行里确实会出现：来源变化后，成员从还在待复核的 N-03 派生了综合结论 S-09，Runtime 沿 node N-03 → node S-09 把它列为待复核，成员复算后记为仍成立。只在变化那一刻做影响识别会漏掉它。', '2026-12-21 #14 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-223418'],
+      ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },
@@ -532,7 +541,7 @@ const relationProgress = {
   59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
   61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],
   68: ['todo', '', '首轮完成后触发首次构建，之后定时或达量触发旁路整理。'],
-  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）。', 'Index 状态信号由 Knowledge Runtime 给出（#4）；Knowledge 接口的正式实现。'],
+  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Index 状态信号由 Knowledge Runtime 给出（#4）；Knowledge 接口的正式实现。'],
   64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],
   65: ['partial', '实际 Diff 可按版本、Run、对象读取（#18）；testbed 里经 Knowledge Runner 交给语义空间。', 'Semantic Agents 正式组装后直接消费。'],
   66: ['partial', 'Knowledge Runner 分层交给语义空间，总线安静时决定下一层或退出（#8，backend/knowledge/runner、backend/agents/semanticagents）。', '正式组装的 Semantic Agents。'],

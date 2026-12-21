@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -42,15 +43,17 @@ func Open(path string) (*Store, error) {
 	// One connection: writes are serialized, and every transaction sees
 	// the foreign keys on.
 	db.SetMaxOpenConns(1)
-	if err := migrateEvidence(db); err != nil {
+	if err := migrateEvidence(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: move evidence to its links: %w", err)
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := createTables(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
 	}
 	s := &Store{db: db}
+	// What was rechecked creating them is adopted with the rest written
+	// without the log.
 	if err := s.adopt(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: adopt the objects written without the change log: %w", err)
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS relations (
 ` + evidenceTable("evidence") + `
 ` + linksTable + `
 CREATE TABLE IF NOT EXISTS data_sources (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rechecks (id TEXT PRIMARY KEY, kind TEXT NOT NULL, object TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS indexes (
 	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id), parent TEXT REFERENCES indexes(id),
 	state TEXT NOT NULL, body TEXT NOT NULL);
@@ -112,7 +116,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "indexes", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -121,6 +125,9 @@ var guards = func() string {
 	b.WriteString(`CREATE TRIGGER IF NOT EXISTS evidence_is_never_moved BEFORE UPDATE ON evidence
 	WHEN NEW.work IS NOT OLD.work OR NEW.candidate IS NOT OLD.candidate OR NEW.source IS NOT OLD.source
 	BEGIN SELECT RAISE(ABORT, 'evidence is never moved'); END;
+CREATE TRIGGER IF NOT EXISTS rechecks_are_never_moved BEFORE UPDATE ON rechecks
+	WHEN NEW.kind IS NOT OLD.kind OR NEW.object IS NOT OLD.object
+	BEGIN SELECT RAISE(ABORT, 'a recheck is never moved'); END;
 CREATE TRIGGER IF NOT EXISTS links_are_never_moved BEFORE UPDATE ON evidence_links
 	WHEN NEW.evidence IS NOT OLD.evidence OR NEW.node IS NOT OLD.node OR NEW.relation IS NOT OLD.relation
 	BEGIN SELECT RAISE(ABORT, 'an evidence link is never moved'); END;
@@ -285,6 +292,89 @@ func (t *txn) ids(query string, args ...any) ([]string, error) {
 	return ids, rows.Err()
 }
 
+func (t *txn) Built(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) {
+	refs, err := t.Referrers(kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var merged []string
+	switch kind {
+	case semantic.KindDomain:
+		merged, err = t.ids("SELECT id FROM nodes WHERE domain = ? AND state = 'merged'", id)
+	case semantic.KindConcept:
+		merged, err = t.ids("SELECT id FROM nodes WHERE concept = ? AND state = 'merged'", id)
+	}
+	for _, m := range merged {
+		refs = append(refs, runtime.Ref{Kind: semantic.KindNode, ID: m})
+	}
+	return refs, err
+}
+
+// createTables creates the tables there are not yet. A database of evidence
+// from before rechecks were kept has none of what its evidence to be verified
+// again affects, which are rechecked as the table for them is created: all
+// or nothing, so that a database opened again after a failure does it again,
+// and once, however many open it at once.
+func createTables(ctx context.Context, db *sql.DB) error {
+	return immediately(ctx, db, func(t *txn) error {
+		var unkept int
+		if err := t.q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
+			AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
+			return err
+		}
+		if _, err := t.q.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		if unkept > 0 {
+			if err := recheckPending(t); err != nil {
+				return fmt.Errorf("recheck what evidence to be verified again affects: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// immediately does what do does in a transaction that holds the database for
+// writing from its start: what it reads, no one writes before it commits.
+// Others opening one wait for it, as long as the busy timeout says.
+func immediately(ctx context.Context, db *sql.DB, do func(*txn) error) error {
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	err = do(&txn{ctx: ctx, q: c})
+	if err == nil {
+		_, err = c.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
+		// The context may be done: the transaction is rolled back anyway.
+		c.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	}
+	return err
+}
+
+// recheckPending rechecks what the live evidence to be verified again
+// affects, as Knowledge Runtime does: no one asks for it.
+func recheckPending(t *txn) error {
+	ids, err := t.ids(`SELECT id FROM evidence WHERE state = 'active' AND json_extract(CAST(body AS TEXT), '$.Validity') = 'pending'`)
+	if err != nil {
+		return err
+	}
+	refs := make([]runtime.Ref, len(ids))
+	for i, id := range ids {
+		refs[i] = runtime.Ref{Kind: semantic.KindEvidence, ID: id}
+	}
+	return runtime.RecheckPending(t, refs, semantic.Stamp{At: time.Now().UTC()})
+}
+
+func (t *txn) Syntheses(node string) ([]string, error) {
+	return t.ids("SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified', 'merged')", node)
+}
+
 func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
 	ids, err := t.ids("SELECT id FROM nodes WHERE merged_into = ?", node)
 	if err != nil {
@@ -299,6 +389,14 @@ func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
 		nodes = append(nodes, n)
 	}
 	return nodes, nil
+}
+
+func (t *txn) Recheck(id string) (*semantic.Recheck, error) {
+	return get[semantic.Recheck](t, "rechecks", "recheck", id)
+}
+
+func (t *txn) OpenRechecks() ([]*semantic.Recheck, error) {
+	return each(t, t.Recheck, "SELECT id FROM rechecks WHERE state = 'open'")
 }
 
 func (t *txn) DataSource(id string) (*semantic.DataSource, error) {
@@ -440,6 +538,11 @@ func (t *txn) Insert(obj any) error {
 		}
 		return t.exec("INSERT INTO evidence (id, work, candidate, source, state, body) VALUES (?, ?, ?, ?, ?, ?)",
 			o.ID, o.Source.Work, o.Source.Candidate, o.Field.Source, o.State, body)
+	case *semantic.Recheck:
+		if err := exists("rechecks", "recheck", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO rechecks (id, kind, object, state, body) VALUES (?, ?, ?, ?, ?)", o.ID, o.Kind, o.Object, o.State, body)
 	case *semantic.DataSource:
 		if err := exists("data_sources", "data source", o.ID); err != nil {
 			return err
@@ -493,6 +596,9 @@ func (t *txn) Save(obj any) error {
 			o.Evidence, null(o.Node), null(o.Relation), o.State, body, o.ID)
 	case *semantic.DataSource:
 		return t.update("UPDATE data_sources SET body = ? WHERE id = ?", "data source", o.ID, body, o.ID)
+	case *semantic.Recheck:
+		return t.update("UPDATE rechecks SET kind = ?, object = ?, state = ?, body = ? WHERE id = ?", "recheck", o.ID,
+			o.Kind, o.Object, o.State, body, o.ID)
 	case *semantic.Index:
 		if err := t.update("UPDATE indexes SET state = ?, body = ? WHERE id = ?", "index", o.ID, o.State, body, o.ID); err != nil {
 			return err

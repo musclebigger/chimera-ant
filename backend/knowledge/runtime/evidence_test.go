@@ -162,7 +162,7 @@ func TestAnUpdatedSourceLeavesItsEvidenceToBeVerifiedAgain(t *testing.T) {
 	// The payments are updated; the versions before can no longer be read.
 	rc, err := submit(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
 	must(t, err)
-	if got := summary(rc.Changes); !slices.Equal(got, []string{"data_source payments created", "evidence E1 modified", "evidence E2 modified"}) {
+	if got := summary(rc.Changes); !slices.Equal(got, []string{"data_source payments created", "evidence E1 modified", "evidence E2 modified", "recheck node:N1 created"}) {
 		t.Errorf("the update changed %v", got)
 	}
 	for _, id := range []string{"E1", "E2"} {

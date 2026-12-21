@@ -47,6 +47,7 @@ type Snapshot interface {
 	Index(id string) (*semantic.Index, error)
 	EvidenceLink(id string) (*semantic.EvidenceLink, error)
 	DataSource(id string) (*semantic.DataSource, error)
+	Recheck(id string) (*semantic.Recheck, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
 	// LinksOf returns the evidence links to the node or the relation, and

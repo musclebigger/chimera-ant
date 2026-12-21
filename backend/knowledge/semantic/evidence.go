@@ -84,6 +84,10 @@ type Evidence struct {
 	// SourceNow is the version its source was last said to be, once that is
 	// not the version it was read from.
 	SourceNow string `json:",omitempty"`
+	// SourceChanges counts the changes of its source that touched it: each
+	// asks for it to be verified again, so that a review made before one is
+	// not taken.
+	SourceChanges int `json:",omitempty"`
 	lifecycle
 }
 
@@ -114,13 +118,11 @@ func NewEvidence(id string, source Source, field Field, typ SourceType, location
 // source was last said to be. Back at the version it was read from, the
 // evidence holds, readable; at a version it was not last said to be, it is to
 // be verified again; at the version it was last said to be, only whether the
-// version it was read from can be read may change. It reports whether the
-// evidence changed.
-func (e *Evidence) SourceChanged(version string, historical bool) bool {
+// version it was read from can be read may change.
+func (e *Evidence) SourceChanged(version string, historical bool) {
 	if !e.Live() {
-		return false
+		return
 	}
-	was := *e
 	access := Unavailable
 	if historical {
 		access = Available
@@ -133,7 +135,88 @@ func (e *Evidence) SourceChanged(version string, historical bool) bool {
 	default:
 		e.Access = access
 	}
-	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
+}
+
+// Touch takes in that a change of its source touched it.
+func (e *Evidence) Touch() {
+	if e.Live() {
+		e.SourceChanges++
+	}
+}
+
+// Follow takes in that its source is now of version, whether the change
+// touched the evidence or not: the version is the one it was last said to
+// be, which a later change is told against, and whether the version the
+// evidence was read from can be read follows: not if what it says is gone;
+// if it is that version; otherwise, as historical says of older versions.
+// Whether it holds, Follow leaves as it is.
+func (e *Evidence) Follow(version string, historical, gone bool) {
+	if !e.Live() {
+		return
+	}
+	e.SourceNow = version
+	if version == e.SourceVersion {
+		e.SourceNow = ""
+	}
+	switch {
+	case gone:
+		e.Access = Unavailable
+	case version == e.SourceVersion || historical:
+		e.Access = Available
+	default:
+		e.Access = Unavailable
+	}
+}
+
+// Doubt takes in that a change of its source, now of version, may have
+// changed what the evidence says: it is to be verified again, however it was
+// found before.
+func (e *Evidence) Doubt(version string) {
+	if !e.Live() {
+		return
+	}
+	e.Validity, e.SourceNow = Pending, version
+	if version == e.SourceVersion {
+		e.SourceNow = ""
+	}
+}
+
+// Lost takes in that what the evidence says can no longer be read where it
+// was, its source being now of version: it is to be verified again, and
+// cannot be from where it was read.
+func (e *Evidence) Lost(version string) {
+	if !e.Live() {
+		return
+	}
+	e.Validity, e.Access = Pending, Unavailable
+	if version != e.SourceVersion {
+		e.SourceNow = version
+	}
+}
+
+// Touched reports whether a change of its source, as change says with the
+// fields and the places it names, touches the evidence: an update touches all
+// of it, a correction the places, a restructuring the fields, and what is
+// gone what it names, or all if it names nothing. Evidence that says no
+// place, as an aggregate of a table does, is touched by any place.
+func (e *Evidence) Touched(change SourceChange, fields, locations []string) bool {
+	switch change {
+	case "", Updated:
+		return true
+	case Corrected:
+		return e.at(locations)
+	case Restructured:
+		return slices.Contains(fields, e.Field.Name)
+	case Gone:
+		return len(fields)+len(locations) == 0 || slices.Contains(fields, e.Field.Name) || e.at(locations)
+	}
+	return false
+}
+
+// at reports whether the evidence is at one of the places, or says no place
+// while some are named.
+func (e *Evidence) at(locations []string) bool {
+	return len(locations) > 0 && (e.Location == "" || slices.Contains(locations, e.Location))
 }
 
 // Verifiable reports whether the evidence can be verified again: the version
@@ -174,7 +257,33 @@ type DataSource struct {
 	ID         string
 	Version    string
 	Historical bool
-	Updated    Stamp
+	// AllGone, or the fields and the places in GoneFields and
+	// GoneLocations, can no longer be read: evidence recorded later from
+	// them cannot be verified again.
+	AllGone       bool     `json:",omitempty"`
+	GoneFields    []string `json:",omitempty"`
+	GoneLocations []string `json:",omitempty"`
+	// Amendments are, for each version of the source, the places corrected
+	// and the fields restructured in it: evidence read from that version
+	// there is to be verified again, recorded before or after, whatever
+	// versions the source was of since.
+	Amendments []Amendment `json:",omitempty"`
+	// Changes are the changes taken in since the source was last of
+	// another version, or said otherwise of its older versions, each once,
+	// as identified: a change told again is nothing new, while the same
+	// change after the source moved is.
+	Changes []string `json:",omitempty"`
+	Updated Stamp
+}
+
+// Told reports whether the change identified so was taken in already.
+func (d *DataSource) Told(change string) bool { return slices.Contains(d.Changes, change) }
+
+// Tell takes in the change identified so.
+func (d *DataSource) Tell(change string, at Stamp) {
+	if !d.Told(change) {
+		d.Changes, d.Updated = append(d.Changes, change), at
+	}
 }
 
 // NewDataSource returns what is told of a data source.
@@ -186,15 +295,96 @@ func NewDataSource(id, version string, historical bool, at Stamp) (*DataSource, 
 }
 
 // Update takes in what is told of the data source now; told as it is, it
-// changes nothing.
+// changes nothing. A source that moved has taken in no change since.
 func (d *DataSource) Update(version string, historical bool, at Stamp) error {
 	if err := required("the version of a data source", version); err != nil {
 		return err
 	}
 	if version != d.Version || historical != d.Historical {
-		d.Version, d.Historical, d.Updated = version, historical, at
+		d.Version, d.Historical, d.Changes, d.Updated = version, historical, nil, at
 	}
 	return nil
+}
+
+// Amendment is what was changed in a version of a data source, the source
+// keeping the version: the places corrected and the fields restructured.
+type Amendment struct {
+	Version   string
+	Locations []string `json:",omitempty"`
+	Fields    []string `json:",omitempty"`
+}
+
+// Amend takes in that the places in locations were corrected, and the fields
+// in fields changed their shape, in the version the source is of.
+func (d *DataSource) Amend(fields, locations []string, at Stamp) {
+	i := slices.IndexFunc(d.Amendments, func(a Amendment) bool { return a.Version == d.Version })
+	if i < 0 {
+		d.Amendments, i = append(d.Amendments, Amendment{Version: d.Version}), len(d.Amendments)
+	}
+	a := &d.Amendments[i]
+	for _, l := range locations {
+		if !slices.Contains(a.Locations, l) {
+			a.Locations, d.Updated = append(a.Locations, l), at
+		}
+	}
+	for _, f := range fields {
+		if !slices.Contains(a.Fields, f) {
+			a.Fields, d.Updated = append(a.Fields, f), at
+		}
+	}
+}
+
+// Amended reports whether what the evidence says was changed in the version
+// it was read from.
+func (d *DataSource) Amended(e *Evidence) bool {
+	return slices.ContainsFunc(d.Amendments, func(a Amendment) bool {
+		return a.Version == e.SourceVersion && (slices.Contains(a.Fields, e.Field.Name) || e.at(a.Locations))
+	})
+}
+
+// Settle brings the evidence, read from the source, to what is known of the
+// source now: of its version, as historical says of older ones; what it says
+// gone, it stays to be verified again and cannot be; corrected or of a
+// changed shape where it was read, it stays to be verified again.
+func (d *DataSource) Settle(e *Evidence) {
+	e.SourceChanged(d.Version, d.Historical)
+	switch {
+	case d.Gone(e):
+		e.Lost(d.Version)
+	case d.Amended(e):
+		e.Doubt(d.Version)
+	}
+}
+
+// Lose takes in that what fields and locations name, or all of the source
+// if they name nothing, can no longer be read; what was gone stays gone.
+func (d *DataSource) Lose(fields, locations []string, at Stamp) {
+	was := len(d.GoneFields) + len(d.GoneLocations)
+	if len(fields)+len(locations) == 0 {
+		if !d.AllGone {
+			d.AllGone, d.Updated = true, at
+		}
+		return
+	}
+	for _, f := range fields {
+		if !slices.Contains(d.GoneFields, f) {
+			d.GoneFields = append(d.GoneFields, f)
+		}
+	}
+	for _, l := range locations {
+		if !slices.Contains(d.GoneLocations, l) {
+			d.GoneLocations = append(d.GoneLocations, l)
+		}
+	}
+	if len(d.GoneFields)+len(d.GoneLocations) != was {
+		d.Updated = at
+	}
+}
+
+// Gone reports whether what the evidence says, from the source, can no longer
+// be read.
+func (d *DataSource) Gone(e *Evidence) bool {
+	return d.AllGone || slices.Contains(d.GoneFields, e.Field.Name) || e.at(d.GoneLocations)
 }
 
 // Stance is what evidence is to what it is linked to.

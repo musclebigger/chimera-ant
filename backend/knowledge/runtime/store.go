@@ -39,12 +39,23 @@ type Reader interface {
 	Referrers(kind semantic.ObjectKind, id string) ([]Ref, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
+	// Built returns what is built on a domain, a concept or a relation type:
+	// the live objects referring to it, and the nodes of it merged into
+	// others.
+	Built(kind semantic.ObjectKind, id string) ([]Ref, error)
+	// Syntheses returns the syntheses drawn from the node that are in
+	// effect, themselves or merged into another.
+	Syntheses(node string) ([]string, error)
 	EvidenceLink(id string) (*semantic.EvidenceLink, error)
 	// LinksOf returns the evidence links to the node or the relation, and
 	// LinksFrom those of the evidence: invalidated ones included, in order.
 	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
 	LinksFrom(evidence string) ([]*semantic.EvidenceLink, error)
 	DataSource(id string) (*semantic.DataSource, error)
+	Recheck(id string) (*semantic.Recheck, error)
+	// OpenRechecks returns the rechecks waiting for their objects to be
+	// verified again, in order.
+	OpenRechecks() ([]*semantic.Recheck, error)
 	// EvidenceFrom returns the live evidence read from the data source.
 	EvidenceFrom(source string) ([]*semantic.Evidence, error)
 

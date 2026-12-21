@@ -141,32 +141,44 @@ func attachedEvidence(e *semantic.Evidence) *semantic.Evidence {
 // valid, and the link it was. It runs before the tables are created, once:
 // with evidence of the new shape, it does nothing. What it writes is not in
 // the change log, which adopting records afterwards, as a baseline.
-func migrateEvidence(db *sql.DB) error {
-	var old int
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('evidence') WHERE name = 'node'`).Scan(&old); err != nil || old == 0 {
+func migrateEvidence(ctx context.Context, db *sql.DB) error {
+	attachedHere := func(q querier) (bool, error) {
+		var old int
+		err := q.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('evidence') WHERE name = 'node'`).Scan(&old)
+		return old > 0, err
+	}
+	if old, err := attachedHere(db); err != nil || !old {
 		return err
 	}
+	// The table is rebuilt, which foreign keys allow only when off, and
+	// only out of a transaction; the store has one connection, which the
+	// pragma is of.
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer db.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
+	return immediately(ctx, db, func(t *txn) error {
+		// Another opening it may have moved it while this one waited.
+		if old, err := attachedHere(t.q); err != nil || !old {
+			return err
+		}
+		return moveEvidence(t)
+	})
+}
+
+// moveEvidence moves evidence attached to nodes and relations to its links.
+func moveEvidence(t *txn) error {
+	ctx := t.ctx
 	// A database of before the change log has none to tell which ended
 	// first.
 	var logged int
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'`).Scan(&logged); err != nil {
+	if err := t.q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'`).Scan(&logged); err != nil {
 		return err
 	}
-	// The table is rebuilt, which foreign keys allow only when off; the
-	// store has one connection, which the pragma is of.
-	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+	if _, err := t.q.ExecContext(ctx, evidenceTable("evidence_moved")+linksTable); err != nil {
 		return err
 	}
-	defer db.Exec(`PRAGMA foreign_keys = ON`)
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(evidenceTable("evidence_moved") + linksTable); err != nil {
-		return err
-	}
-	rows, err := tx.Query(`SELECT body FROM evidence ORDER BY id`)
+	rows, err := t.q.QueryContext(ctx, `SELECT body FROM evidence ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -196,7 +208,7 @@ func migrateEvidence(db *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO evidence_moved (id, work, candidate, source, state, body) VALUES (?, ?, ?, ?, ?, ?)`,
+		if _, err := t.q.ExecContext(ctx, `INSERT INTO evidence_moved (id, work, candidate, source, state, body) VALUES (?, ?, ?, ?, ?, ?)`,
 			e.ID, e.Source.Work, e.Source.Candidate, e.Field.Source, e.State, moved); err != nil {
 			return err
 		}
@@ -206,7 +218,7 @@ func migrateEvidence(db *sql.DB) error {
 		kind, id := a.target()
 		table := map[semantic.ObjectKind]string{semantic.KindNode: "nodes", semantic.KindRelation: "relations"}[kind]
 		var to string
-		if err := tx.QueryRow(`SELECT body FROM `+table+` WHERE id = ?`, id).Scan(&to); err != nil {
+		if err := t.q.QueryRowContext(ctx, `SELECT body FROM `+table+` WHERE id = ?`, id).Scan(&to); err != nil {
 			return fmt.Errorf("evidence %s attached to %s %s: %w", a.ID, kind, id, err)
 		}
 		end, err := ended(to)
@@ -215,7 +227,7 @@ func migrateEvidence(db *sql.DB) error {
 		}
 		var log *txn
 		if logged > 0 {
-			log = &txn{ctx: context.Background(), q: tx}
+			log = t
 		}
 		link, err := a.link(end, log, math.MaxInt64)
 		if err != nil {
@@ -225,16 +237,16 @@ func migrateEvidence(db *sql.DB) error {
 		if err := json.Unmarshal(link, &state); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO evidence_links (id, evidence, node, relation, state, body) VALUES (?, ?, ?, ?, ?, ?)`,
+		if _, err := t.q.ExecContext(ctx, `INSERT INTO evidence_links (id, evidence, node, relation, state, body) VALUES (?, ?, ?, ?, ?, ?)`,
 			"L-"+a.ID, a.ID, null(a.Node), null(a.Relation), state.State, link); err != nil {
 			return fmt.Errorf("evidence %s: %w", a.ID, err)
 		}
 	}
 	for _, q := range []string{`DROP TABLE evidence`, `ALTER TABLE evidence_moved RENAME TO evidence`,
 		`DROP INDEX evidence_moved_by_source`} {
-		if _, err := tx.Exec(q); err != nil {
+		if _, err := t.q.ExecContext(ctx, q); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

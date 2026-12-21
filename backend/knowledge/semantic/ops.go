@@ -1,6 +1,8 @@
 package semantic
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 )
@@ -27,8 +29,12 @@ type CreateDomain struct{ ID, Name, Description string }
 // DefineConcept defines a concept of a domain.
 type DefineConcept struct{ ID, Domain, Name, Definition string }
 
-// DefineRelationType defines a type of relation.
-type DefineRelationType struct{ ID, Name, Definition string }
+// DefineRelationType defines a type of relation, which propagates a change
+// from a relation's From to its To, or not.
+type DefineRelationType struct {
+	ID, Name, Definition string
+	Propagates           bool `json:",omitempty"`
+}
 
 // AddNode adds a node, made out of the candidates it comes from or drawn
 // from other nodes.
@@ -86,12 +92,36 @@ type ReviewEvidence struct {
 	Validity Validity
 }
 
-// UpdateSource takes in that a data source is now of a version, and whether
-// the versions it was of before can still be read: the evidence read from
-// another version of it is to be verified again.
+// UpdateSource takes in that a data source changed and is now of a version,
+// and whether the versions it was of before can still be read. Change says
+// what changed: Updated, all of it, the default; Corrected, the records or
+// places Locations names; Restructured, the fields Fields names; Gone, what
+// they name, or all of it, can no longer be read. The evidence it touches
+// is to be verified again, and what rests on it rechecked.
 type UpdateSource struct {
 	Source, Version string
 	Historical      bool
+	Change          SourceChange `json:",omitempty"`
+	Fields          []string     `json:",omitempty"`
+	Locations       []string     `json:",omitempty"`
+}
+
+// Identity identifies the change told by all it says, an update named or
+// not alike: told again, the source not having moved since, it is nothing
+// new.
+func (op UpdateSource) Identity() string {
+	op.Change = cmp.Or(op.Change, Updated)
+	// Strings and booleans always encode.
+	b, _ := json.Marshal(op)
+	return string(b)
+}
+
+// ResolveRecheck records what verifying again an object a change affected
+// found.
+type ResolveRecheck struct {
+	Kind    ObjectKind
+	Object  string
+	Outcome Outcome
 }
 
 // CreateIndex creates an index of a domain, under another or under none.
@@ -122,6 +152,7 @@ func (RecordEvidence) Verb() string     { return "record evidence" }
 func (LinkEvidence) Verb() string       { return "link evidence" }
 func (ReviewEvidence) Verb() string     { return "review evidence" }
 func (UpdateSource) Verb() string       { return "update source" }
+func (ResolveRecheck) Verb() string     { return "resolve recheck" }
 func (CreateIndex) Verb() string        { return "create index" }
 func (SetIndexNodes) Verb() string      { return "set index nodes" }
 func (Invalidate) Verb() string         { return "invalidate" }
@@ -140,6 +171,7 @@ func (RecordEvidence) Allowed() []Role     { return organizers }
 func (LinkEvidence) Allowed() []Role       { return correctors }
 func (ReviewEvidence) Allowed() []Role     { return correctors }
 func (UpdateSource) Allowed() []Role       { return correctors }
+func (ResolveRecheck) Allowed() []Role     { return correctors }
 func (CreateIndex) Allowed() []Role        { return organizers }
 func (SetIndexNodes) Allowed() []Role      { return organizers }
 func (Invalidate) Allowed() []Role         { return correctors }

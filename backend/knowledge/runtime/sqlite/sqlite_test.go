@@ -286,6 +286,189 @@ func old(t *testing.T, path string) {
 	}
 }
 
+// TestASourceToldOfBeforeItsChangesWereRememberedKnowsItsLast: a data source
+// stored before its notifications were remembered was last told of a whole
+// update to what it is: told that again, nothing changes.
+func TestASourceToldOfBeforeItsChangesWereRememberedKnowsItsLast(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	current := func(rt *runtime.Runtime) runtime.Version {
+		t.Helper()
+		var v runtime.Version
+		if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	notify := func(rt *runtime.Runtime, key, version string) runtime.Version {
+		t.Helper()
+		if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: key, Base: current(rt),
+			Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: version}}}); err != nil {
+			t.Fatal(err)
+		}
+		return current(rt)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	notify(rt, "n1", "v2")
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE data_sources SET body = json_remove(body, '$.Changes')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	before := current(rt)
+	if again := notify(rt, "n2", "v2"); again != before {
+		t.Errorf("told again what it was last told: version %d, was %d", again, before)
+	}
+}
+
+// TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept:
+// a database of before rechecks were kept, with evidence to be verified
+// again, rechecks, once opened, what rests on it, as a baseline.
+func TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "v2", Base: v,
+		Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: "v2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE rechecks`, `DROP TRIGGER changes_never_deleted`, `DELETE FROM changes WHERE kind = 'recheck'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	// Opening it fails the first time, N1 unreadable, and keeps nothing of
+	// it: opened again, N1 readable, it rechecks.
+	var n1 string
+	if err := db.QueryRow(`SELECT body FROM nodes WHERE id = 'N1'`).Scan(&n1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE nodes SET body = '{' WHERE id = 'N1'`); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Fatal("opened with N1 unreadable")
+	}
+	if _, err := db.Exec(`UPDATE nodes SET body = ? WHERE id = 'N1'`, n1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.View(ctx, func(r runtime.Reader) error {
+		open, err := r.OpenRechecks()
+		if err == nil && (len(open) != 1 || open[0].ID != "node:N1" || !open[0].Direct) {
+			t.Errorf("rechecks once kept: %+v", open)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		_, err := snap.Recheck("node:N1")
+		return err
+	}); err != nil {
+		t.Errorf("N1's recheck at the latest version: %v", err)
+	}
+}
+
+// TestADatabaseOpenedAtOnceRechecksOnce: a database of before rechecks were
+// kept, opened by several at once, rechecks what its evidence to be verified
+// again affects once.
+func TestADatabaseOpenedAtOnceRechecksOnce(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "v2", Base: v,
+		Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: "v2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE rechecks`, `DROP TRIGGER changes_never_deleted`, `DELETE FROM changes WHERE kind = 'recheck'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+	const n = 8
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.View(ctx, func(r runtime.Reader) error {
+		n1, err := r.Recheck("node:N1")
+		if err == nil && (n1.Impacts != 1 || len(n1.Causes) != 1) {
+			t.Errorf("N1's recheck, its database opened %d times at once: %+v", n, n1)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestEvidenceAttachedBeforeLinksBecomesItsLink: evidence that #3 attached to
 // a node is, opened by the code of #5, the same evidence and a link
 // supporting the node, recorded as a baseline; versions before read it as
