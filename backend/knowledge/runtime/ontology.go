@@ -285,9 +285,9 @@ func reviseRelationType(tx Tx, op semantic.ReviseRelationType, at semantic.Stamp
 
 // ontologyImpact rechecks what the ontology changes a request committed
 // affect, as they are once it settled: what rests on a concept or a relation
-// type revised or deprecated, a relation type's relations, and, of one no
-// longer propagating, what its relations carried a change to. An alias added
-// changes no meaning, and affects nothing.
+// type revised or deprecated, a relation type's relations, and, of one that
+// propagated, what its relations carried a change to, those the request
+// invalidated too. An alias added changes no meaning, and affects nothing.
 func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 	for _, c := range changes {
 		if c.Type == Created || (c.Kind != semantic.KindConcept && c.Kind != semantic.KindRelationType) || !meaningChanged(c) {
@@ -306,7 +306,7 @@ func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 		if err := errors.Join(json.Unmarshal(c.Before, &before), json.Unmarshal(c.After, &after)); err != nil {
 			return err
 		}
-		if c.Kind == semantic.KindRelationType && before.Propagates && !after.Propagates {
+		if c.Kind == semantic.KindRelationType && before.Propagates {
 			carried, err := carriedTo(tx, ref, all, changes)
 			if err != nil {
 				return err
