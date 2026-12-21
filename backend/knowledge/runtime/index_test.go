@@ -313,3 +313,13 @@ func TestAMergedNodeIsInEffectAsItsCanonical(t *testing.T) {
 		t.Errorf("an item about N8, merged into N7, invalidated: %v", err)
 	}
 }
+
+// TestAnInvalidatedIndexHasNoStateOfOrganization: an invalidated index
+// organizes nothing any longer, and is told as such.
+func TestAnInvalidatedIndexHasNoStateOfOrganization(t *testing.T) {
+	rt := indexed(t)
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindIndex, ID: "X3", Reason: "not needed"})
+	if _, err := rt.IndexState(ctx, "X3"); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("the state of X3, invalidated: %v", err)
+	}
+}

@@ -52,6 +52,9 @@ func indexState(r Reader, id string) (IndexState, error) {
 	if err != nil {
 		return IndexState{}, err
 	}
+	if !x.Live() {
+		return IndexState{}, fmt.Errorf("%w: index %s is invalidated: it organizes nothing any longer", semantic.ErrState, id)
+	}
 	st := IndexState{Index: x}
 	tree := map[string]bool{}
 	var items []Ref
@@ -186,7 +189,7 @@ func raise(tx Tx, op semantic.RaiseUnresolved, at semantic.Stamp) error {
 		if !slices.Contains(subjectKinds, s.Kind) {
 			return fmt.Errorf("%w: an open item is about concepts, nodes, relations, evidence or indexes, not %q", semantic.ErrInvalid, s.Kind)
 		}
-		in, _, err := standing(tx, Ref{s.Kind, s.ID})
+		in, err := inEffect(tx, Ref{s.Kind, s.ID})
 		if err != nil {
 			return err
 		}
@@ -199,6 +202,21 @@ func raise(tx Tx, op semantic.RaiseUnresolved, at semantic.Stamp) error {
 		return err
 	}
 	return tx.Insert(u)
+}
+
+// inEffect reports whether an object is in effect for an open item to be
+// about: a node merged into another is, as long as that one is, down the
+// chain.
+func inEffect(r Reader, ref Ref) (bool, error) {
+	in, itself, err := standing(r, ref)
+	if err != nil || !in || itself {
+		return in, err
+	}
+	n, err := r.Node(ref.ID)
+	if err != nil {
+		return false, err
+	}
+	return inEffect(r, Ref{semantic.KindNode, n.MergedInto})
 }
 
 // subjectKinds are the kinds of objects an open item may be about.
