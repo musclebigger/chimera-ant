@@ -483,3 +483,14 @@ func TestAReplacementIsInUseAsTheRequestLeavesIt(t *testing.T) {
 		t.Errorf("RT-paid replaced by RT-about, deprecated in the same request: %v", err)
 	}
 }
+
+// TestAnAliasTakenBackRechecks: an alias taken back says the term was taken
+// wrongly to mean the concept: what is classified under it is rechecked.
+func TestAnAliasTakenBackRechecks(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid",
+		Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"})
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Errorf("rechecks %v: want N1, classified under C-merchant, vendor taken back", sortedKeys(open))
+	}
+}

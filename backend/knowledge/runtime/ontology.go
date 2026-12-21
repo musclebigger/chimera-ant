@@ -328,8 +328,18 @@ func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 }
 
 // meaningChanged reports whether a change of a concept or a relation type
-// changed more than its aliases.
+// changed more than adding aliases: one taken back says the term was taken
+// wrongly to mean it.
 func meaningChanged(c Change) bool {
+	var before, after struct{ Aliases []string }
+	if json.Unmarshal(c.Before, &before) != nil || json.Unmarshal(c.After, &after) != nil {
+		return true
+	}
+	for _, a := range before.Aliases {
+		if !slices.Contains(after.Aliases, a) {
+			return true
+		}
+	}
 	strip := func(obj json.RawMessage) []byte {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(content(c.Kind, obj), &fields) != nil {
