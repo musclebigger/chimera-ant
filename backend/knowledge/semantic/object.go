@@ -42,6 +42,9 @@ const (
 	// KindRecheck is an object a change affected, waiting to be verified
 	// again.
 	KindRecheck ObjectKind = "recheck"
+	// KindUnresolved is what an index leaves to organize later, which
+	// belongs with Index.
+	KindUnresolved ObjectKind = "unresolved"
 )
 
 // lifecycle is what the objects that are active until invalidated share.

@@ -225,6 +225,10 @@ func (s *snapshot) Index(id string) (*semantic.Index, error) {
 	return at[semantic.Index](s, semantic.KindIndex, id)
 }
 
+func (s *snapshot) Unresolved(id string) (*semantic.Unresolved, error) {
+	return at[semantic.Unresolved](s, semantic.KindUnresolved, id)
+}
+
 func (s *snapshot) Recheck(id string) (*semantic.Recheck, error) {
 	return at[semantic.Recheck](s, semantic.KindRecheck, id)
 }

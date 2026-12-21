@@ -124,13 +124,42 @@ type ResolveRecheck struct {
 	Outcome Outcome
 }
 
-// CreateIndex creates an index of a domain, under another or under none.
-type CreateIndex struct{ ID, Domain, Parent, Scope string }
+// CreateIndex creates an index of a domain, under another or under none,
+// covering concepts of the domain.
+type CreateIndex struct {
+	ID, Domain, Parent, Scope string
+	Concepts                  []string `json:",omitempty"`
+}
 
 // SetIndexNodes sets the nodes an index organizes.
 type SetIndexNodes struct {
 	Index string
 	Nodes []string
+}
+
+// MoveIndex puts an index under another, or makes it a root if Parent is
+// empty.
+type MoveIndex struct{ Index, Parent string }
+
+// ScopeIndex sets what an index covers: in words, and the concepts.
+type ScopeIndex struct {
+	Index, Scope string
+	Concepts     []string `json:",omitempty"`
+}
+
+// RaiseUnresolved records what an index leaves to organize later.
+type RaiseUnresolved struct {
+	ID, Index string
+	Kind      UnresolvedKind
+	Subjects  []Subject
+	Note      string
+}
+
+// SettleUnresolved records what became of an open item, and why.
+type SettleUnresolved struct {
+	ID    string
+	State UnresolvedState
+	Basis string
 }
 
 // Invalidate invalidates an object, which stays for history.
@@ -155,6 +184,10 @@ func (UpdateSource) Verb() string       { return "update source" }
 func (ResolveRecheck) Verb() string     { return "resolve recheck" }
 func (CreateIndex) Verb() string        { return "create index" }
 func (SetIndexNodes) Verb() string      { return "set index nodes" }
+func (MoveIndex) Verb() string          { return "move index" }
+func (ScopeIndex) Verb() string         { return "scope index" }
+func (RaiseUnresolved) Verb() string    { return "raise unresolved" }
+func (SettleUnresolved) Verb() string   { return "settle unresolved" }
 func (Invalidate) Verb() string         { return "invalidate" }
 
 // Organizing the semantic layer is the Semantic Agents'; a person may correct
@@ -174,6 +207,10 @@ func (UpdateSource) Allowed() []Role       { return correctors }
 func (ResolveRecheck) Allowed() []Role     { return correctors }
 func (CreateIndex) Allowed() []Role        { return organizers }
 func (SetIndexNodes) Allowed() []Role      { return organizers }
+func (MoveIndex) Allowed() []Role          { return correctors }
+func (ScopeIndex) Allowed() []Role         { return correctors }
+func (RaiseUnresolved) Allowed() []Role    { return correctors }
+func (SettleUnresolved) Allowed() []Role   { return correctors }
 func (Invalidate) Allowed() []Role         { return correctors }
 
 // Permit checks that caller states who it is and may perform op.

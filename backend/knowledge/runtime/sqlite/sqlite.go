@@ -97,6 +97,10 @@ CREATE TABLE IF NOT EXISTS indexes (
 	state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS index_nodes (
 	idx TEXT NOT NULL REFERENCES indexes(id), node TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (idx, node));
+CREATE TABLE IF NOT EXISTS index_concepts (
+	idx TEXT NOT NULL REFERENCES indexes(id), concept TEXT NOT NULL REFERENCES concepts(id), PRIMARY KEY (idx, concept));
+CREATE TABLE IF NOT EXISTS unresolved (
+	id TEXT PRIMARY KEY, idx TEXT NOT NULL REFERENCES indexes(id), state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS change_requests (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL, run TEXT,
 	status TEXT NOT NULL CHECK (status IN ('committed', 'no_op', 'rejected', 'failed')),
@@ -111,12 +115,12 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 ` + guards
 
 // guards are the triggers by which the database refuses on its own what
-// must never happen. The nodes an index organizes are its current state, and
-// may be replaced; nothing else is ever deleted.
+// must never happen. The nodes an index organizes and the concepts it covers
+// are its current state, and may be replaced; nothing else is ever deleted.
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -128,6 +132,9 @@ var guards = func() string {
 CREATE TRIGGER IF NOT EXISTS rechecks_are_never_moved BEFORE UPDATE ON rechecks
 	WHEN NEW.kind IS NOT OLD.kind OR NEW.object IS NOT OLD.object
 	BEGIN SELECT RAISE(ABORT, 'a recheck is never moved'); END;
+CREATE TRIGGER IF NOT EXISTS unresolved_is_never_moved BEFORE UPDATE ON unresolved
+	WHEN NEW.idx IS NOT OLD.idx
+	BEGIN SELECT RAISE(ABORT, 'an open item is never moved'); END;
 CREATE TRIGGER IF NOT EXISTS links_are_never_moved BEFORE UPDATE ON evidence_links
 	WHEN NEW.evidence IS NOT OLD.evidence OR NEW.node IS NOT OLD.node OR NEW.relation IS NOT OLD.relation
 	BEGIN SELECT RAISE(ABORT, 'an evidence link is never moved'); END;
@@ -240,6 +247,7 @@ var referrers = map[semantic.ObjectKind][]struct {
 	},
 	semantic.KindConcept: {
 		{semantic.KindNode, "SELECT id FROM nodes WHERE concept = ? AND state = 'classified'"},
+		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_concepts c ON c.idx = i.id WHERE c.concept = ? AND i.state = 'active'"},
 	},
 	semantic.KindRelationType: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE type = ? AND state = 'active'"},
@@ -258,6 +266,7 @@ var referrers = map[semantic.ObjectKind][]struct {
 	},
 	semantic.KindIndex: {
 		{semantic.KindIndex, "SELECT id FROM indexes WHERE parent = ? AND state = 'active'"},
+		{semantic.KindUnresolved, "SELECT id FROM unresolved WHERE idx = ? AND state = 'open'"},
 	},
 }
 
@@ -397,6 +406,24 @@ func (t *txn) Recheck(id string) (*semantic.Recheck, error) {
 
 func (t *txn) OpenRechecks() ([]*semantic.Recheck, error) {
 	return each(t, t.Recheck, "SELECT id FROM rechecks WHERE state = 'open'")
+}
+
+func (t *txn) Unresolved(id string) (*semantic.Unresolved, error) {
+	return get[semantic.Unresolved](t, "unresolved", "open item", id)
+}
+
+func (t *txn) UnresolvedOf(index string) ([]*semantic.Unresolved, error) {
+	return each(t, t.Unresolved, "SELECT id FROM unresolved WHERE idx = ?", index)
+}
+
+func (t *txn) OpenUnresolved() ([]*semantic.Unresolved, error) {
+	return each(t, t.Unresolved, "SELECT u.id FROM unresolved u JOIN indexes i ON i.id = u.idx WHERE u.state = 'open' AND i.state = 'active'")
+}
+
+func (t *txn) FindIndexes(scope, concept string) ([]*semantic.Index, error) {
+	return each(t, t.Index, `SELECT id FROM indexes WHERE state = 'active'
+		AND (?1 = '' OR instr(lower(json_extract(CAST(body AS TEXT), '$.Scope')), lower(?1)) > 0)
+		AND (?2 = '' OR id IN (SELECT idx FROM index_concepts WHERE concept = ?2))`, scope, concept)
 }
 
 func (t *txn) DataSource(id string) (*semantic.DataSource, error) {
@@ -562,7 +589,12 @@ func (t *txn) Insert(obj any) error {
 			o.ID, o.Domain, null(o.Parent), o.State, body); err != nil {
 			return err
 		}
-		return t.indexNodes(o)
+		return t.indexRows(o)
+	case *semantic.Unresolved:
+		if err := exists("unresolved", "open item", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO unresolved (id, idx, state, body) VALUES (?, ?, ?, ?)", o.ID, o.Index, o.State, body)
 	}
 	return fmt.Errorf("sqlite: cannot insert a %T", obj)
 }
@@ -600,10 +632,12 @@ func (t *txn) Save(obj any) error {
 		return t.update("UPDATE rechecks SET kind = ?, object = ?, state = ?, body = ? WHERE id = ?", "recheck", o.ID,
 			o.Kind, o.Object, o.State, body, o.ID)
 	case *semantic.Index:
-		if err := t.update("UPDATE indexes SET state = ?, body = ? WHERE id = ?", "index", o.ID, o.State, body, o.ID); err != nil {
+		if err := t.update("UPDATE indexes SET parent = ?, state = ?, body = ? WHERE id = ?", "index", o.ID, null(o.Parent), o.State, body, o.ID); err != nil {
 			return err
 		}
-		return t.indexNodes(o)
+		return t.indexRows(o)
+	case *semantic.Unresolved:
+		return t.update("UPDATE unresolved SET idx = ?, state = ?, body = ? WHERE id = ?", "open item", o.ID, o.Index, o.State, body, o.ID)
 	}
 	return fmt.Errorf("sqlite: cannot save a %T", obj)
 }
@@ -619,14 +653,20 @@ func (t *txn) update(query, what, id string, args ...any) error {
 	return nil
 }
 
-// indexNodes makes the nodes the index organizes its rows.
-func (t *txn) indexNodes(x *semantic.Index) error {
-	if err := t.exec("DELETE FROM index_nodes WHERE idx = ?", x.ID); err != nil {
-		return err
-	}
-	for _, n := range x.Nodes {
-		if err := t.exec("INSERT INTO index_nodes (idx, node) VALUES (?, ?)", x.ID, n); err != nil {
+// indexRows makes the nodes the index organizes and the concepts it covers
+// its rows.
+func (t *txn) indexRows(x *semantic.Index) error {
+	for _, rows := range []struct {
+		table, column string
+		ids           []string
+	}{{"index_nodes", "node", x.Nodes}, {"index_concepts", "concept", x.Concepts}} {
+		if err := t.exec("DELETE FROM "+rows.table+" WHERE idx = ?", x.ID); err != nil {
 			return err
+		}
+		for _, id := range rows.ids {
+			if err := t.exec("INSERT INTO "+rows.table+" (idx, "+rows.column+") VALUES (?, ?)", x.ID, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
