@@ -167,9 +167,14 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	default:
 		return fmt.Errorf("%w: unknown change of a source %q", semantic.ErrInvalid, op.Change)
 	}
+	// A change told again is nothing new; told for the first time, it is
+	// an impact on all the evidence it touches, whatever the evidence was.
+	cause := sourceCause(op)
 	d, err := tx.DataSource(op.Source)
 	known := err == nil
 	switch {
+	case known && d.Told(cause):
+		return nil
 	case known:
 		err = d.Update(op.Version, op.Historical, at)
 	case IsNotFound(err):
@@ -178,7 +183,7 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
-	before := *d // what was gone before
+	d.Tell(cause, at)
 	if op.Change == semantic.Gone {
 		d.Lose(op.Fields, op.Locations, at)
 	}
@@ -196,35 +201,33 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	}
 	var touched []Ref
 	for _, e := range read {
-		// A loss newly told is an impact, even of evidence already
-		// unreadable; told again, it is none.
-		lost := d.Gone(e) && !(known && before.Gone(e))
-		if !lost && (op.Change == semantic.Gone || !e.Touched(op.Change, op.Fields, op.Locations)) {
-			continue
-		}
 		was := *e
-		if op.Change != semantic.Gone {
+		touches := e.Touched(op.Change, op.Fields, op.Locations)
+		switch {
+		case touches && op.Change == semantic.Gone:
+			e.Lost(op.Version)
+		case touches:
 			e.SourceChanged(op.Version, op.Historical)
 		}
-		// What was said to be gone stays gone, whatever is said since.
-		if d.Gone(e) {
-			e.Lost(op.Version)
-		}
-		changed := e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
-		if changed {
+		// Whether the version it was read from can be read follows every
+		// change, touched or not; what was said to be gone stays gone.
+		e.Readable(op.Version, op.Historical, d.Gone(e))
+		if e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access {
 			if err := tx.Save(e); err != nil {
 				return err
 			}
 		}
-		if changed || lost {
+		if touches {
 			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
 	}
-	return recheck(tx, touched, sourceCause(op), at)
+	return recheck(tx, touched, cause, at)
 }
 
-// sourceCause names a change of a source: what changed, where, and the
-// version it is now of. Two changes of different places are two causes.
+// sourceCause names a change of a source: what changed, where, the version
+// it is now of, and whether older versions can be read. Changes named alike
+// are one change; changes of different places, or saying different things of
+// older versions, are two.
 func sourceCause(op semantic.UpdateSource) string {
 	cause := fmt.Sprintf("source %s %s", op.Source, sourceChange(op.Change))
 	if len(op.Fields) > 0 {
@@ -233,7 +236,11 @@ func sourceCause(op semantic.UpdateSource) string {
 	if len(op.Locations) > 0 {
 		cause += " at " + strings.Join(op.Locations, ", ")
 	}
-	return cause + " to " + op.Version
+	cause += " to " + op.Version
+	if op.Historical {
+		cause += ", older versions readable"
+	}
+	return cause
 }
 
 func sourceChange(c semantic.SourceChange) semantic.SourceChange {

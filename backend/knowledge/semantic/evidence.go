@@ -136,6 +136,23 @@ func (e *Evidence) SourceChanged(version string, historical bool) bool {
 	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
 }
 
+// Readable takes in whether the version the evidence was read from can be
+// read, its source being now of version: not if what it says is gone; if it
+// is that version; otherwise, as historical says of older versions.
+func (e *Evidence) Readable(version string, historical, gone bool) {
+	if !e.Live() {
+		return
+	}
+	switch {
+	case gone:
+		e.Access = Unavailable
+	case version == e.SourceVersion || historical:
+		e.Access = Available
+	default:
+		e.Access = Unavailable
+	}
+}
+
 // Lost takes in that what the evidence says can no longer be read where it
 // was, its source being now of version: it is to be verified again, and
 // cannot be from where it was read. It reports whether the evidence changed.
@@ -220,7 +237,20 @@ type DataSource struct {
 	AllGone       bool     `json:",omitempty"`
 	GoneFields    []string `json:",omitempty"`
 	GoneLocations []string `json:",omitempty"`
-	Updated       Stamp
+	// Changes are the changes of the source taken in, each once, as named:
+	// a change told again is nothing new.
+	Changes []string `json:",omitempty"`
+	Updated Stamp
+}
+
+// Told reports whether the change named so was taken in already.
+func (d *DataSource) Told(change string) bool { return slices.Contains(d.Changes, change) }
+
+// Tell takes in the change named so.
+func (d *DataSource) Tell(change string, at Stamp) {
+	if !d.Told(change) {
+		d.Changes, d.Updated = append(d.Changes, change), at
+	}
 }
 
 // NewDataSource returns what is told of a data source.

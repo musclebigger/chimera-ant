@@ -361,3 +361,51 @@ func TestALocalChangeNamesWhereItIs(t *testing.T) {
 		}
 	}
 }
+
+// TestTwoCorrectionsTouchingOneAggregateAreTwoImpacts: two records corrected
+// in one version, each touching an aggregate, recheck what rests on it twice:
+// a verification after the first is not taken for the second.
+func TestTwoCorrectionsTouchingOneAggregateAreTwoImpacts(t *testing.T) {
+	rt := withManual(t)
+	aggregate := production.Field{Source: "payments", Type: semantic.Database, Name: "eur_amount", Version: "sha256:ab12"}
+	must(t, rt.WriteWork(ctx, worker1, "W4", "T4", []production.Candidate{{ID: "c1", Kind: semantic.Fact, Statement: "the total amount", Fields: []production.Field{aggregate}}},
+		accepted("worker-1", "T4")))
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "the total amount", Sources: []semantic.Source{{Work: "W4", Candidate: "c1"}}},
+		semantic.RecordEvidence{ID: "E4", Source: semantic.Source{Work: "W4", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "eur_amount"}, Quote: "12697297.46"},
+		semantic.LinkEvidence{ID: "L4", Evidence: "E4", Node: "N4", Stance: semantic.Supports})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=8"}})
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N4", Outcome: semantic.StillHolds})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=9"}})
+	if n4 := rechecks(t, rt)["node:N4"]; n4 == nil {
+		t.Error("N4's recheck stayed resolved after a second record of its aggregate was corrected")
+	}
+}
+
+// TestOlderVersionsUnreadableTellOnAllTheirEvidence: told older versions can
+// no longer be read, evidence read from them cannot be verified again, even
+// where the change did not touch it.
+func TestOlderVersionsUnreadableTellOnAllTheirEvidence(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	if e := evidence(t, rt, "E2"); e.Validity != semantic.Valid || e.Verifiable() {
+		t.Errorf("E2, read from an older version no longer readable, not touched %+v", e)
+	}
+}
+
+// TestAReviewedLossStaysReviewed: lost evidence found inapplicable stays so
+// when a notification already taken in is told again.
+func TestAReviewedLossStaysReviewed(t *testing.T) {
+	rt := layered(t)
+	update := semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true}
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Gone, Fields: []string{"mcc"}})
+	apply(t, rt, person, update)
+	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Inapplicable},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid})
+	if rc, err := submit(t, rt, person, update); err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("the update told again: %+v, %v", rc.Request, err)
+	}
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Inapplicable {
+		t.Errorf("E1 after the loss was told again %+v", e)
+	}
+}
