@@ -839,3 +839,47 @@ func TestAChangeGoesThroughAMergedNodeWhoseCanonicalIsGone(t *testing.T) {
 		t.Errorf("rechecks %v: want R1 and S1, resting on N1", sortedKeys(open))
 	}
 }
+
+// TestAMergeMadeInErrorIsUndone: a node merged by mistake is taken back out
+// of its canonical node, as it was, its sources, evidence and relations kept;
+// the canonical node, and the node, are rechecked.
+func TestAMergeMadeInErrorIsUndone(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.UnmergeNode{Node: "N1"})
+	read(t, rt, func(r runtime.Reader) error {
+		n1, err := r.Node("N1")
+		if err != nil {
+			return err
+		}
+		if n1.State != semantic.Unclassified || n1.MergedInto != "" || len(n1.Sources) != 1 {
+			t.Errorf("N1 taken back %+v", n1)
+		}
+		links, err := r.LinksOf(semantic.KindNode, "N1")
+		if err == nil && (len(links) != 1 || !links[0].Live()) {
+			t.Errorf("N1's evidence %+v", links)
+		}
+		return err
+	})
+	open := rechecks(t, rt)
+	for _, id := range []string{"node:N9", "node:N1", "relation:R1"} {
+		if open[id] == nil {
+			t.Errorf("rechecks %v: want %s", sortedKeys(open), id)
+		}
+	}
+	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a node not merged taken back: %v", err)
+	}
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.UnmergeNode{Node: "N1"})
+	read(t, rt, func(r runtime.Reader) error {
+		n1, err := r.Node("N1")
+		if err == nil && (n1.State != semantic.Classified || n1.Concept != "C-merchant") {
+			t.Errorf("N1, classified when merged, taken back %+v", n1)
+		}
+		return err
+	})
+}

@@ -356,6 +356,29 @@ func retire(tx Tx, ref Ref, at semantic.Stamp) error {
 	return tx.Save(r)
 }
 
+// unmerge takes a node back out of the node it was merged into: that node,
+// and the node and what rests on it, are rechecked.
+func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
+	n, err := tx.Node(op.Node)
+	if err != nil {
+		return err
+	}
+	canonical := n.MergedInto
+	if err := n.Unmerge(at); err != nil {
+		return err
+	}
+	if err := tx.Save(n); err != nil {
+		return err
+	}
+	from, to := Ref{semantic.KindNode, n.ID}, Ref{semantic.KindNode, canonical}
+	rest, err := walk(tx, []step{{from, []Ref{from}}}, map[Ref]bool{from: true, to: true})
+	if err != nil {
+		return err
+	}
+	all := append([]Affected{{Ref: to, Direct: true, Path: []Ref{from, to}}, {Ref: from, Direct: true, Path: []Ref{from}}}, rest...)
+	return reopen(tx, all, fmt.Sprintf("node %s taken back out of node %s", n.ID, canonical), at)
+}
+
 // standing reports whether an object is in effect, and whether it is so
 // itself: a node merged into another is in effect through that one only. What
 // rests on a merged node rests on it still, whatever became of that one, so

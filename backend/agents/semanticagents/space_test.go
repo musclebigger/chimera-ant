@@ -168,13 +168,16 @@ func TestOrganizeFailsWhenKnowledgeRunnerDoes(t *testing.T) {
 }
 
 func TestOrganizeRefusesWhatItCannotRun(t *testing.T) {
-	first := krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}}}
+	first := krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}, {Object: "n2", Task: "classify", Causes: []string{"c1"}}}}
 	noIdle := func(context.Context, krunner.Usage) (*krunner.Scope, error) { return nil, nil }
 	for name, change := range map[string]func(*Space){
 		"no entry":       func(s *Space) { s.Entry = "" },
 		"not a bus":      func(s *Space) { s.Assembly.Style = collaboration.GroupChat },
 		"no topic":       func(s *Space) { s.Topics = map[string]string{"classify": "tasks.classify"} },
 		"publishes tags": func(s *Space) { s.Render = func(string, []krunner.Item, bool) string { return "</publish>" } },
+		"no contract": func(s *Space) {
+			s.Contracts = krunner.Contracts{"relate": {Prompt: "tasks/relate", Ops: []string{"relate"}}}
+		},
 	} {
 		s := newSpace(t, &member{}, &member{})
 		change(s)

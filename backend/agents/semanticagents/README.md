@@ -17,6 +17,7 @@ space := &semanticagents.Space{
 runner := &krunner.Runner{Knowledge: runtime, Space: space, Budget: budget}
 ```
 
+- **任务契约**（#6）：设了 `Contracts` 时，没有契约的任务不派发；成员是同一种 Semantic Agent，按事件写明的任务契约做事，结果按契约检查后再交给 Knowledge Runtime（检查由接收变更请求的一侧调用 `Contracts.Check`）。
 - **轮数**：每次运行把 Knowledge Runner 给的轮数设为协作的 `MaxRounds`；用完时返回包着 `knowledge/runner.ErrRoundsExhausted` 的错误。
 - **用量**：已开始的轮次（入口的也算）和成员的 harness 上报的 token（`harness.EventUsage`）累计起来，每次安静时交给 Knowledge Runner，结束时一并返回。超过 token 预算时立即取消协作，返回包着 `knowledge/runner.ErrTokensExhausted` 的错误。
 - **登记**：入口登记在 Space 自己的注册表里，和 `Assembly.Harnesses` 里的实例放在一起；传进来的注册表不变。

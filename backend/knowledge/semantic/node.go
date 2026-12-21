@@ -162,8 +162,8 @@ func (n *Node) Verified() Verification {
 // same real entity: the node stays, with its sources and evidence, merged
 // into canonical. Knowledge Runtime makes the indexes organizing the node
 // organize canonical instead, or refuses the merge. New relations go to
-// canonical; the relations made before stay as they were (moving them to
-// canonical, and undoing a merge, are #6's).
+// canonical; the relations made before stay as they were. A merge made in
+// error is undone (Unmerge).
 func (n *Node) MergeInto(canonical *Node, at Stamp) error {
 	switch {
 	case n.ID == canonical.ID:
@@ -174,6 +174,20 @@ func (n *Node) MergeInto(canonical *Node, at Stamp) error {
 		return fmt.Errorf("%w: node %s is %s", ErrState, canonical.ID, canonical.State)
 	}
 	n.State, n.MergedInto, n.Updated = Merged, canonical.ID, at
+	return nil
+}
+
+// Unmerge takes the node back out of the node it was merged into, as it was:
+// classified under its concept, if it was, or not; its sources, evidence and
+// relations it never lost.
+func (n *Node) Unmerge(at Stamp) error {
+	if n.State != Merged {
+		return fmt.Errorf("%w: node %s is %s, not merged", ErrState, n.ID, n.State)
+	}
+	n.State, n.MergedInto, n.Updated = Unclassified, "", at
+	if n.Concept != "" {
+		n.State = Classified
+	}
 	return nil
 }
 
