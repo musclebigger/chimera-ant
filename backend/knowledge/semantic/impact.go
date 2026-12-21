@@ -109,12 +109,16 @@ func (r *Recheck) Retire(at Stamp) {
 	}
 }
 
-// Resolve records what verifying the object again found.
-func (r *Recheck) Resolve(o Outcome, at Stamp) error {
+// Resolve records what verifying the object again found. A recheck retired
+// because its object was invalidated is resolved as invalid only, which says
+// why: whether it was, the caller knows.
+func (r *Recheck) Resolve(o Outcome, invalidated bool, at Stamp) error {
 	switch {
 	case !slices.Contains([]Outcome{StillHolds, Amended, Invalid}, o):
 		return fmt.Errorf("%w: a recheck is resolved as still holding, amended or invalid, not %q", ErrInvalid, o)
-	case r.State != Open:
+	case r.State == Retired && invalidated && o != Invalid:
+		return fmt.Errorf("%w: %s %s is invalidated: its recheck is resolved as invalid only", ErrState, r.Kind, r.Object)
+	case r.State != Open && !(r.State == Retired && invalidated):
 		return fmt.Errorf("%w: recheck %s is %s", ErrState, r.ID, r.State)
 	}
 	r.State, r.Outcome, r.Updated = Resolved, o, at

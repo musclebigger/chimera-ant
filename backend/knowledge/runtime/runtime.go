@@ -249,7 +249,13 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
-		if err := r.Resolve(op.Outcome, at); err != nil {
+		// Retired, its object is merged, verified as another, or no
+		// longer in effect at all: invalidated.
+		in, _, err := standing(tx, Ref{op.Kind, op.Object})
+		if err != nil {
+			return err
+		}
+		if err := r.Resolve(op.Outcome, !in, at); err != nil {
 			return err
 		}
 		return tx.Save(r)

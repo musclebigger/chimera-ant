@@ -762,3 +762,32 @@ func TestARecheckRetiresWithItsObject(t *testing.T) {
 		return err
 	})
 }
+
+// TestAnObjectInvalidatedIsResolvedInvalid: invalidating an object waiting to
+// be verified again, then resolving its recheck as invalid, in one request,
+// records why it is retired; a merged node, verified as its canonical, and an
+// invalidated object said to still hold, are refused.
+func TestAnObjectInvalidatedIsResolvedInvalid(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, person,
+		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "the code is not about it"},
+		semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.Invalid})
+	read(t, rt, func(r runtime.Reader) error {
+		r1, err := r.Recheck("relation:R1")
+		if err == nil && (r1.State != semantic.Resolved || r1.Outcome != semantic.Invalid) {
+			t.Errorf("R1's recheck %+v", r1)
+		}
+		return err
+	})
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a merged node resolved: %v", err)
+	}
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindIndex, ID: "X1", Reason: "not needed"})
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindIndex, Object: "X1", Outcome: semantic.StillHolds}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("an invalidated index said to still hold: %v", err)
+	}
+}
