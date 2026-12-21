@@ -101,7 +101,10 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
-		return tx.Insert(n)
+		if err := tx.Insert(n); err != nil {
+			return err
+		}
+		return depend(tx, Ref{semantic.KindNode, n.ID}, nodeRefs(n.DerivedFrom), at)
 	case semantic.ClassifyNode:
 		n, err := tx.Node(op.Node)
 		if err != nil {
@@ -157,12 +160,21 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 				if err != nil {
 					return err
 				}
+				organized := slices.Contains(x.Nodes, into.ID)
 				if err := x.ReplaceNode(n.ID, into, at); err != nil {
 					return fmt.Errorf("merging node %s: %w", n.ID, err)
 				}
 				if err := tx.Save(x); err != nil {
 					return err
 				}
+				if !organized {
+					if err := depend(tx, r, nodeRefs([]string{into.ID}), at); err != nil {
+						return err
+					}
+				}
+			}
+			if err := depend(tx, Ref{semantic.KindNode, into.ID}, nodeRefs([]string{n.ID}), at); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -191,7 +203,10 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
-		return tx.Insert(r)
+		if err := tx.Insert(r); err != nil {
+			return err
+		}
+		return depend(tx, Ref{semantic.KindRelation, r.ID}, nodeRefs([]string{r.From, r.To}), at)
 	case semantic.RecordEvidence:
 		f, err := field(tx, op.Source, op.Field)
 		if err != nil {
@@ -264,10 +279,20 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			}
 			nodes = append(nodes, n)
 		}
+		was := x.Nodes
 		if err := x.SetNodes(nodes, at); err != nil {
 			return err
 		}
-		return tx.Save(x)
+		if err := tx.Save(x); err != nil {
+			return err
+		}
+		var added []string
+		for _, id := range x.Nodes {
+			if !slices.Contains(was, id) {
+				added = append(added, id)
+			}
+		}
+		return depend(tx, Ref{semantic.KindIndex, x.ID}, nodeRefs(added), at)
 	case semantic.Invalidate:
 		return invalidate(tx, op, at)
 	}
@@ -341,10 +366,16 @@ func link(tx Tx, op semantic.LinkEvidence, at semantic.Stamp) error {
 	if err := tx.Insert(l); err != nil {
 		return err
 	}
-	if e.Validity == semantic.Pending {
-		return linked(tx, l, at)
+	return depend(tx, Ref{kind, target}, []Ref{{semantic.KindEvidence, e.ID}}, at)
+}
+
+// nodeRefs are the references to the nodes with ids.
+func nodeRefs(ids []string) []Ref {
+	refs := make([]Ref, len(ids))
+	for i, id := range ids {
+		refs[i] = Ref{semantic.KindNode, id}
 	}
-	return nil
+	return refs
 }
 
 // grounded checks that a node rests, directly or through the nodes it is

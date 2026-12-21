@@ -581,3 +581,73 @@ func TestACorrectionAsksAgainForEvidenceOfAnOlderVersion(t *testing.T) {
 		t.Errorf("E1, of an older version, its record corrected since %+v", e)
 	}
 }
+
+// TestWhatComesToDependOnARecheckedObjectIsRechecked: a synthesis drawn
+// from, a relation of, a node merged into or an index organizing an object
+// waiting to be verified again, after the change that affected it, waits too;
+// one resting on an object that does not wait, does not.
+func TestWhatComesToDependOnARecheckedObjectIsRechecked(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "S9", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "gyms are busy", DerivedFrom: []string{"N1", "N5"}},
+		semantic.AddNode{ID: "S8", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the merchant is busy", DerivedFrom: []string{"N2", "N5"}},
+		semantic.Relate{ID: "R9", Type: "RT-defines", From: "N1", To: "N3"},
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.CreateIndex{ID: "X9", Domain: "D-pay", Scope: "codes"},
+		semantic.SetIndexNodes{Index: "X9", Nodes: []string{"N1"}})
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	open := rechecks(t, rt)
+	for id, want := range map[string][]string{
+		"node:S9":     {"node N1", "node S9"},
+		"relation:R9": {"node N1", "relation R9"},
+		"node:N3":     {"node N1", "relation R9", "node N3"},
+		"index:X9":    {"node N1", "index X9"},
+		"node:N9":     {"node N1", "node N9"},
+	} {
+		if r := open[id]; r == nil || !slices.ContainsFunc(r.Paths, func(p []string) bool { return slices.Equal(p, want) }) {
+			t.Errorf("%s: %+v, want along %v", id, r, want)
+		}
+	}
+	if r := open["relation:R9"]; len(r.Causes) != 1 {
+		t.Errorf("R9, depending on N1 only, as it waited before: %+v", r)
+	}
+	if r := open["node:S8"]; r != nil {
+		t.Errorf("S8, drawn from N2 and N5, which do not wait: %+v", r)
+	}
+}
+
+// TestAnUpdateIsTheSameWithOrWithoutItsName: a source said to be updated,
+// and then said to be of the same version with no change named, was told the
+// same change once.
+func TestAnUpdateIsTheSameWithOrWithoutItsName(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Updated})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
+	if e := evidence(t, rt, "E1"); e.SourceChanges != 1 {
+		t.Errorf("E1, told one update twice %+v", e)
+	}
+}
+
+// TestAChangeOfTheOntologyAffectsWhatRestsOnIt: what a change of a relation
+// type or a domain would affect is what rests on it.
+func TestAChangeOfTheOntologyAffectsWhatRestsOnIt(t *testing.T) {
+	rt := layered(t)
+	for _, c := range []struct {
+		from runtime.Ref
+		want string
+	}{
+		{runtime.Ref{Kind: semantic.KindRelationType, ID: "RT-about"}, "relation R1"},
+		{runtime.Ref{Kind: semantic.KindDomain, ID: "D-pay"}, "node N1"},
+	} {
+		im, err := rt.Impact(ctx, []runtime.Ref{c.from})
+		must(t, err)
+		var got []string
+		for _, a := range im.Affected {
+			got = append(got, string(a.Kind)+" "+a.ID)
+		}
+		if !slices.Contains(got, c.want) {
+			t.Errorf("impact of %v: %v, want %s", c.from, got, c.want)
+		}
+	}
+}

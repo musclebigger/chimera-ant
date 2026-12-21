@@ -13,7 +13,7 @@
 
 - 建语义域：`{"op":"domain","id":"D-...","name":"...","definition":"这个域容纳什么"}`
 - 提出概念：`{"op":"concept","id":"C-...","domain":"D-...","name":"...","definition":"...","evidence":["..."]}`，概念属于一个语义域
-- 定义关系类型：`{"op":"relation_type","id":"...","name":"...","definition":"..."}`，关系要用已定义的类型，没有现成的 supports、contradicts 之类，要先定义
+- 定义关系类型：`{"op":"relation_type","id":"...","name":"...","definition":"...","propagates":false}`，关系要用已定义的类型，没有现成的 supports、contradicts 之类，要先定义。`propagates` 写 true 表示 From 变了 To 也要重新验证（推导、定义一类：To 是由 From 得出的）；只是相关、提到、相似的写 false，否则一处来源变化会扩散到不相干的对象
 - 把候选节点加进语义域：`{"op":"node","id":"N-03","domain":"D-..."}`。归类时会自动把候选节点加进概念所在的域，所以一般先归类即可
 - 归类：`{"op":"classify","node":"N-03","concept":"C-...","uncertainty":"..."}`，节点只能归到它所在语义域的概念下
 - 归并同一实体：`{"op":"merge","id":"E-...","nodes":["N-05","N-06"],"statement":"统一实体是什么","reason":"...","evidence":["..."]}`。只有多项独立证据表明是同一个真实实体时才归并；会新建统一实体节点，原节点和它们的来源都保留在它名下，之后的关系要连到统一实体上

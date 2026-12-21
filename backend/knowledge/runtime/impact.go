@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -87,14 +88,16 @@ func walk(r Reader, queue []step, seen map[Ref]bool) ([]Affected, error) {
 	return all, nil
 }
 
-// dependents are the objects that depend on an object: the evidence read from
-// a data source; what evidence, or a link, is linked to; the relations and
+// dependents are the objects that depend on an object: what rests on a
+// domain, a concept or a relation type; the evidence read from a data source; what evidence, or a link, is linked to; the relations and
 // indexes resting on a node, the syntheses drawn from it, merged or not, and
 // the node it was merged into; the To of a relation of a type that
 // propagates.
 func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
+	case semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType:
+		return r.Referrers(ref.Kind, ref.ID)
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
 		if err != nil {
@@ -173,8 +176,10 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 // source, the evidence the change touches, to be verified again, and the
 // objects resting on that evidence, rechecked.
 func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
+	// A change named or not is told alike: an update.
+	op.Change = cmp.Or(op.Change, semantic.Updated)
 	switch op.Change {
-	case "", semantic.Updated, semantic.Gone:
+	case semantic.Updated, semantic.Gone:
 	case semantic.Corrected:
 		if len(op.Locations) == 0 || len(op.Fields) > 0 {
 			return fmt.Errorf("%w: a correction of a source names its records or places, and only them", semantic.ErrInvalid)
@@ -257,7 +262,7 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 // the version it is now of, and whether older versions can be read. A change
 // is identified by its operation, which this may tell alike for two.
 func sourceCause(op semantic.UpdateSource) string {
-	cause := fmt.Sprintf("source %s %s", op.Source, sourceChange(op.Change))
+	cause := fmt.Sprintf("source %s %s", op.Source, op.Change)
 	if len(op.Fields) > 0 {
 		cause += " fields " + strings.Join(op.Fields, ", ")
 	}
@@ -271,13 +276,6 @@ func sourceCause(op semantic.UpdateSource) string {
 	return cause
 }
 
-func sourceChange(c semantic.SourceChange) semantic.SourceChange {
-	if c == "" {
-		return semantic.Updated
-	}
-	return c
-}
-
 // recheck rechecks what the changed objects affect, for cause.
 func recheck(tx Tx, changed []Ref, cause string, at semantic.Stamp) error {
 	all, err := affected(tx, changed)
@@ -287,21 +285,50 @@ func recheck(tx Tx, changed []Ref, cause string, at semantic.Stamp) error {
 	return reopen(tx, all, cause, at)
 }
 
-// linked rechecks what evidence to be verified again was linked to, and what
-// depends on it: the change that touched the evidence could not reach it
-// before.
-func linked(tx Tx, l *semantic.EvidenceLink, at semantic.Stamp) error {
-	from, to := Ref{semantic.KindEvidence, l.Evidence}, Ref{semantic.KindNode, l.Node}
-	if l.Node == "" {
-		to = Ref{semantic.KindRelation, l.Relation}
+// depend takes in that by comes to depend on the objects on: for each that
+// waits to be verified again, as it did before, by and what depends on it are
+// rechecked, which the change that affected it could not reach before.
+func depend(tx Tx, by Ref, on []Ref, at semantic.Stamp) error {
+	var waits []Ref
+	for _, o := range on {
+		w, err := waiting(tx, o)
+		if err != nil {
+			return err
+		}
+		if w {
+			waits = append(waits, o)
+		}
 	}
-	path := []Ref{from, to}
-	rest, err := walk(tx, []step{{to, path}}, map[Ref]bool{from: true, to: true})
-	if err != nil {
-		return err
+	for _, o := range waits {
+		path := []Ref{o, by}
+		rest, err := walk(tx, []step{{by, path}}, map[Ref]bool{o: true, by: true})
+		if err != nil {
+			return err
+		}
+		all := append([]Affected{{Ref: by, Direct: true, Path: path}}, rest...)
+		cause := fmt.Sprintf("%s %s, waiting to be verified again, now depended on by %s %s", o.Kind, o.ID, by.Kind, by.ID)
+		if err := reopen(tx, all, cause, at); err != nil {
+			return err
+		}
 	}
-	all := append([]Affected{{Ref: to, Direct: true, Path: path}}, rest...)
-	return reopen(tx, all, fmt.Sprintf("evidence %s, to be verified again, linked by %s", l.Evidence, l.ID), at)
+	return nil
+}
+
+// waiting reports whether an object waits to be verified again: evidence to
+// be verified again, or an object rechecked and not yet resolved.
+func waiting(r Reader, ref Ref) (bool, error) {
+	if ref.Kind == semantic.KindEvidence {
+		e, err := r.Evidence(ref.ID)
+		return err == nil && e.Validity == semantic.Pending, err
+	}
+	switch rc, err := r.Recheck(semantic.RecheckID(ref.Kind, ref.ID)); {
+	case IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	default:
+		return rc.State == semantic.Open, nil
+	}
 }
 
 // reopen rechecks the objects affected, for cause.
