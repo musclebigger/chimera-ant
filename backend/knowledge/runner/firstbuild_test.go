@@ -1,0 +1,205 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// builds is a scripted Knowledge Runtime for the gate: the tasks whose work
+// is kept, what is wrong with the layer a run left, and the builds kept.
+type builds struct {
+	mu       sync.Mutex
+	kept     map[string]Build
+	saves    int
+	work     map[string]bool
+	problems []string
+}
+
+func (s *builds) LoadBuild(_ context.Context, evaluation string) (Build, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.kept[evaluation]
+	return b, ok, nil
+}
+
+func (s *builds) SaveBuild(_ context.Context, b Build) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b.Revision != s.kept[b.Evaluation].Revision+1 {
+		return fmt.Errorf("build %s revision %d: %w", b.Evaluation, b.Revision, ErrStaleBuild)
+	}
+	if s.kept == nil {
+		s.kept = map[string]Build{}
+	}
+	s.kept[b.Evaluation] = b
+	s.saves++
+	return nil
+}
+
+func (s *builds) Unkept(_ context.Context, tasks []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(tasks), func(task string) bool { return s.work[task] }), nil
+}
+
+func (s *builds) FirstScope(_ context.Context, tasks []string) (Scope, error) {
+	var sc Scope
+	for _, task := range tasks {
+		sc.Items = append(sc.Items, item(task+"/c1", "new"))
+	}
+	return sc, nil
+}
+
+func (s *builds) Usable(_ context.Context, run string, tasks []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.problems), nil
+}
+
+func (s *builds) accept(task string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.work == nil {
+		s.work = map[string]bool{}
+	}
+	s.work[task] = true
+}
+
+// TestTheSecondRoundWaitsForTheFirstBuild: the build waits for the tasks the
+// first round dispatched, and only those, rework not counted again; it starts
+// once all their work is kept, runs once however often and however many at
+// once it is advanced, and releases the second round with a usable layer.
+func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	s := &space{}
+	bs := &builds{}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T3", "T1", "T2", "T1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1", "T2", "T3"}); err != nil {
+		t.Errorf("confirming the same tasks again: %v", err)
+	}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1", "T2", "T3", "T4"}); !errors.Is(err, ErrOtherTasks) {
+		t.Errorf("confirming other tasks: %v", err)
+	}
+	bs.accept("T1")
+	bs.accept("T1") // reworked
+	bs.accept("T2")
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildWaiting || b.Released() || len(b.Problems) != 1 || !strings.Contains(b.Problems[0], "T3") {
+		t.Fatalf("with T3's work not kept: %+v, %v", b, err)
+	}
+	if len(s.scopes) != 0 {
+		t.Fatal("the build started before the first round's work was kept")
+	}
+	bs.accept("T3")
+	bs.accept("T9") // never dispatched in the first round: not waited for, not organized
+	var wg sync.WaitGroup
+	results := make([]Build, 5)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], _ = g.Advance(ctx, "E1")
+		}()
+	}
+	wg.Wait()
+	if len(s.scopes) != 1 || len(s.scopes[0].Items) != 3 {
+		t.Fatalf("the build ran %d times, over %+v; want once, over the three tasks", len(s.scopes), s.scopes)
+	}
+	b, err = g.Advance(ctx, "E1")
+	if err != nil || !b.Released() || b.Version != "v4" || b.Attempt != 1 || b.Run != "first-build/E1/1" {
+		t.Fatalf("after the build: %+v, %v", b, err)
+	}
+	if len(s.scopes) != 1 {
+		t.Error("advancing a ready build ran it again")
+	}
+	if other, err := g.Dispatched(ctx, "E2", []string{"T1"}); err != nil || other.State != BuildWaiting {
+		t.Errorf("another Evaluation's build: %+v, %v", other, err)
+	}
+}
+
+// TestAFirstBuildThatLeavesNoUsableLayerFails: a build whose run ends
+// without a usable layer, or is stopped by a failure, fails, saying why, and
+// does not release the second round; tried again, it runs as a run of its
+// own, and releases it once the layer is usable.
+func TestAFirstBuildThatLeavesNoUsableLayerFails(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{outcomes: []Outcome{{Version: "v2"}, {Version: "v3", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	s := &space{}
+	bs := &builds{problems: []string{"no concept is in effect"}}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	bs.accept("T1")
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || b.Released() || !slices.Equal(b.Problems, []string{"no concept is in effect"}) {
+		t.Fatalf("a build leaving no usable layer: %+v, %v", b, err)
+	}
+	if again, _ := g.Advance(ctx, "E1"); again.State != BuildFailed || len(s.scopes) != 1 {
+		t.Errorf("advancing a failed build: %+v, ran %d times", again, len(s.scopes))
+	}
+	bs.problems = nil
+	b, err = g.Retry(ctx, "E1")
+	if err != nil || !b.Released() || b.Attempt != 2 || b.Run != "first-build/E1/2" || b.Version != "v3" {
+		t.Fatalf("tried again: %+v, %v", b, err)
+	}
+	if _, err := g.Retry(ctx, "E1"); err == nil {
+		t.Error("trying a ready build again")
+	}
+
+	k = &knowledge{failOut: errors.New("the database is gone")}
+	bs = &builds{work: map[string]bool{"T1": true}}
+	g = &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err = g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || len(b.Problems) == 0 || !strings.Contains(b.Problems[0], string(Failed)) {
+		t.Errorf("a build whose run failed: %+v, %v", b, err)
+	}
+}
+
+// TestAFirstBuildIsTakenUpAfterARestart: a build left building by a restart
+// is taken up by the next advance: the run it left is ended as abandoned,
+// and the build fails, to be tried again, rather than run twice at once.
+func TestAFirstBuildIsTakenUpAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{}
+	bs := &builds{work: map[string]bool{"T1": true}}
+	before := &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	if _, err := before.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _, _ := bs.LoadBuild(ctx, "E1")
+	if err := before.attempt(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+	// The attempt began its run and kept it running, then the service
+	// stopped.
+	gen, err := k.Begin(ctx, b.Run)
+	must(t, err)
+	must(t, k.SaveRun(ctx, RunRecord{ID: b.Run, Generation: gen, Revision: 1, Budget: budget, Started: t0, State: Running, Layers: []Layer{{Number: 1, Scope: scope(item("T1/c1", "new"))}}}))
+
+	s := &space{}
+	after := &Gate{Runner: newRunner(k, s), Builds: bs}
+	b, err = after.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], string(Abandoned)) || len(s.scopes) != 0 {
+		t.Fatalf("taken up after a restart: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

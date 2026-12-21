@@ -1,0 +1,243 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// The first build of the semantic layer (#9). Once every task the first
+// round of an Evaluation actually dispatched is accepted and its work kept,
+// Knowledge Runner runs the first Semantic Run over that work; Task Agents go
+// on to the second round only once it left a semantic layer usable to ask
+// of. It is the one time the main line waits for organization: after it,
+// organizing goes on beside the main line (#10).
+//
+// Task Agents say which tasks the first round dispatched, and accept them;
+// Knowledge Runtime keeps the work, tells whether the work of each task is
+// kept, and whether the layer a run left is usable. The gate only coordinates:
+// it starts the build once, whatever is notified how often, takes it up after
+// a restart, and releases the second round, or says why not.
+
+// BuildState is where the first build of an Evaluation stands.
+type BuildState string
+
+const (
+	// BuildWaiting: the first round's work is not all accepted and kept yet.
+	BuildWaiting BuildState = "waiting"
+	// BuildRunning: the first build's Semantic Run is going on.
+	BuildRunning BuildState = "building"
+	// BuildReady: the build left a usable semantic layer, at Version; the
+	// second round may go on, and organizing is beside the main line now.
+	BuildReady BuildState = "ready"
+	// BuildFailed: the build ended without a usable layer, for Problems; it
+	// may be tried again.
+	BuildFailed BuildState = "failed"
+)
+
+// Build is the first build of an Evaluation's semantic layer: the first
+// round's tasks it waits for, where it stands, the attempts at it and the
+// Semantic Run of the latest, the version it released, and what keeps it
+// from being released.
+type Build struct {
+	Evaluation string
+	Tasks      []string
+	State      BuildState
+	Attempt    int    `json:",omitempty"`
+	Run        string `json:",omitempty"`
+	Version    string `json:",omitempty"`
+	// Problems say why the build failed, or, for one waiting, which tasks'
+	// work is not kept yet.
+	Problems []string `json:",omitempty"`
+	// Revision orders the build's records: each kept is one higher.
+	Revision int
+	Updated  time.Time
+}
+
+// Released reports whether the second round may go on.
+func (b Build) Released() bool { return b.State == BuildReady }
+
+// Builds is what the gate needs of Knowledge Runtime.
+type Builds interface {
+	// LoadBuild returns the build kept for the Evaluation, and whether there
+	// is one.
+	LoadBuild(ctx context.Context, evaluation string) (Build, bool, error)
+	// SaveBuild keeps b if it is the next revision of the build kept, or
+	// the first of one never kept; otherwise it fails with an error that
+	// wraps ErrStaleBuild.
+	SaveBuild(ctx context.Context, b Build) error
+	// Unkept returns those of the tasks no accepted work of which is kept.
+	Unkept(ctx context.Context, tasks []string) ([]string, error)
+	// FirstScope returns what the first build organizes: the candidates of
+	// the tasks' work.
+	FirstScope(ctx context.Context, tasks []string) (Scope, error)
+	// Usable returns what keeps the semantic layer the run left from being
+	// usable to ask of, of the tasks' work; none, if it is.
+	Usable(ctx context.Context, run string, tasks []string) ([]string, error)
+}
+
+// ErrStaleBuild is wrapped by the error of Builds.SaveBuild given a record
+// that is not the next revision of the build kept.
+var ErrStaleBuild = errors.New("runner: the build was changed meanwhile")
+
+// ErrOtherTasks is wrapped by the error of confirming, for a first round
+// confirmed already, other tasks.
+var ErrOtherTasks = errors.New("runner: the first round was confirmed with other tasks")
+
+// Gate holds an Evaluation's second round until its first build is done.
+type Gate struct {
+	Runner *Runner
+	Builds Builds
+	// Now tells the time; nil means time.Now.
+	Now func() time.Time
+}
+
+func (g *Gate) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+// Dispatched records the tasks the first round of the Evaluation actually
+// dispatched, as Task Agents confirm them: the build waits for these, no
+// others; a task's rework is the task. Confirming the same again changes
+// nothing; other tasks are refused with an error that wraps ErrOtherTasks.
+func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string) (Build, error) {
+	tasks = slices.Compact(slices.Sorted(slices.Values(tasks)))
+	if evaluation == "" || len(tasks) == 0 || tasks[0] == "" {
+		return Build{}, errors.New("runner: a first round names its Evaluation and the tasks it dispatched")
+	}
+	for {
+		b, ok, err := g.Builds.LoadBuild(ctx, evaluation)
+		switch {
+		case err != nil:
+			return Build{}, err
+		case ok && slices.Equal(b.Tasks, tasks):
+			return b, nil
+		case ok:
+			return b, fmt.Errorf("%w: %s dispatched %v", ErrOtherTasks, evaluation, b.Tasks)
+		}
+		b = Build{Evaluation: evaluation, Tasks: tasks, State: BuildWaiting}
+		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
+			return b, err
+		}
+	}
+}
+
+// Advance takes the Evaluation's first build as far as it goes now, and
+// returns where it stands; Task Agents call it as tasks are accepted, and
+// whenever they would go on to the second round. Waiting, it starts the build
+// once the work of every task dispatched is kept; building, it takes up the
+// build left by a restart, or leaves it to the attempt going on; ready or
+// failed, it returns the build as it is. However often it is called, and by
+// how many at once, each attempt runs once.
+func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
+	for {
+		b, err := g.load(ctx, evaluation)
+		if err != nil {
+			return Build{}, err
+		}
+		switch b.State {
+		case BuildRunning:
+			return g.build(ctx, b)
+		case BuildWaiting:
+			unkept, err := g.Builds.Unkept(ctx, b.Tasks)
+			if err != nil {
+				return b, err
+			}
+			if len(unkept) > 0 {
+				b.Problems = nil
+				for _, task := range unkept {
+					b.Problems = append(b.Problems, "no accepted work of task "+task+" is kept yet")
+				}
+				return b, nil
+			}
+			if err := g.attempt(ctx, &b); errors.Is(err, ErrStaleBuild) {
+				continue
+			} else if err != nil {
+				return b, err
+			}
+			return g.build(ctx, b)
+		default:
+			return b, nil
+		}
+	}
+}
+
+// Retry tries a failed first build again, as a Semantic Run of its own.
+func (g *Gate) Retry(ctx context.Context, evaluation string) (Build, error) {
+	b, err := g.load(ctx, evaluation)
+	if err != nil {
+		return Build{}, err
+	}
+	if b.State != BuildFailed {
+		return b, fmt.Errorf("runner: the first build of %s is %s, not failed", evaluation, b.State)
+	}
+	if err := g.attempt(ctx, &b); err != nil {
+		return b, err
+	}
+	return g.build(ctx, b)
+}
+
+func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
+	b, ok, err := g.Builds.LoadBuild(ctx, evaluation)
+	if err == nil && !ok {
+		err = fmt.Errorf("runner: no first round of %s was dispatched", evaluation)
+	}
+	return b, err
+}
+
+// attempt makes b the next attempt at the build, and keeps it.
+func (g *Gate) attempt(ctx context.Context, b *Build) error {
+	b.State, b.Attempt, b.Problems = BuildRunning, b.Attempt+1, nil
+	b.Run = fmt.Sprintf("first-build/%s/%d", b.Evaluation, b.Attempt)
+	return g.keep(ctx, b)
+}
+
+// build runs b's attempt, or takes it up, and keeps how it ended.
+func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
+	scope, err := g.Builds.FirstScope(ctx, b.Tasks)
+	if err != nil {
+		return b, err
+	}
+	run, err := g.Runner.Start(ctx, b.Run, scope)
+	switch {
+	case errors.Is(err, ErrActive):
+		return b, nil
+	case err != nil:
+		// It stays building: advancing it again takes it up.
+		return b, err
+	}
+	problems, err := g.Builds.Usable(ctx, b.Run, b.Tasks)
+	if err != nil {
+		return b, err
+	}
+	if e := run.Exit(); slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason) {
+		problems = append([]string{fmt.Sprintf("the run was forced to stop, %s: %s", e.Reason, e.Detail)}, problems...)
+	}
+	b.State, b.Problems = BuildFailed, problems
+	if len(problems) == 0 {
+		b.State, b.Version = BuildReady, run.Exit().Version
+	}
+	if err := g.keep(ctx, &b); errors.Is(err, ErrStaleBuild) {
+		// Another took it up meanwhile, and kept how it ended.
+		return g.load(ctx, b.Evaluation)
+	} else if err != nil {
+		return b, err
+	}
+	return b, nil
+}
+
+// keep keeps b as its next revision.
+func (g *Gate) keep(ctx context.Context, b *Build) error {
+	b.Revision++
+	b.Updated = g.now()
+	if err := g.Builds.SaveBuild(ctx, *b); err != nil {
+		b.Revision--
+		return err
+	}
+	return nil
+}

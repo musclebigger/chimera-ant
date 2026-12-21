@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-22'
-export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针、issue-19 分支上的客观事实接口'
+export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针、issue-19 分支上的客观事实接口、issue-9 分支上的首次构建'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -165,7 +165,7 @@ const objectProgress = {
     ['派发', [
       ['判断是否派发、派几个，不超过空闲 Worker 数', 'todo', ''],
       ['隔离派发，一个 Worker 一题，并发执行', 'todo', ''],
-      ['等首次构建完成再进入第 2 轮', 'todo', ''],
+      ['等首次构建完成再进入第 2 轮', 'partial', 'Knowledge Runner 的 Gate 只在首次构建留下可用语义层后放行（#9）；Task Agents 调用它确认首轮任务、在进入第 2 轮前询问，还没有正式组装'],
     ]],
     ['验收与追踪', [
       ['逐份验收工作总结', 'todo', ''],
@@ -175,7 +175,7 @@ const objectProgress = {
   ],
   39: [
     ['触发', [
-      ['首次构建：第 1 轮全部验收写入后，主线等待', 'todo', ''],
+      ['首次构建：第 1 轮全部验收写入后，主线等待', 'done', '#9，Knowledge Runner 的 Gate'],
       ['定时旁路整理', 'todo', ''],
       ['新增节点达量触发', 'todo', ''],
       ['单次整理上限', 'todo', ''],
@@ -305,7 +305,7 @@ export const extraObjects = {}
 
 objectProgress[62] = [
   ['外层调度', [
-    ['首次构建触发：首轮验收完成、Work 已持久化后触发', 'todo', '#9'],
+    ['首次构建触发：首轮验收完成、Work 已持久化后触发', 'done', '#9，Gate：只等首轮实际派发的任务，按 Evaluation 持久化状态，重复通知只构建一次，按最低可用语义状态放行，失败写明原因可重试'],
     ['旁路整理：定时或达量触发，合并重复触发', 'todo', '#10'],
     ['人工纠正：语义 Agent 运行中随最新版本嵌入；非运行时作为触发事件', 'partial', '运行中的纠正随最新版本被读到（#8、#13）；非运行时作为触发事件在 #10'],
   ]],
@@ -450,6 +450,7 @@ export const sediment = {
       ['被打断的层要把交给它的对象全部留下：3 轮的预算在第一波就用完，接收变更的那一轮被截掉，0 条生效。Runner 按退出规则留下了全部 13 个对象，供以后的运行接着做。如果只留下「它影响到的」，这 13 个节点就丢了。', krRoundsRun],
       ['留下的范围真的接得上：被 3 轮预算打断的运行留下 13 个节点，Resume 开的新运行从这 13 个开始，3 层、16 轮、87 万 token 后以「等待」结束，记录里连着前一次运行。接续不需要重新扫描语义层。', krResumeRun],
       ['资源大头在核对证据，不在语义判断：一次运行里成员调用 taskenv 120 次（查询 100 次）。#8 的预算除了轮次、时间和 token，计算预算还应当包括任务包的查询次数。', krRun],
+      ['Agent 结束不等于语义层可用，Runner 的「完成」也不等于：首次构建的一次真实运行 57 秒、2 层就以完成结束，分类成员建了 3 个域、7 个概念并归类了全部 13 个节点，但没有人做抽象，语义层没有索引；Gate 按最低可用语义状态拒绝放行，写明「没有索引组织语义层」。缺的组织要由语义层的状态要出来：替身原来只对未分类节点和跨概念关系发信号，加上「没有索引组织的节点」之后，重跑时第 2 层就把它交给抽象，成员建了 4 个索引，3 层用完时语义层已可用，在 v64 放行。', '2026-12-22 #9 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerReleasesTheSecondRound/20261222-020226 与 20261222-020518'],
       ['Token 预算要按百万级来设，并且要能在层中途停下：13 个候选节点的一次运行用了 214 万 token（4 层、28 轮），第 1 层就占 120 万，其中多数是缓存读取。10 万 token 的预算在第一波的 3 轮里就被超过（用了 22 万），语义空间立即取消协作，13 个对象全部留给以后。如果只在层与层之间检查，超出会大得多。', krRun2 + '；' + krTokensRun],
     ],
   },
@@ -559,7 +560,7 @@ const relationProgress = {
   56: ['todo', '', 'Producer 提交 Skills，人决定是否产出可移植包。'],
   59: ['partial', '探针的事件契约和入口已有（#15）。', '行为追踪界面发送事件。'],
   61: ['partial', '探针的事件契约和入口已有（#15）。', 'KCP 界面发送事件（#12、#17）。'],
-  68: ['todo', '', '首轮完成后触发首次构建，之后定时或达量触发旁路整理。'],
+  68: ['partial', '首轮实际派发的任务都验收写入后，Knowledge Runner 触发首次构建，只构建一次（#9）。', '之后定时或达量触发旁路整理（#10）。'],
   70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Knowledge 接口的正式实现：Runtime 已给出 Index 的状态和开着的未解决事项（#4），testbed 替身把它们作为信号交给 Runner。'],
   64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],
   65: ['partial', '实际 Diff 可按版本、Run、对象读取（#18）；testbed 里经 Knowledge Runner 交给语义空间。', 'Semantic Agents 正式组装后直接消费。'],

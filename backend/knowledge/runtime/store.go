@@ -27,6 +27,10 @@ type Store interface {
 // semantic.ErrNotFound for an ID it does not hold.
 type Reader interface {
 	Work(id string) (*production.Work, error)
+	// WorksFor returns the work written for the task, in order.
+	WorksFor(task string) ([]*production.Work, error)
+	// Organized reports whether a node was made of the candidate.
+	Organized(candidate semantic.Source) (bool, error)
 	Domain(id string) (*semantic.Domain, error)
 	Concept(id string) (*semantic.Concept, error)
 	RelationType(id string) (*semantic.RelationType, error)
@@ -92,6 +96,8 @@ type Reader interface {
 	// Runs returns the records of the runs in a state, or of all if state
 	// is empty, in the order they started.
 	Runs(state runner.State) ([]*runner.RunRecord, error)
+	// Build returns the first build kept for the Evaluation.
+	Build(evaluation string) (*runner.Build, error)
 }
 
 // Tx reads and writes the objects in a transaction.
@@ -112,6 +118,8 @@ type Tx interface {
 	NextGeneration(run string) (int64, error)
 	// KeepRun keeps a run's record, in place of the one kept.
 	KeepRun(rec runner.RunRecord) error
+	// KeepBuild keeps an Evaluation's first build, in place of the one kept.
+	KeepBuild(b runner.Build) error
 }
 
 // Ref names an object.

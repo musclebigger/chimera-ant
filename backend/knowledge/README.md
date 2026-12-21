@@ -127,6 +127,16 @@ Semantic Change Log 记录语义层怎么变化，它本身不是语义知识：
 
 `Run` 是聚合对象：状态只能通过 `OnIdle`、`Interrupt` 改变，状态不允许的迁移被拒绝；它只做判断，不碰 IO。`Runner` 执行 Run 的决定，每一步之后把 `RunRecord` 交给 Runtime 保存；`RestoreRun` 从记录接着走。Runner 需要的 Runtime 能力（`Knowledge`）和语义空间（`Space`）是它自己声明的接口；语义空间由 [agents/semanticagents](../agents/semanticagents/) 实现。
 
+## 首次构建（#9）
+
+首次构建是 Evaluation 唯一一次让主线等语义组织的地方：第 1 轮实际派发的任务都验收、Work 都写入后，Knowledge Runner 运行首次构建；只有它留下可以问数的语义层，Task Agents 才能进入第 2 轮。之后的整理都是旁路（#10）。
+
+- **等哪些任务**：`Gate.Dispatched` 记下 Task Agents 确认的首轮实际派发的任务（没派发的 Worker 不算）；返工属于原任务，不重复计数。同一 Evaluation 再确认同一组任务不改变什么，确认另一组被拒（`ErrOtherTasks`）。
+- **何时构建**：Task Agents 在任务验收后、以及要进入第 2 轮前调用 `Gate.Advance`。Knowledge Runtime 告诉它哪些任务还没有写入的 Work（`Unkept`，Work 只在验收后才能写入），都写入了就开始构建；没写完时返回 `waiting`，并说明在等哪些任务。
+- **只构建一次**：状态（`waiting`、`building`、`ready`、`failed`）按 Evaluation 存在 Knowledge Runtime 里，每次保存是下一个修订号（`SaveBuild` 按修订号比较后写入，不是下一个就拒绝）。重复通知、多方同时调用都只有一方把它从 `waiting` 改成 `building` 并运行；每次尝试是一个自己的 Semantic Run（`first-build/<Evaluation>/<第几次>`），沿用 Runner 的幂等：同一 Runner 里正在运行就不再启动，重启后发现停在运行中的，收尾为 `Abandoned`。
+- **放行条件**：Agent 结束不等于语义层可用。运行结束后由 Knowledge Runtime 判断（`Usable`）：有生效的概念、首轮每个候选节点都组织成了节点、有活跃的索引、这次运行提交过版本并留下 Diff；引用完整性在每次提交时已经校验。满足才是 `ready`，带上放行的语义版本；资源用完的运行也按这些条件判断。
+- **失败与恢复**：不满足、或运行因失败、取消、遗留被强制退出，就是 `failed`，写明原因，不放行，也不会无限等待；`Gate.Retry` 另起一次运行重试。失败不代表 Knowledge Runner 能结束 Evaluation，那归 Task Agents。不同 Evaluation 的首次构建互不影响。
+
 ## 依赖
 
 ```
