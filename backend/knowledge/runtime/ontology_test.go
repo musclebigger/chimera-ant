@@ -228,8 +228,14 @@ func TestTheOntologyIsCarriedAsAPackage(t *testing.T) {
 	if p.Source != "fuwalls-dabstep" || p.Number != 2 || len(p.Domains) != 1 || len(p.Concepts) != 1 || len(p.RelationTypes) != 2 {
 		t.Fatalf("package %+v", p)
 	}
-	if c := p.Concepts[0]; c.ID != "C-merchant" || !slices.Equal(c.Aliases, []string{"vendor"}) || c.Version != 1 || c.Domain != "D-pay" {
+	if c := p.Concepts[0]; c.ID != "C-merchant" || !slices.Equal(c.Aliases, []string{"vendor"}) || c.Version != 1 || c.Domain != "D-pay" || c.Source != "run-1" {
 		t.Errorf("the merchant packaged %+v", c)
+	}
+	apply(t, rt, agents, semantic.DefineRelationType{ID: "RT-defines", Name: "defines", Definition: "x", Source: "package:earlier@v2"})
+	p, err = rt.ExportOntology(ctx, "fuwalls-dabstep")
+	must(t, err)
+	if i := slices.IndexFunc(p.RelationTypes, func(t semantic.PackagedRelationType) bool { return t.ID == "RT-defines" }); i < 0 || p.RelationTypes[i].Source != "package:earlier@v2" {
+		t.Errorf("relation types packaged %+v", p.RelationTypes)
 	}
 }
 

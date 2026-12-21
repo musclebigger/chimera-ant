@@ -34,7 +34,8 @@ type PackagedConcept struct {
 // members take part in it, so that what the concept allows is told whole.
 type PackagedRelationType struct {
 	ID, Name, Definition string
-	Propagates           bool `json:",omitempty"`
-	Deprecated           bool `json:",omitempty"`
+	Propagates           bool   `json:",omitempty"`
+	Source               string `json:",omitempty"`
+	Deprecated           bool   `json:",omitempty"`
 	Version              int
 }

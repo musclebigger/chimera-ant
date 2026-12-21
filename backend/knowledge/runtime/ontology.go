@@ -163,7 +163,7 @@ func (rt *Runtime) ExportOntology(ctx context.Context, source string) (semantic.
 	for _, t := range o.RelationTypes {
 		if t.Live() && (t.Deprecated == nil || said[t.ID]) {
 			p.RelationTypes = append(p.RelationTypes, semantic.PackagedRelationType{ID: t.ID, Name: t.Name, Definition: t.Definition,
-				Propagates: t.Propagates, Deprecated: t.Deprecated != nil, Version: t.Version})
+				Propagates: t.Propagates, Source: t.Source, Deprecated: t.Deprecated != nil, Version: t.Version})
 		}
 	}
 	err = rt.store.Snapshot(ctx, o.Version, func(snap Snapshot) error {
