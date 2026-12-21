@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -445,4 +446,81 @@ func TestChangesAreToldApartByWhatTheyName(t *testing.T) {
 	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
 		t.Errorf("E1 after a correction of its record %+v", e)
 	}
+}
+
+// TestLostEvidenceDoesNotHoldAgainWithItsVersion: evidence whose field is
+// gone does not hold again because its source is back at the version it was
+// read from.
+func TestLostEvidenceDoesNotHoldAgainWithItsVersion(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Gone, Fields: []string{"mcc"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12"})
+	if e := evidence(t, rt, "E1"); e.Validity == semantic.Valid {
+		t.Errorf("E1, from a field gone, with its source back at its version %+v", e)
+	}
+}
+
+// TestAChangeReachesThroughAMergedSynthesis: a synthesis drawn from an
+// affected node, since merged into another, and that other are affected.
+func TestAChangeReachesThroughAMergedSynthesis(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "S2", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the busiest merchant is a gym, again", DerivedFrom: []string{"N1", "N2"}},
+		semantic.MergeNodes{Into: "S1", Nodes: []string{"S2"}})
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindEvidence, ID: "E1"}})
+	must(t, err)
+	var got []string
+	for _, a := range im.Affected {
+		got = append(got, string(a.Kind)+" "+a.ID)
+	}
+	if !slices.Contains(got, "node S2") || !slices.Contains(got, "node S1") {
+		t.Errorf("impact of E1: %v", got)
+	}
+}
+
+// TestEvidenceRecordedAfterACorrectionOfItsVersionIsToBeVerified: evidence
+// recorded after its record was corrected, the source keeping its version,
+// is to be verified again.
+func TestEvidenceRecordedAfterACorrectionOfItsVersionIsToBeVerified(t *testing.T) {
+	rt := withManual(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("evidence recorded after its record was corrected %+v", e)
+	}
+}
+
+// TestEveryImpactKeepsItsPath: two changes told alike, one touching E1 and
+// the other E2, affect S1 along both.
+func TestEveryImpactKeepsItsPath(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1", "y, psp_reference=2"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1, y", "psp_reference=2"}})
+	s1 := rechecks(t, rt)["node:S1"]
+	if s1 == nil || s1.Causes[0] != s1.Causes[len(s1.Causes)-1] {
+		t.Fatalf("S1's recheck %+v: want two impacts told alike", s1)
+	}
+	if want := [][]string{{"evidence E1", "node N1", "node S1"}, {"evidence E2", "node N2", "node S1"}}; !reflect.DeepEqual(s1.Paths, want) {
+		t.Errorf("S1's paths %v, want %v", s1.Paths, want)
+	}
+}
+
+// TestAnUpdateOfTheSameVersionKeepsACorrectionToBeVerified: a correction of
+// a record, the source keeping its version, is not undone by the source
+// being said, again, to be of that version.
+func TestAnUpdateOfTheSameVersionKeepsACorrectionToBeVerified(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Historical: true})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1, its record corrected, with its source said again to be of its version %+v", e)
+	}
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
+	read(t, rt, func(r runtime.Reader) error {
+		d, err := r.DataSource("payments")
+		if err == nil && len(d.CorrectedLocations) != 0 {
+			t.Errorf("payments, of another version, still corrected at %v", d.CorrectedLocations)
+		}
+		return err
+	})
 }

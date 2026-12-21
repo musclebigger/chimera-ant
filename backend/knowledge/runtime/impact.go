@@ -79,9 +79,11 @@ func affected(r Reader, changed []Ref) ([]Affected, error) {
 	return all, nil
 }
 
-// dependents are the live objects that depend on an object: the evidence read
-// from a data source; what evidence, or a link, is linked to; the relations, indexes and syntheses resting on a node, and the
-// node it was merged into; the To of a relation of a type that propagates.
+// dependents are the objects that depend on an object: the evidence read from
+// a data source; what evidence, or a link, is linked to; the relations and
+// indexes resting on a node, the syntheses drawn from it, merged or not, and
+// the node it was merged into; the To of a relation of a type that
+// propagates.
 func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
@@ -123,10 +125,18 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 			return nil, err
 		}
 		for _, x := range refs {
-			// A link is what the node rests on, not what rests on it.
-			if x.Kind != semantic.KindEvidenceLink {
+			// A link is what the node rests on, not what rests on it; a
+			// synthesis merged into another rests on it still, through it.
+			if x.Kind == semantic.KindRelation || x.Kind == semantic.KindIndex {
 				out = append(out, x)
 			}
+		}
+		drawn, err := r.Syntheses(ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range drawn {
+			out = append(out, Ref{semantic.KindNode, s})
 		}
 		n, err := r.Node(ref.ID)
 		if err != nil {
@@ -190,8 +200,11 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 		return nil
 	}
 	d.Tell(string(id), at)
-	if op.Change == semantic.Gone {
+	switch op.Change {
+	case semantic.Gone:
 		d.Lose(op.Fields, op.Locations, at)
+	case semantic.Corrected, semantic.Restructured:
+		d.Amend(op.Fields, op.Locations, at)
 	}
 	if known {
 		err = tx.Save(d)
@@ -209,14 +222,8 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	for _, e := range read {
 		was := *e
 		touches := e.Touched(op.Change, op.Fields, op.Locations)
-		switch {
-		case !touches:
-		case op.Change == semantic.Gone:
-			e.Lost(op.Version)
-		case op.Change == semantic.Corrected || op.Change == semantic.Restructured:
-			e.Corrected(op.Version)
-		default:
-			e.SourceChanged(op.Version, op.Historical)
+		if touches {
+			d.Settle(e)
 		}
 		// Whether the version it was read from can be read follows every
 		// change, touched or not; what was said to be gone stays gone.

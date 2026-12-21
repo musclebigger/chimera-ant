@@ -289,6 +289,10 @@ func (t *txn) ids(query string, args ...any) ([]string, error) {
 	return ids, rows.Err()
 }
 
+func (t *txn) Syntheses(node string) ([]string, error) {
+	return t.ids("SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified', 'merged')", node)
+}
+
 func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
 	ids, err := t.ids("SELECT id FROM nodes WHERE merged_into = ?", node)
 	if err != nil {

@@ -114,13 +114,11 @@ func NewEvidence(id string, source Source, field Field, typ SourceType, location
 // source was last said to be. Back at the version it was read from, the
 // evidence holds, readable; at a version it was not last said to be, it is to
 // be verified again; at the version it was last said to be, only whether the
-// version it was read from can be read may change. It reports whether the
-// evidence changed.
-func (e *Evidence) SourceChanged(version string, historical bool) bool {
+// version it was read from can be read may change.
+func (e *Evidence) SourceChanged(version string, historical bool) {
 	if !e.Live() {
-		return false
+		return
 	}
-	was := *e
 	access := Unavailable
 	if historical {
 		access = Available
@@ -133,7 +131,6 @@ func (e *Evidence) SourceChanged(version string, historical bool) bool {
 	default:
 		e.Access = access
 	}
-	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
 }
 
 // Readable takes in whether the version the evidence was read from can be
@@ -168,17 +165,15 @@ func (e *Evidence) Corrected(version string) {
 
 // Lost takes in that what the evidence says can no longer be read where it
 // was, its source being now of version: it is to be verified again, and
-// cannot be from where it was read. It reports whether the evidence changed.
-func (e *Evidence) Lost(version string) bool {
+// cannot be from where it was read.
+func (e *Evidence) Lost(version string) {
 	if !e.Live() {
-		return false
+		return
 	}
-	was := *e
 	e.Validity, e.Access = Pending, Unavailable
 	if version != e.SourceVersion {
 		e.SourceNow = version
 	}
-	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
 }
 
 // Touched reports whether a change of its source, as change says with the
@@ -250,6 +245,12 @@ type DataSource struct {
 	AllGone       bool     `json:",omitempty"`
 	GoneFields    []string `json:",omitempty"`
 	GoneLocations []string `json:",omitempty"`
+	// The places in CorrectedLocations were corrected, and the fields in
+	// RestructuredFields changed their shape, since the source was last of
+	// another version: evidence from them is to be verified again, recorded
+	// before or after.
+	CorrectedLocations []string `json:",omitempty"`
+	RestructuredFields []string `json:",omitempty"`
 	// Changes are the changes taken in since the source was last of
 	// another version, or said otherwise of its older versions, each once,
 	// as identified: a change told again is nothing new, while the same
@@ -282,10 +283,42 @@ func (d *DataSource) Update(version string, historical bool, at Stamp) error {
 	if err := required("the version of a data source", version); err != nil {
 		return err
 	}
+	if version != d.Version {
+		d.CorrectedLocations, d.RestructuredFields = nil, nil
+	}
 	if version != d.Version || historical != d.Historical {
 		d.Version, d.Historical, d.Changes, d.Updated = version, historical, nil, at
 	}
 	return nil
+}
+
+// Amend takes in that the places in locations were corrected, and the fields
+// in fields changed their shape, the source keeping its version.
+func (d *DataSource) Amend(fields, locations []string, at Stamp) {
+	for _, l := range locations {
+		if !slices.Contains(d.CorrectedLocations, l) {
+			d.CorrectedLocations, d.Updated = append(d.CorrectedLocations, l), at
+		}
+	}
+	for _, f := range fields {
+		if !slices.Contains(d.RestructuredFields, f) {
+			d.RestructuredFields, d.Updated = append(d.RestructuredFields, f), at
+		}
+	}
+}
+
+// Settle brings the evidence, read from the source, to what is known of the
+// source now: of its version, as historical says of older ones; what it says
+// gone, it stays to be verified again and cannot be; corrected or of a
+// changed shape, it stays to be verified again.
+func (d *DataSource) Settle(e *Evidence) {
+	e.SourceChanged(d.Version, d.Historical)
+	switch {
+	case d.Gone(e):
+		e.Lost(d.Version)
+	case slices.Contains(d.RestructuredFields, e.Field.Name) || e.at(d.CorrectedLocations):
+		e.Corrected(d.Version)
+	}
 }
 
 // Lose takes in that what fields and locations name, or all of the source

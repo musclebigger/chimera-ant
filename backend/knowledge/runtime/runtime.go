@@ -208,10 +208,7 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		// Its source may have been said to be of another version already.
 		switch d, err := tx.DataSource(op.Field.Source); {
 		case err == nil:
-			e.SourceChanged(d.Version, d.Historical)
-			if d.Gone(e) {
-				e.Lost(d.Version)
-			}
+			d.Settle(e)
 		case !IsNotFound(err):
 			return err
 		}

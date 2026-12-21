@@ -39,6 +39,9 @@ type Reader interface {
 	Referrers(kind semantic.ObjectKind, id string) ([]Ref, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
+	// Syntheses returns the syntheses drawn from the node that are in
+	// effect, themselves or merged into another.
+	Syntheses(node string) ([]string, error)
 	EvidenceLink(id string) (*semantic.EvidenceLink, error)
 	// LinksOf returns the evidence links to the node or the relation, and
 	// LinksFrom those of the evidence: invalidated ones included, in order.
