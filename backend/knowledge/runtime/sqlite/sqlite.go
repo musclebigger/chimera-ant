@@ -236,10 +236,18 @@ func (t *txn) Index(id string) (*semantic.Index, error) {
 
 // referrers are, for each kind, the queries for the live objects that refer
 // to one of it.
-var referrers = map[semantic.ObjectKind][]struct {
+type referrer struct {
 	kind  semantic.ObjectKind
 	query string
-}{
+}
+
+// about is what refers to an object of kind as what an open item is about.
+func about(kind semantic.ObjectKind) referrer {
+	return referrer{semantic.KindUnresolved, `SELECT u.id FROM unresolved u, json_each(CAST(u.body AS TEXT), '$.Subjects') s
+		WHERE u.state = 'open' AND json_extract(s.value, '$.Kind') = '` + string(kind) + `' AND json_extract(s.value, '$.ID') = ?`}
+}
+
+var referrers = map[semantic.ObjectKind][]referrer{
 	semantic.KindDomain: {
 		{semantic.KindConcept, "SELECT id FROM concepts WHERE domain = ? AND state = 'active'"},
 		{semantic.KindNode, "SELECT id FROM nodes WHERE domain = ? AND state IN ('unclassified', 'classified')"},
@@ -248,6 +256,7 @@ var referrers = map[semantic.ObjectKind][]struct {
 	semantic.KindConcept: {
 		{semantic.KindNode, "SELECT id FROM nodes WHERE concept = ? AND state = 'classified'"},
 		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_concepts c ON c.idx = i.id WHERE c.concept = ? AND i.state = 'active'"},
+		about(semantic.KindConcept),
 	},
 	semantic.KindRelationType: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE type = ? AND state = 'active'"},
@@ -257,16 +266,20 @@ var referrers = map[semantic.ObjectKind][]struct {
 		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_nodes n ON n.idx = i.id WHERE n.node = ? AND i.state = 'active'"},
 		{semantic.KindNode, "SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified')"},
 		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE node = ? AND state = 'active'"},
+		about(semantic.KindNode),
 	},
 	semantic.KindRelation: {
 		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE relation = ? AND state = 'active'"},
+		about(semantic.KindRelation),
 	},
 	semantic.KindEvidence: {
 		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE evidence = ? AND state = 'active'"},
+		about(semantic.KindEvidence),
 	},
 	semantic.KindIndex: {
 		{semantic.KindIndex, "SELECT id FROM indexes WHERE parent = ? AND state = 'active'"},
 		{semantic.KindUnresolved, "SELECT id FROM unresolved WHERE idx = ? AND state = 'open'"},
+		about(semantic.KindIndex),
 	},
 }
 

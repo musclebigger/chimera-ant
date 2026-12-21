@@ -103,7 +103,16 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
 	case semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType:
-		return r.Built(ref.Kind, ref.ID)
+		built, err := r.Built(ref.Kind, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		// An open item is about what it names, not resting on it.
+		for _, b := range built {
+			if b.Kind != semantic.KindUnresolved {
+				out = append(out, b)
+			}
+		}
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
 		if err != nil {

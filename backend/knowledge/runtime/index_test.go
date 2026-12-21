@@ -248,3 +248,48 @@ func TestAnIndexAsItWasIsReadAtItsVersion(t *testing.T) {
 		return err
 	}))
 }
+
+// TestAnIndexsVersionFollowsItsStateOfOrganization: the version an index's
+// state last changed at moves when an item of it is raised or settled, an
+// index moves under or out of it, or a node it organizes changes.
+func TestAnIndexsVersionFollowsItsStateOfOrganization(t *testing.T) {
+	rt := indexed(t)
+	for _, c := range []struct {
+		name string
+		op   semantic.Op
+	}{
+		{"an item raised", semantic.RaiseUnresolved{ID: "U1", Index: "X2", Kind: semantic.OtherUnresolved, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}}, Note: "x"}},
+		{"an item settled", semantic.SettleUnresolved{ID: "U1", State: semantic.ItemDismissed, Basis: "nothing to do"}},
+		{"a node organized", semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}},
+		{"an index moved out", semantic.MoveIndex{Index: "X2", Parent: "X3"}},
+		{"an index moved under", semantic.MoveIndex{Index: "X3", Parent: "X1"}},
+	} {
+		apply(t, rt, agents, c.op)
+		if v := indexState(t, rt, "X1").Version; v != current(t, rt) {
+			t.Errorf("X1 after %s: at version %d, want %d", c.name, v, current(t, rt))
+		}
+	}
+}
+
+// TestWhatAnOpenItemIsAboutStaysWhileItIsOpen: an object an open item is
+// about is not invalidated under it; settled, it is.
+func TestWhatAnOpenItemIsAboutStaysWhileItIsOpen(t *testing.T) {
+	rt := indexed(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "a payment count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.RaiseUnresolved{ID: "U1", Index: "X3", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N9"}}, Note: "no evidence"})
+	if err := try(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N9", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N9, an open item about it, invalidated: %v", err)
+	}
+	apply(t, rt, agents, semantic.SettleUnresolved{ID: "U1", State: semantic.ItemDismissed, Basis: "N9 is to go"})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N9", Reason: "not a fact"})
+	// What an open item is about is not what depends on it.
+	apply(t, rt, agents, semantic.RaiseUnresolved{ID: "U2", Index: "X1", Kind: semantic.OtherUnresolved, Subjects: []semantic.Subject{{Kind: semantic.KindConcept, ID: "C-merchant"}}, Note: "too wide"})
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindConcept, ID: "C-merchant"}})
+	must(t, err)
+	for _, a := range im.Affected {
+		if a.Kind == semantic.KindUnresolved {
+			t.Errorf("impact of C-merchant: %+v", im.Affected)
+		}
+	}
+}
