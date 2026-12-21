@@ -335,6 +335,60 @@ func TestASourceToldOfBeforeItsChangesWereRememberedKnowsItsLast(t *testing.T) {
 	}
 }
 
+// TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept:
+// a database of before rechecks were kept, with evidence to be verified
+// again, rechecks, once opened, what rests on it, as a baseline.
+func TestWhatEvidenceToBeVerifiedRestsUnderIsRecheckedOnceRechecksAreKept(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "v2", Base: v,
+		Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: "v2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE rechecks`, `DROP TRIGGER changes_never_deleted`, `DELETE FROM changes WHERE kind = 'recheck'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	db.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	if err := rt.View(ctx, func(r runtime.Reader) error {
+		open, err := r.OpenRechecks()
+		if err == nil && (len(open) != 1 || open[0].ID != "node:N1" || !open[0].Direct) {
+			t.Errorf("rechecks once kept: %+v", open)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.At(ctx, runtime.Latest, func(snap runtime.Snapshot) error {
+		_, err := snap.Recheck("node:N1")
+		return err
+	}); err != nil {
+		t.Errorf("N1's recheck at the latest version: %v", err)
+	}
+}
+
 // TestEvidenceAttachedBeforeLinksBecomesItsLink: evidence that #3 attached to
 // a node is, opened by the code of #5, the same evidence and a link
 // supporting the node, recorded as a baseline; versions before read it as

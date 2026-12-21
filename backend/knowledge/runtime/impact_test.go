@@ -711,3 +711,26 @@ func TestANewUpdateAsksAgainForEvidenceAChangeMovedPast(t *testing.T) {
 		t.Error("N1 not rechecked for the update")
 	}
 }
+
+// TestOnlyWhatIsInEffectIsRechecked: a change reaching a node merged into an
+// invalidated one rechecks neither: the merged node is in effect only through
+// the canonical, which is no longer.
+func TestOnlyWhatIsInEffectIsRechecked(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "the code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.LinkEvidence{ID: "L8", Evidence: "E1", Node: "N8", Stance: semantic.Supports},
+		semantic.MergeNodes{Into: "N7", Nodes: []string{"N8"}})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N7", Reason: "not a fact"})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	open := rechecks(t, rt)
+	if open["node:N1"] == nil {
+		t.Fatal("N1 not rechecked")
+	}
+	for _, id := range []string{"node:N7", "node:N8"} {
+		if r := open[id]; r != nil {
+			t.Errorf("%s rechecked: %+v", id, r)
+		}
+	}
+}

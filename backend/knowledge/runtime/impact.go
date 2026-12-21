@@ -65,7 +65,7 @@ type step struct {
 }
 
 // walk goes on from the objects reached to what depends on them, but for
-// those seen.
+// those seen and those no longer in effect.
 func walk(r Reader, queue []step, seen map[Ref]bool) ([]Affected, error) {
 	var all []Affected
 	for ; len(queue) > 0; queue = queue[1:] {
@@ -79,6 +79,12 @@ func walk(r Reader, queue []step, seen map[Ref]bool) ([]Affected, error) {
 				continue
 			}
 			seen[d] = true
+			if in, _, err := standing(r, d); err != nil || !in {
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
 			path := append(append([]Ref(nil), at.path...), d)
 			all = append(all, Affected{Ref: d, Direct: len(path) == 2, Path: path})
 			queue = append(queue, step{d, path})
@@ -165,7 +171,7 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		if t.Propagates && rel.Live() {
+		if t.Propagates {
 			out = append(out, Ref{semantic.KindNode, rel.To})
 		}
 	}
@@ -281,6 +287,12 @@ func sourceCause(op semantic.UpdateSource) string {
 	return cause
 }
 
+// RecheckPending rechecks what the evidence, to be verified again, affects:
+// for a store whose evidence came to be so before rechecks were kept.
+func RecheckPending(tx Tx, evidence []Ref, at semantic.Stamp) error {
+	return recheck(tx, evidence, "evidence to be verified again before rechecks were kept", at)
+}
+
 // recheck rechecks what the changed objects affect, for cause.
 func recheck(tx Tx, changed []Ref, cause string, at semantic.Stamp) error {
 	all, err := affected(tx, changed)
@@ -319,6 +331,22 @@ func depend(tx Tx, by Ref, on []Ref, at semantic.Stamp) error {
 	return nil
 }
 
+// standing reports whether an object is in effect, and whether it is so
+// itself: a node merged into another is in effect through that one only.
+func standing(r Reader, ref Ref) (in, itself bool, err error) {
+	o, err := load(r, ref)
+	if err != nil {
+		return false, false, err
+	}
+	if n, ok := o.(*semantic.Node); ok && n.State == semantic.Merged {
+		return true, false, nil
+	}
+	if l, ok := o.(interface{ Live() bool }); ok && !l.Live() {
+		return false, false, nil
+	}
+	return true, true, nil
+}
+
 // waiting reports whether an object waits to be verified again: evidence to
 // be verified again, or an object rechecked and not yet resolved.
 func waiting(r Reader, ref Ref) (bool, error) {
@@ -339,6 +367,13 @@ func waiting(r Reader, ref Ref) (bool, error) {
 // reopen rechecks the objects affected, for cause.
 func reopen(tx Tx, all []Affected, cause string, at semantic.Stamp) error {
 	for _, a := range all {
+		// A node merged into another is verified as that one.
+		if _, itself, err := standing(tx, a.Ref); err != nil || !itself {
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		path := make([]string, len(a.Path))
 		for i, p := range a.Path {
 			path[i] = string(p.Kind) + " " + p.ID

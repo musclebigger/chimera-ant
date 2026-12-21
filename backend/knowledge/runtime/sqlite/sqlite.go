@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -46,11 +47,26 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: move evidence to its links: %w", err)
 	}
+	// A database of evidence from before rechecks were kept has none of
+	// what its evidence to be verified again affects.
+	var unkept int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence'
+		AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rechecks')`).Scan(&unkept); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("sqlite: find whether rechecks were kept: %w", err)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
 	}
 	s := &Store{db: db}
+	if unkept > 0 {
+		if err := s.recheckPending(context.Background()); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("sqlite: recheck what evidence to be verified again affects: %w", err)
+		}
+	}
+	// What is rechecked so is adopted with the rest written without the log.
 	if err := s.adopt(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: adopt the objects written without the change log: %w", err)
@@ -305,6 +321,29 @@ func (t *txn) Built(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) 
 		refs = append(refs, runtime.Ref{Kind: semantic.KindNode, ID: m})
 	}
 	return refs, err
+}
+
+// recheckPending rechecks what the live evidence to be verified again
+// affects, as Knowledge Runtime does: no one asks for it.
+func (s *Store) recheckPending(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := &txn{ctx: ctx, q: tx}
+	ids, err := t.ids(`SELECT id FROM evidence WHERE state = 'active' AND json_extract(CAST(body AS TEXT), '$.Validity') = 'pending'`)
+	if err != nil {
+		return err
+	}
+	refs := make([]runtime.Ref, len(ids))
+	for i, id := range ids {
+		refs[i] = runtime.Ref{Kind: semantic.KindEvidence, ID: id}
+	}
+	if err := runtime.RecheckPending(t, refs, semantic.Stamp{At: time.Now().UTC()}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (t *txn) Syntheses(node string) ([]string, error) {
