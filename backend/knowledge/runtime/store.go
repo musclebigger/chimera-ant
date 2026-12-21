@@ -39,9 +39,13 @@ type Reader interface {
 	Referrers(kind semantic.ObjectKind, id string) ([]Ref, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
-	// EvidenceOf returns the evidence attached to the node or the relation,
-	// invalidated evidence included.
-	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+	EvidenceLink(id string) (*semantic.EvidenceLink, error)
+	// LinksOf returns the evidence links to the node or the relation, and
+	// LinksFrom those of the evidence: invalidated ones included, in order.
+	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
+	LinksFrom(evidence string) ([]*semantic.EvidenceLink, error)
+	// EvidenceFrom returns the live evidence read from the data source.
+	EvidenceFrom(source string) ([]*semantic.Evidence, error)
 
 	// The Semantic Change Log.
 

@@ -32,8 +32,9 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 	rt := fixture(t)
 	organized(t, rt)                                                               // version 1
 	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}) // 2
-	apply(t, rt, agents, semantic.AttachEvidence{ID: "E3", Node: "N3", Source: semantic.Source{Work: "W2", Candidate: "c1"},
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W2", Candidate: "c1"},
 		Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit Hanna"}, // 3
+		semantic.LinkEvidence{ID: "L3", Evidence: "E3", Node: "N3", Stance: semantic.Supports},
 		semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N2", Reason: "wrong"})     // 4
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindEvidence, ID: "E3", Reason: "wrong"}, // 5
@@ -46,8 +47,8 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 		if merged, err := s.MergedInto("N1"); err != nil || len(merged) != 0 {
 			t.Errorf("merged into N1 at version 1: %v, %v", merged, err)
 		}
-		if e, err := s.EvidenceOf(semantic.KindNode, "N3"); err != nil || len(e) != 0 {
-			t.Errorf("evidence of N3 at version 1: %v, %v", e, err)
+		if links, err := s.LinksOf(semantic.KindNode, "N3"); err != nil || len(links) != 0 {
+			t.Errorf("evidence links of N3 at version 1: %v, %v", links, err)
 		}
 		if _, err := s.Evidence("E3"); !runtime.IsNotFound(err) {
 			t.Errorf("E3 at version 1, before it was attached: %v", err)
@@ -66,17 +67,21 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 		if err != nil || len(merged) != 1 || merged[0].ID != "N3" {
 			t.Fatalf("merged into N1 at version 3: %v, %v", merged, err)
 		}
-		e, err := s.EvidenceOf(semantic.KindNode, "N3")
-		if err != nil || len(e) != 1 || e[0].ID != "E3" {
-			t.Fatalf("evidence of N3 at version 3: %v, %v", e, err)
+		links, err := s.LinksOf(semantic.KindNode, "N3")
+		if err != nil || len(links) != 1 || links[0].Evidence != "E3" {
+			t.Fatalf("evidence links of N3 at version 3: %v, %v", links, err)
+		}
+		e, err := s.Evidence("E3")
+		if err != nil {
+			t.Fatalf("E3 at version 3: %v", err)
 		}
 		// The corrections are later versions: N2, N3 and E3 are as they
 		// were.
 		if n := nodeAt(t, s, "N2"); n.State != semantic.Unclassified {
 			t.Errorf("N2 at version 3: %+v", n)
 		}
-		if merged[0].State != semantic.Merged || e[0].State != semantic.Active {
-			t.Errorf("N3 %+v, E3 %+v at version 3", merged[0], e[0])
+		if merged[0].State != semantic.Merged || e.State != semantic.Active {
+			t.Errorf("N3 %+v, E3 %+v at version 3", merged[0], e)
 		}
 		return nil
 	})
@@ -105,7 +110,8 @@ func TestTheLatestVersionIsTheSemanticLayerAsKept(t *testing.T) {
 		semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a fitness club"},
 		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
 		semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N1"},
-		semantic.AttachEvidence{ID: "E1", Relation: "R1", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"},
+		semantic.LinkEvidence{ID: "L1", Evidence: "E1", Relation: "R1", Stance: semantic.Contradicts},
 		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
 		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N2"}})
 	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
@@ -114,7 +120,7 @@ func TestTheLatestVersionIsTheSemanticLayerAsKept(t *testing.T) {
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "wrong"})
 
 	kinds := []semantic.ObjectKind{semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType, semantic.KindNode,
-		semantic.KindRelation, semantic.KindEvidence, semantic.KindIndex}
+		semantic.KindRelation, semantic.KindEvidence, semantic.KindEvidenceLink, semantic.KindIndex}
 	latest := map[semantic.ObjectKind]map[string]string{}
 	at(t, rt, runtime.Latest, func(s runtime.Snapshot) error {
 		for _, kind := range kinds {
@@ -147,8 +153,8 @@ func TestTheLatestVersionIsTheSemanticLayerAsKept(t *testing.T) {
 		}
 		return nil
 	})
-	if n != 11 {
-		t.Errorf("%d objects at the latest version, want 11: %v", n, latest)
+	if n != 12 {
+		t.Errorf("%d objects at the latest version, want 12: %v", n, latest)
 	}
 }
 
@@ -160,6 +166,7 @@ type getters interface {
 	Node(id string) (*semantic.Node, error)
 	Relation(id string) (*semantic.Relation, error)
 	Evidence(id string) (*semantic.Evidence, error)
+	EvidenceLink(id string) (*semantic.EvidenceLink, error)
 	Index(id string) (*semantic.Index, error)
 }
 
@@ -180,6 +187,8 @@ func asJSON(g getters, kind semantic.ObjectKind, id string) (string, error) {
 		obj, err = g.Relation(id)
 	case semantic.KindEvidence:
 		obj, err = g.Evidence(id)
+	case semantic.KindEvidenceLink:
+		obj, err = g.EvidenceLink(id)
 	case semantic.KindIndex:
 		obj, err = g.Index(id)
 	}

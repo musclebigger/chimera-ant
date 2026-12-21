@@ -22,6 +22,7 @@ var tables = []struct {
 	{semantic.KindNode, "nodes"},
 	{semantic.KindRelation, "relations"},
 	{semantic.KindEvidence, "evidence"},
+	{semantic.KindEvidenceLink, "evidence_links"},
 	{semantic.KindIndex, "indexes"},
 }
 

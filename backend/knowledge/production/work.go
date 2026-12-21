@@ -8,10 +8,13 @@ import (
 )
 
 // Field is a field of the data a task package brings, that a candidate rests
-// on: the data source, the field, where in the source, and the version of the
-// source it was read from.
+// on: the data source and its type, the field, where in the source, and the
+// version of the source it was read from. A database's field is a column, and
+// where in it may go unsaid; any other source's field is a part of it, told
+// by where it is: a page and a paragraph, a cell, a response's field path.
 type Field struct {
 	Source  string
+	Type    semantic.SourceType
 	Name    string
 	Locator string `json:",omitempty"`
 	Version string
@@ -89,8 +92,11 @@ func (c Candidate) validate() error {
 		return fmt.Errorf("%w: candidate %s rests on no field", semantic.ErrInvalid, c.ID)
 	}
 	for i, f := range c.Fields {
-		if f.Source == "" || f.Name == "" || f.Version == "" {
-			return fmt.Errorf("%w: candidate %s: a field names its source, itself and the source's version", semantic.ErrInvalid, c.ID)
+		switch {
+		case f.Source == "" || f.Type == "" || f.Name == "" || f.Version == "":
+			return fmt.Errorf("%w: candidate %s: a field names its source, the source's type, itself and the source's version", semantic.ErrInvalid, c.ID)
+		case f.Type != semantic.Database && f.Locator == "":
+			return fmt.Errorf("%w: candidate %s: field %s.%s of a %s says where in it it is", semantic.ErrInvalid, c.ID, f.Source, f.Name, f.Type)
 		}
 		// Evidence names a field by its source and itself, and takes its
 		// version from it: which field it is must be certain.

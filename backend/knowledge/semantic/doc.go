@@ -11,12 +11,15 @@
 //     its parent and the nodes it organizes (the rest of its state: #4).
 //   - Node: a fact, an entity, a claim or a synthesis, organized out of the
 //     Workers' candidates, which it traces back to; unclassified, classified,
-//     merged into its canonical node, or invalidated.
+//     merged into its canonical node, or invalidated; unverified until the
+//     Semantic Agents verify it, whatever evidence it has.
 //   - Relation: between two nodes, of a type the ontology defines, across
 //     domains too.
-//   - Evidence: a field of a candidate a node or a relation rests on, where
-//     in the source, the quote or the hash, and the source's version; never
-//     changed (its validity: #5).
+//   - Evidence: an objective fact of where something is in a source: a field
+//     of a candidate, the type of its source, where in it, the quote or the
+//     hash, and the source's version. Its links say what it supports or
+//     contradicts, and how much; its validity and the access to the version
+//     it was read from follow its source.
 //
 // There is no generic create, read, update and delete: each kind has its own
 // operations (Op), each allowed to some callers (Role) only, and objects are

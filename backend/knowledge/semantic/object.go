@@ -33,6 +33,9 @@ const (
 	KindNode         ObjectKind = "node"
 	KindRelation     ObjectKind = "relation"
 	KindEvidence     ObjectKind = "evidence"
+	// KindEvidenceLink is a piece of evidence linked to a node or a
+	// relation, which belongs with Evidence.
+	KindEvidenceLink ObjectKind = "evidence_link"
 )
 
 // lifecycle is what the objects that are active until invalidated share.

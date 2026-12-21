@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-21'
-export const basis = 'main（eb68229：#8、#3、#18 已合并），加上 issue-11-version-snapshots 分支上的按版本一致读取'
+export const basis = 'main（3434ab2：#8、#3、#18、#11 已合并），加上 issue-5-evidence-trace 分支上的证据与证据关联'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -198,7 +198,7 @@ const objectProgress = {
   17: worker,
   9: [
     ['两层', [
-      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；每个已提交的版本都能按原样一致读取（#11）；Index 组织状态、证据追溯、本体起草在 #4、#5、#7'],
+      ['语义知识层', 'partial', '六类对象的存储、读取与追溯（#3，backend/knowledge/runtime）；唯一写入口是变更请求，校验后原子生效，连同实际 Diff 和版本记入 Semantic Change Log（#18）；每个已提交的版本都能按原样一致读取（#11）；证据与证据关联、写入依据、来源变化后的重新验证（#5）；Index 组织状态、本体起草在 #4、#7'],
       ['知识产出层', 'done', 'Worker 写入验收过的 Work（#3）'],
     ]],
     ['对外', [
@@ -214,10 +214,14 @@ const objectProgress = {
       ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'partial', '父 Index、Node 引用、语义范围（#3）；统计、覆盖概念、未解决问题等组织状态在 #4'],
       ['Node', 'done', '未分类、已分类、归并进统一节点、失效；稳定身份，追溯到多个候选节点（#3）'],
       ['Relation', 'done', '类型须是 Ontology 定义过的，可跨语义域（#3）'],
-      ['Evidence（来源、位置、原文引用或哈希、来源版本）', 'partial', '存储，不可改，只能失效；来源版本取自 Work 的字段引用，调用方给不了别的（#3）；有效性与重新验证在 #5'],
+      ['Evidence（来源、位置、原文引用或哈希、来源版本）', 'done', '只记客观来源，类型、版本、位置取自 Work 的字段（#3、#5）；来源类型可扩展，非数据库来源必须写明位置；有效性与旧版本可读性随来源变化，复核由 Semantic Agents 做（#5）'],
+      ['证据关联：支持或反驳及程度，同一证据可支持 A、反驳 B', 'done', '#5，EvidenceLink'],
+      ['节点验证状态与证据分开：有证据的说法仍是未验证', 'done', '#5，VerifyNode'],
     ]],
     ['追溯', [
-      ['每条语义追溯到知识产出层的具体字段', 'done', 'Runtime.Trace：节点及归并进来的节点 → Worker、Work、候选节点、字段与证据；综合结论 → 所依据的节点（#3）'],
+      ['每条语义追溯到知识产出层的具体字段', 'done', 'Runtime.Trace：节点及归并进来的节点 → Worker、Work、候选节点、字段与证据；综合结论 → 所依据的节点（#3）；关系 → 证据与两端（#5，TraceRelation）'],
+      ['按证据反查它支撑或反驳的语义', 'done', '#5，LinksFrom'],
+      ['写入要有依据：综合结论和关系所依据的节点能追到 Work，悬空引用与循环依赖被拒', 'done', '#5'],
     ]],
     ['写入约束', [
       ['没有通用增删改查：每类对象有自己的操作和允许的发起者', 'done', '#3；调用方传参声明身份'],
@@ -385,6 +389,7 @@ const sclRun = '2026-12-20 #18 功能测试：变更经 Runtime.Submit 记入 Se
 const sclRun2 = '2026-12-21 #18 功能测试（PR 复审修正后重跑）：backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-000924'
 const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打断后接着做）：backend/testbed/.runs/TestE2EKnowledgeRunnerResume/20261221-001831'
 const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版本，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-005503 与 TestE2EKnowledgeRunnerResume/20261221-010033'
+const evRun = '2026-12-21 #5 功能测试：成员记证据、标支持或反驳、验证节点，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-135411 与 TestE2EKnowledgeRunnerResume/20261221-140310'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -407,6 +412,8 @@ export const sediment = {
       ['本体真由成员自己定义时，它们会建出自己的语义域和关系类型，不一定是示例里那几种：13 个候选节点，成员定义了 4 个语义域、4 种关系类型（defined_by、depends_on、governed_by、qualifies）和 10 个概念；按笔数算欺诈的说法没有建成"矛盾"，而是建成受手册定义约束、被另一说法限定，再用综合结论说明两种口径。测试和指标不能按业务关系的名字下判断，要看语义是否成立。', rtRun],
       ['语义 Agent 自己查数据发现了新事实，却没有让它成为事实的路：分类成员核对时发现两家商户的收单国在 merchants 与 payments 里互相矛盾，直接提交新建事实节点 N-14～N-16，Runtime 按规则拒绝（事实只来自验收过的 Work），它原样重提了三次，后续关联又引用这些不存在的节点被拒 6 次。语义空间要有把新发现交回 Task Agents 补做任务的出口，拒绝结果也要说出该走哪条路，而不只说不行。', rtResumeRun],
       ['关系类型有编号也有名字，成员会拿名字当编号用：接着做的那次，关联成员用 depends_on、describes、supports 等名字提交关系，而定义好的类型编号是 RT-depends_on 等，15 条被拒里有 12 条是这个原因。拒绝时只说「没有这个关系类型」，成员看不出是写错了编号。协议要说清引用用编号，拒绝原因要列出名字相同的已定义类型。', sclResumeRun],
+      ['把证据和验证分开后，成员能区分「有证据」和「成立」：两次运行成员共记了 8 条证据，用一条按金额算欺诈率的证据反驳了按笔数算的 N-03，把 N-03 标为被反驳、N-04 标为成立；有证据支持的说法仍要成员自己判断后才标为成立。', evRun],
+      ['成员会把一个候选节点的几条证据行拼成一条提交：证据要原样抄录其中一条，拒绝原因列出可选的证据行之后，才看得出该抄哪一条。给 agent 的选择最好可枚举，拒绝时列出可选项。', evRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
@@ -471,6 +478,7 @@ export const sediment = {
       ['读历史版本不该占着写入要用的连接：快照第一版在整个回调里开着读事务，SQLite 只有一个连接，读旧版本期间后台提交只能等到超时。已提交版本在日志里不会再变，快照只需固定版本号，每次读取各自查询。只在两次读取之间写入的测试覆盖不到这种重叠，要让读和写真的同时发生。', '2026-12-21 PR 复审（#11）'],
       ['系统自己写的记录不能和调用方的记录共用一个命名空间：基线版本第一版用固定的 baseline-<版本> 当幂等键，和业务请求共用唯一索引，只要有请求碰巧用过这个键，旧库就打不开。已改为基线没有键，唯一索引只管非空的键；升级时还要换掉旧索引，否则第二个基线会和第一个撞上。', '2026-12-21 PR 再次复审（#11）'],
       ['公开的快照接口里只能有按版本固定的读取：快照上的 Work 查询读的是实时数据，同一个快照里前后两次能查到不同结果，调用方会以为它也锁定了版本。已从快照接口移除，按版本追溯时在内部单独读节点所来自的 Work。', '2026-12-21 PR 再次复审（#11）'],
+      ['一批请求里，成员当然知道自己前面的请求做了什么：分类成员以 v0 为基础一批提交，后面的验证正好改到同一批前面刚建的节点，被判冲突 7 次。基础版本冲突要排除提交者自己在这批里的改动；testbed 在成员读的正是这批开始时的版本时，让后面的请求以这批自己最后的提交为基础。正式实现要么把一批作为一个原子请求，要么让提交者的基础版本随自己的提交前进。', evRun],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },
