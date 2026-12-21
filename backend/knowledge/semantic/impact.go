@@ -64,7 +64,11 @@ type Recheck struct {
 	Paths  [][]string
 	// Direct is set when a change affected the object itself, rather than
 	// through what it depends on.
-	Direct  bool
+	Direct bool
+	// Impacts counts the times the object was affected since it opened:
+	// each changes the recheck, however it is told, so that a resolution
+	// made before it is not taken.
+	Impacts int
 	State   RecheckState
 	Outcome Outcome `json:",omitempty"`
 	Updated Stamp
@@ -81,23 +85,24 @@ func NewRecheck(kind ObjectKind, id, cause string, path []string, at Stamp) (*Re
 		return nil, err
 	}
 	return &Recheck{ID: RecheckID(kind, id), Kind: kind, Object: id, Causes: []string{cause}, Paths: [][]string{path},
-		Direct: len(path) == 2, State: Open, Updated: at}, nil
+		Direct: len(path) == 2, Impacts: 1, State: Open, Updated: at}, nil
 }
 
 // Affect takes in that cause affected the object again, along path. A
 // resolved recheck opens again, with this cause only; an open one keeps its
-// causes, each once.
+// causes, each once, and counts the impact either way.
 func (r *Recheck) Affect(cause string, path []string, at Stamp) {
 	if r.State == Resolved {
-		r.State, r.Outcome, r.Causes, r.Paths, r.Direct = Open, "", nil, nil, false
+		r.State, r.Outcome, r.Causes, r.Paths, r.Direct, r.Impacts = Open, "", nil, nil, false, 0
 	}
+	r.Impacts++
+	r.Updated = at
 	if slices.Contains(r.Causes, cause) {
 		return
 	}
 	r.Causes = append(r.Causes, cause)
 	r.Paths = append(r.Paths, path)
 	r.Direct = r.Direct || len(path) == 2
-	r.Updated = at
 }
 
 // Resolve records what verifying the object again found.

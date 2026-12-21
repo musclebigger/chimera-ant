@@ -257,3 +257,47 @@ func TestOperationsReadAsBeforeWhatTheyDidNotSay(t *testing.T) {
 		}
 	}
 }
+
+// TestWhatIsGoneStaysGone: evidence lost with its field stays unverifiable
+// when its source is updated again, older versions readable.
+func TestWhatIsGoneStaysGone(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Historical: true, Change: semantic.Gone, Fields: []string{"mcc"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	if e := evidence(t, rt, "E1"); e.Verifiable() {
+		t.Errorf("E1, from a field gone, after another update %+v", e)
+	}
+	if err := try(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Valid}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("E1 reviewed as valid: %v", err)
+	}
+}
+
+// TestEveryImpactIsAChangeOfTheRecheck: the same change said again with less
+// readable changes the evidence, and so the recheck: a resolution made
+// before it is not taken.
+func TestEveryImpactIsAChangeOfTheRecheck(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	base := current(t, rt)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "before", Base: base,
+		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a resolution made before the evidence became unreadable: %v", err)
+	}
+}
+
+// TestTheImpactOfALinkIsWhatItSupports: what ending a link would affect is
+// what it is linked to, and what rests on that.
+func TestTheImpactOfALinkIsWhatItSupports(t *testing.T) {
+	rt := layered(t)
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindEvidenceLink, ID: "L1"}})
+	must(t, err)
+	var got []string
+	for _, a := range im.Affected {
+		got = append(got, string(a.Kind)+" "+a.ID)
+	}
+	if len(got) == 0 || got[0] != "node N1" || !slices.Contains(got, "node S1") {
+		t.Errorf("impact of L1: %v", got)
+	}
+}

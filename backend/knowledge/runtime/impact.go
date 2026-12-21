@@ -79,7 +79,7 @@ func affected(r Reader, changed []Ref) ([]Affected, error) {
 }
 
 // dependents are the live objects that depend on an object: the evidence read
-// from a data source; what evidence is linked to; the relations, indexes and syntheses resting on a node, and the
+// from a data source; what evidence, or a link, is linked to; the relations, indexes and syntheses resting on a node, and the
 // node it was merged into; the To of a relation of a type that propagates.
 func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
@@ -91,6 +91,16 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 		}
 		for _, e := range read {
 			out = append(out, Ref{semantic.KindEvidence, e.ID})
+		}
+	case semantic.KindEvidenceLink:
+		l, err := r.EvidenceLink(ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		if l.Node != "" {
+			out = append(out, Ref{semantic.KindNode, l.Node})
+		} else {
+			out = append(out, Ref{semantic.KindRelation, l.Relation})
 		}
 	case semantic.KindEvidence:
 		links, err := r.LinksFrom(ref.ID)
@@ -181,10 +191,12 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 			continue
 		}
 		changed := false
-		if op.Change == semantic.Gone {
-			changed = e.Lost(op.Version)
-		} else {
+		if op.Change != semantic.Gone {
 			changed = e.SourceChanged(op.Version, op.Historical)
+		}
+		// What was said to be gone stays gone, whatever is said since.
+		if op.Change == semantic.Gone || d.Gone(e) {
+			changed = e.Lost(op.Version) || changed
 		}
 		if !changed {
 			continue
