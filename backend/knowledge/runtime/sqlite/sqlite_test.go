@@ -286,6 +286,55 @@ func old(t *testing.T, path string) {
 	}
 }
 
+// TestASourceToldOfBeforeItsChangesWereRememberedKnowsItsLast: a data source
+// stored before its notifications were remembered was last told of a whole
+// update to what it is: told that again, nothing changes.
+func TestASourceToldOfBeforeItsChangesWereRememberedKnowsItsLast(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	person := semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}
+	current := func(rt *runtime.Runtime) runtime.Version {
+		t.Helper()
+		var v runtime.Version
+		if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	notify := func(rt *runtime.Runtime, key, version string) runtime.Version {
+		t.Helper()
+		if _, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: key, Base: current(rt),
+			Ops: []semantic.Op{semantic.UpdateSource{Source: "payments", Version: version}}}); err != nil {
+			t.Fatal(err)
+		}
+		return current(rt)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	notify(rt, "n1", "v2")
+	rt.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE data_sources SET body = json_remove(body, '$.Changes')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt = runtime.New(s)
+	defer rt.Close()
+	before := current(rt)
+	if again := notify(rt, "n2", "v2"); again != before {
+		t.Errorf("told again what it was last told: version %d, was %d", again, before)
+	}
+}
+
 // TestEvidenceAttachedBeforeLinksBecomesItsLink: evidence that #3 attached to
 // a node is, opened by the code of #5, the same evidence and a link
 // supporting the node, recorded as a baseline; versions before read it as

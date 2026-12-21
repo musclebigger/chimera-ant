@@ -168,10 +168,10 @@ func (e *Evidence) Follow(version string, historical, gone bool) {
 	}
 }
 
-// Corrected takes in that what the evidence says was corrected, or changed
-// its shape, its source being now of version: it is to be verified again,
-// however it was found before.
-func (e *Evidence) Corrected(version string) {
+// Doubt takes in that a change of its source, now of version, may have
+// changed what the evidence says: it is to be verified again, however it was
+// found before.
+func (e *Evidence) Doubt(version string) {
 	if !e.Live() {
 		return
 	}
@@ -352,7 +352,7 @@ func (d *DataSource) Settle(e *Evidence) {
 	case d.Gone(e):
 		e.Lost(d.Version)
 	case d.Amended(e):
-		e.Corrected(d.Version)
+		e.Doubt(d.Version)
 	}
 }
 

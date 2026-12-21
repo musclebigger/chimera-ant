@@ -1,6 +1,8 @@
 package semantic
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 )
@@ -102,6 +104,16 @@ type UpdateSource struct {
 	Change          SourceChange `json:",omitempty"`
 	Fields          []string     `json:",omitempty"`
 	Locations       []string     `json:",omitempty"`
+}
+
+// Identity identifies the change told by all it says, an update named or
+// not alike: told again, the source not having moved since, it is nothing
+// new.
+func (op UpdateSource) Identity() string {
+	op.Change = cmp.Or(op.Change, Updated)
+	// Strings and booleans always encode.
+	b, _ := json.Marshal(op)
+	return string(b)
 }
 
 // ResolveRecheck records what verifying again an object a change affected

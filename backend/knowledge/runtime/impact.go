@@ -3,7 +3,6 @@ package runtime
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -195,14 +194,17 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	// A change told again, the source not having moved since, is nothing
 	// new; told for the first time, it is an impact on all the evidence it
 	// touches, whatever the evidence was.
-	id, err := json.Marshal(op)
-	if err != nil {
-		return err
-	}
+	id := op.Identity()
 	d, err := tx.DataSource(op.Source)
 	known := err == nil
 	switch {
 	case known:
+		// A source stored before its changes were remembered, which every
+		// change leaves one of, was last told of a whole update to what it
+		// is: the only change there was.
+		if len(d.Changes) == 0 {
+			d.Tell(semantic.UpdateSource{Source: d.ID, Version: d.Version, Historical: d.Historical}.Identity(), d.Updated)
+		}
 		err = d.Update(op.Version, op.Historical, at)
 	case IsNotFound(err):
 		d, err = semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
@@ -210,10 +212,10 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
-	if d.Told(string(id)) {
+	if d.Told(id) {
 		return nil
 	}
-	d.Tell(string(id), at)
+	d.Tell(id, at)
 	switch op.Change {
 	case semantic.Gone:
 		d.Lose(op.Fields, op.Locations, at)
@@ -237,13 +239,14 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 		was := *e
 		touches := e.Touched(op.Change, op.Fields, op.Locations)
 		if touches {
-			// Each change touching it asks for it to be verified again: a
-			// correction of where it was read too, of whatever version
-			// it was read from.
+			// Each change touching it asks for it to be verified again,
+			// whatever version it was read from, but for an update back to
+			// that version, at which it holds as read unless it is gone or
+			// was changed there.
 			e.Touch()
 			d.Settle(e)
-			if op.Change == semantic.Corrected || op.Change == semantic.Restructured {
-				e.Corrected(op.Version)
+			if op.Change != semantic.Updated || op.Version != e.SourceVersion {
+				e.Doubt(op.Version)
 			}
 			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}

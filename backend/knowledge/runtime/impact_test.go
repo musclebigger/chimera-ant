@@ -692,3 +692,22 @@ func TestAChangeOfADomainReachesThroughItsMergedNodes(t *testing.T) {
 		}
 	}
 }
+
+// TestANewUpdateAsksAgainForEvidenceAChangeMovedPast: evidence not touched by
+// a correction that moved its source is to be verified again when the source
+// is newly said to be updated to that version, since an update may have
+// changed anything in it.
+func TestANewUpdateAsksAgainForEvidenceAChangeMovedPast(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Valid {
+		t.Fatalf("E1, not touched by the correction %+v", e)
+	}
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1, its source newly said to be updated %+v", e)
+	}
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Error("N1 not rechecked for the update")
+	}
+}
