@@ -437,3 +437,35 @@ func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
 		t.Errorf("a relation of a type deprecated within the request: %v", err)
 	}
 }
+
+// TestAConceptComesToSayOnlyRelationTypesInUse: a relation type a concept
+// comes to say in a request is in use once it settled.
+func TestAConceptComesToSayOnlyRelationTypesInUse(t *testing.T) {
+	rt := drafted(t)
+	if err := try(t, rt, person, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about", "RT-paid"}},
+		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("C-merchant coming to say RT-paid, deprecated in the request: %v", err)
+	}
+}
+
+// TestWhatReplacesADeprecatedObjectStays: a concept or a relation type named
+// to replace a deprecated one is not invalidated under it, in the request or
+// after.
+func TestWhatReplacesADeprecatedObjectStays(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-business", Domain: "D-pay", Name: "business", Definition: "any business paid"},
+		semantic.DefineRelationType{ID: "RT-states", Name: "states", Definition: "a fact stating an entity"})
+	if err := try(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x", ReplacedBy: "C-business"},
+		semantic.Invalidate{Kind: semantic.KindConcept, ID: "C-business", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("C-business invalidated, replacing C-count: %v", err)
+	}
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "x", ReplacedBy: "RT-states"})
+	if err := try(t, rt, person, semantic.Invalidate{Kind: semantic.KindRelationType, ID: "RT-states", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("RT-states invalidated, replacing RT-paid: %v", err)
+	}
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindRelationType, ID: "RT-states"}})
+	must(t, err)
+	if len(im.Affected) != 0 {
+		t.Errorf("impact of RT-states: %+v", im.Affected)
+	}
+}

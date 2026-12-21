@@ -457,9 +457,10 @@ func conforms(r Reader, ref Ref) error {
 
 // keepsToOntology reports, as an error, whether what a request committed
 // keeps to the ontology as the request leaves it: its nodes and relations in
-// effect, a node it classified and a concept an index came to cover in use, a
-// relation it made of a type in use, and what a recheck it resolved found to
-// hold.
+// effect, a node it classified, a concept an index came to cover and a
+// relation type a concept came to say in use, a relation it made of a type in
+// use, and what a recheck it resolved found to hold. What replaces a
+// deprecated concept or relation type stays, as what refers to it.
 func keepsToOntology(r Reader, changes []Change) error {
 	for _, c := range changes {
 		ref := Ref{c.Kind, c.Object}
@@ -504,6 +505,29 @@ func keepsToOntology(r Reader, changes []Change) error {
 			}
 			if err := t.Usable(); err != nil {
 				return fmt.Errorf("relation %s: %w", rel.ID, err)
+			}
+		case semantic.KindConcept:
+			// What a concept came to say its members take part in is in use.
+			var before, after struct{ Relations []string }
+			if c.Before != nil {
+				if err := json.Unmarshal(c.Before, &before); err != nil {
+					return err
+				}
+			}
+			if err := json.Unmarshal(c.After, &after); err != nil {
+				return err
+			}
+			for _, id := range after.Relations {
+				if slices.Contains(before.Relations, id) {
+					continue
+				}
+				t, err := r.RelationType(id)
+				if err != nil {
+					return err
+				}
+				if err := t.Usable(); err != nil {
+					return fmt.Errorf("concept %s: %w", c.Object, err)
+				}
 			}
 		case semantic.KindIndex:
 			// What an index came to cover in the request is in use.

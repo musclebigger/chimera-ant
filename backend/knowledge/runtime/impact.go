@@ -108,12 +108,13 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 			return nil, err
 		}
 		// An open item is about what it names, not resting on it; a concept
-		// saying a relation type its members take part in does not rest on
-		// what the type means.
+		// saying a relation type its members take part in, and a concept or
+		// a relation type deprecated for one, do not rest on what it means.
 		for _, b := range built {
-			if b.Kind != semantic.KindUnresolved && !(ref.Kind == semantic.KindRelationType && b.Kind == semantic.KindConcept) {
-				out = append(out, b)
+			if b.Kind == semantic.KindUnresolved || (ref.Kind != semantic.KindDomain && (b.Kind == semantic.KindConcept || b.Kind == semantic.KindRelationType)) {
+				continue
 			}
+			out = append(out, b)
 		}
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
