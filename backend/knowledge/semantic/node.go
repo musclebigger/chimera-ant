@@ -50,8 +50,9 @@ type Node struct {
 	Statement string
 	// State is Unclassified, Classified, Merged or Invalidated.
 	State State
-	// Verification is Unverified until the Semantic Agents verify it; a node
-	// written before verification was kept is unverified.
+	// Verification is Verified or Refuted once the Semantic Agents verify
+	// it; empty, it is unverified, as nodes written before verification was
+	// kept are. Verified tells it.
 	Verification Verification `json:",omitempty"`
 	// Concept is the concept the node is classified under.
 	Concept string `json:",omitempty"`
@@ -76,7 +77,7 @@ func NewNode(id string, domain *Domain, kind NodeKind, statement string, sources
 	if !domain.Live() {
 		return nil, fmt.Errorf("%w: domain %s is invalidated", ErrState, domain.ID)
 	}
-	n := &Node{ID: id, Domain: domain.ID, Kind: kind, Statement: statement, State: Unclassified, Verification: Unverified, Created: at, Updated: at}
+	n := &Node{ID: id, Domain: domain.ID, Kind: kind, Statement: statement, State: Unclassified, Created: at, Updated: at}
 	for _, s := range sources {
 		if s.Work == "" || s.Candidate == "" {
 			return nil, fmt.Errorf("%w: a node's source names a work and a candidate", ErrInvalid)
@@ -140,12 +141,15 @@ func (n *Node) Verify(v Verification, at Stamp) error {
 	case n.Verified() == v:
 		return nil
 	}
+	// Unverified is kept one way, as it was before verification was kept.
 	n.Verification, n.Updated = v, at
+	if v == Unverified {
+		n.Verification = ""
+	}
 	return nil
 }
 
-// Verified is the node's verification: Unverified for a node written before
-// verification was kept.
+// Verified is the node's verification.
 func (n *Node) Verified() Verification {
 	if n.Verification == "" {
 		return Unverified

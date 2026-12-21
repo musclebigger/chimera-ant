@@ -457,9 +457,9 @@ func (t *txn) Insert(obj any) error {
 	return fmt.Errorf("sqlite: cannot insert a %T", obj)
 }
 
-// Save implements runtime.Tx. It writes what may change of an object: its
-// state and its body, and a node's concept and canonical node; what an
-// object refers to otherwise never changes.
+// Save implements runtime.Tx. It writes an object as it now is: its state
+// and body, and the columns of what it refers to, so that the database
+// refuses on its own to move evidence, a link or a relation.
 func (t *txn) Save(obj any) error {
 	body, err := json.Marshal(obj)
 	if err != nil {
@@ -476,11 +476,14 @@ func (t *txn) Save(obj any) error {
 		return t.update("UPDATE nodes SET concept = ?, merged_into = ?, state = ?, body = ? WHERE id = ?", "node", o.ID,
 			null(o.Concept), null(o.MergedInto), o.State, body, o.ID)
 	case *semantic.Relation:
-		return t.update("UPDATE relations SET state = ?, body = ? WHERE id = ?", "relation", o.ID, o.State, body, o.ID)
+		return t.update("UPDATE relations SET type = ?, from_node = ?, to_node = ?, state = ?, body = ? WHERE id = ?", "relation", o.ID,
+			o.Type, o.From, o.To, o.State, body, o.ID)
 	case *semantic.Evidence:
-		return t.update("UPDATE evidence SET state = ?, body = ? WHERE id = ?", "evidence", o.ID, o.State, body, o.ID)
+		return t.update("UPDATE evidence SET work = ?, candidate = ?, source = ?, state = ?, body = ? WHERE id = ?", "evidence", o.ID,
+			o.Source.Work, o.Source.Candidate, o.Field.Source, o.State, body, o.ID)
 	case *semantic.EvidenceLink:
-		return t.update("UPDATE evidence_links SET state = ?, body = ? WHERE id = ?", "evidence link", o.ID, o.State, body, o.ID)
+		return t.update("UPDATE evidence_links SET evidence = ?, node = ?, relation = ?, state = ?, body = ? WHERE id = ?", "evidence link", o.ID,
+			o.Evidence, null(o.Node), null(o.Relation), o.State, body, o.ID)
 	case *semantic.DataSource:
 		return t.update("UPDATE data_sources SET body = ? WHERE id = ?", "data source", o.ID, body, o.ID)
 	case *semantic.Index:

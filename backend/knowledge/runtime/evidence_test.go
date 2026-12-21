@@ -142,6 +142,13 @@ func TestEvidenceDoesNotMakeAClaimHold(t *testing.T) {
 	if err != nil || rc.Request.Status != runtime.NoOp {
 		t.Errorf("verified as it is: %+v, %v", rc.Request, err)
 	}
+	// Verified and back to unverified in one request is as it was.
+	rc, err = submit(t, rt, agents, semantic.VerifyNode{Node: "N4", Verification: semantic.Verified},
+		semantic.VerifyNode{Node: "N4", Verification: semantic.Unverified})
+	if err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("verified and back: %+v, %v", rc.Request, err)
+	}
+
 }
 
 func TestAnUpdatedSourceLeavesItsEvidenceToBeVerifiedAgain(t *testing.T) {

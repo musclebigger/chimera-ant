@@ -423,3 +423,93 @@ func TestNothingRestsOnNothingOrOnItself(t *testing.T) {
 		}
 	}
 }
+
+// TestSavingNeverMovesWhatEvidenceAndRelationsReferTo: saving evidence, a
+// link or a relation with what it refers to changed is refused by the
+// database, as writing it there directly is.
+func TestSavingNeverMovesWhatEvidenceAndRelationsReferTo(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	agents := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}
+	rt := runtime.New(s)
+	if _, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "more", Base: 3, Ops: []semantic.Op{
+		semantic.AddNode{ID: "N2", Domain: "D1", Kind: semantic.Entity, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.DefineRelationType{ID: "RT1", Name: "about", Definition: "x"},
+		semantic.Relate{ID: "R1", Type: "RT1", From: "N1", To: "N2"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, move := range map[string]func(runtime.Tx) error{
+		"a link to another node": func(tx runtime.Tx) error {
+			l, err := tx.EvidenceLink("L-E1")
+			if err != nil {
+				return err
+			}
+			l.Node = "N2"
+			return tx.Save(l)
+		},
+		"evidence of another candidate": func(tx runtime.Tx) error {
+			e, err := tx.Evidence("E1")
+			if err != nil {
+				return err
+			}
+			e.Field.Source = "merchants"
+			return tx.Save(e)
+		},
+		"a relation to another node": func(tx runtime.Tx) error {
+			r, err := tx.Relation("R1")
+			if err != nil {
+				return err
+			}
+			r.To = "N1"
+			return tx.Save(r)
+		},
+	} {
+		if err := s.Update(ctx, move); err == nil || !strings.Contains(err.Error(), "never") {
+			t.Errorf("%s: %v, want refused", name, err)
+		}
+	}
+}
+
+// TestANodeFromBeforeVerificationVerifiedAndBackIsAsItWas: a node written
+// before verification was kept, verified and back to unverified in one
+// request, changed nothing.
+func TestANodeFromBeforeVerificationVerifiedAndBackIsAsItWas(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE nodes SET body = json_remove(body, '$.Verification') WHERE id = 'N1'`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	agents := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
+		v, err = r.Version()
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "back", Base: v, Ops: []semantic.Op{
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Verified},
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified},
+	}})
+	if err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("a node from before verification verified and back: %+v, %+v, %v", rc.Request, rc.Changes, err)
+	}
+}
