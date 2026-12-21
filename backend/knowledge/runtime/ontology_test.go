@@ -338,27 +338,6 @@ func TestEveryLiveDomainIsCarried(t *testing.T) {
 	}
 }
 
-// TestAConceptRevisedAndBackInOneRequestIsNoChange: a concept revised and
-// revised back in one request is as it was: no change, no version, nothing
-// rechecked.
-func TestAConceptRevisedAndBackInOneRequestIsNoChange(t *testing.T) {
-	rt := drafted(t)
-	before, number := current(t, rt), ontology(t, rt, runtime.Latest).Number
-	rc, err := submit(t, rt, agents,
-		semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many, by day"},
-		semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments"})
-	if err != nil || rc.Request.Status != runtime.NoOp || current(t, rt) != before {
-		t.Errorf("revised and back: %+v, %v", rc.Request, err)
-	}
-	o := ontology(t, rt, runtime.Latest)
-	if c := concept(o, "C-count"); c.Version != 1 || o.Number != number {
-		t.Errorf("C-count %+v, ontology v%d, was v%d", c, o.Number, number)
-	}
-	if open := rechecks(t, rt); len(open) != 0 {
-		t.Errorf("rechecks %v", sortedKeys(open))
-	}
-}
-
 // TestARelationBreakingItsConceptsIsNotFoundToHold: a relation a revised
 // concept no longer allows is not resolved as holding; invalidated, it is
 // resolved as invalid.
@@ -375,65 +354,14 @@ func TestARelationBreakingItsConceptsIsNotFoundToHold(t *testing.T) {
 		semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.Invalid})
 }
 
-// TestARequestKeepsToTheOntologyItLeaves: a relation made in a request that
-// loosens a concept for it and tightens it back is refused: what a request
-// commits keeps to the ontology as it leaves it.
-func TestARequestKeepsToTheOntologyItLeaves(t *testing.T) {
-	rt := drafted(t)
-	loose := semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about", "RT-paid"}}
-	tight := semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Aliases: []string{"vendor"},
-		Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"}
-	if err := try(t, rt, agents, loose, semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N1"}, tight); !errors.Is(err, semantic.ErrInvalid) {
-		t.Errorf("a relation its concept allowed only within the request: %v", err)
-	}
-}
-
-// TestAVersionIsOneAfterTheLastCommitted: a concept revised several times in
-// one request is at the version after the one it was at, which the log keeps.
-func TestAVersionIsOneAfterTheLastCommitted(t *testing.T) {
-	rt := drafted(t)
-	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-count", Term: "count"}, semantic.ReuseConcept{Concept: "C-count", Term: "tally"})
-	if c := concept(ontology(t, rt, runtime.Latest), "C-count"); c.Version != 2 || !slices.Equal(c.Aliases, []string{"count", "tally"}) {
-		t.Errorf("C-count, given two aliases in one request %+v", c)
-	}
-	apply(t, rt, agents, semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "x"},
-		semantic.ReviseConcept{Concept: "C-fee", Name: "fee", Definition: "charged per payment"})
-	if c := concept(ontology(t, rt, runtime.Latest), "C-fee"); c.Version != 1 {
-		t.Errorf("C-fee, defined and revised in one request %+v", c)
-	}
-}
-
-// TestWhatARequestLeavesKeepsToItsOntology: a node refuted for breaking its
-// concept may be; a recheck found to hold while a concept was loosened, or a
-// relation of a type deprecated, within the request, may not.
-func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
-	rt := drafted(t)
-	tightened := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-paid"}}
-	apply(t, rt, agents, tightened)
-	apply(t, rt, agents, semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted},
-		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N2", Outcome: semantic.Invalid})
-	loosened := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments"}
-	if err := try(t, rt, agents, loosened, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}, tightened); !errors.Is(err, semantic.ErrInvalid) {
-		t.Errorf("R1 found to hold while C-count was loosened within the request: %v", err)
-	}
-	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
-		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}})
-	if err := try(t, rt, agents, semantic.DefineRelationType{ID: "RT-new", Name: "new", Definition: "x"},
-		semantic.Relate{ID: "R3", Type: "RT-new", From: "N3", To: "N4"},
-		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
-		t.Errorf("a relation of a type deprecated within the request: %v", err)
-	}
-}
-
 // TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused: a node
 // is not left classified under a concept the same request deprecated.
 func TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused(t *testing.T) {
 	rt := drafted(t)
 	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
-	if err := try(t, rt, agents, semantic.DefineConcept{ID: "C-club", Domain: "D-pay", Name: "club", Definition: "x"},
-		semantic.ClassifyNode{Node: "N3", Concept: "C-club"},
-		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-club", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
-		t.Errorf("N3 classified under C-club, deprecated in the same request: %v", err)
+	if err := try(t, rt, person, semantic.ClassifyNode{Node: "N3", Concept: "C-count"},
+		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N3 classified under C-count, deprecated in the same request: %v", err)
 	}
 }
 
@@ -449,4 +377,63 @@ func TestAnIndexNewlyCoveringAConceptDeprecatedInTheRequestIsRefused(t *testing.
 	apply(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants", Concepts: []string{"C-merchant"}})
 	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"})
 	apply(t, rt, agents, semantic.ScopeIndex{Index: "X1", Scope: "merchants we pay", Concepts: []string{"C-merchant"}})
+}
+
+// TestAnOntologyObjectChangesOnceARequest: a concept or a relation type is
+// defined, revised, reused or deprecated at most once in a request, so that
+// no request goes through an ontology it does not leave: a source updated
+// while a relation type was made not to propagate, and made to again, would
+// miss what the type carries a change to.
+func TestAnOntologyObjectChangesOnceARequest(t *testing.T) {
+	rt := drafted(t)
+	for name, ops := range map[string][]semantic.Op{
+		"revised and back": {semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many, by day"},
+			semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments"}},
+		"given two aliases": {semantic.ReuseConcept{Concept: "C-count", Term: "count"}, semantic.ReuseConcept{Concept: "C-count", Term: "tally"}},
+		"defined and revised": {semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "x"},
+			semantic.ReviseConcept{Concept: "C-fee", Name: "fee", Definition: "charged per payment"}},
+	} {
+		if err := try(t, rt, agents, ops...); !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("%s in one request: %v", name, err)
+		}
+	}
+	if err := try(t, rt, person, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true},
+		semantic.UpdateSource{Source: "payments", Version: "v9"},
+		semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("stopped and started propagating in one request: %v", err)
+	}
+	if c := concept(ontology(t, rt, runtime.Latest), "C-count"); c.Version != 1 {
+		t.Errorf("C-count %+v", c)
+	}
+}
+
+// TestWhatARequestLeavesKeepsToItsOntology: what a request commits keeps to
+// the ontology as it leaves it: a relation made before its concept was
+// tightened in the request is refused; a recheck found to hold before is
+// opened again, to be verified under the concept as it is; a node refuted
+// keeps to nothing; a relation of a type the request deprecated is refused.
+func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}})
+	tightened := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-about"}}
+	if err := try(t, rt, agents, semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N3"}, tightened); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a relation its concept no longer allows once the request settled: %v", err)
+	}
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact stated about an entity"})
+	onlyPaid := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-paid"}}
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}, onlyPaid)
+	if open := rechecks(t, rt); open["relation:R1"] == nil {
+		t.Errorf("rechecks %v: want R1, found to hold before its concept was tightened in the request", sortedKeys(open))
+	}
+	apply(t, rt, agents, semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N2", Outcome: semantic.Invalid})
+	if err := try(t, rt, agents, semantic.DefineRelationType{ID: "RT-new", Name: "new", Definition: "x"},
+		semantic.Relate{ID: "R3", Type: "RT-new", From: "N3", To: "N4"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(t, rt, agents, semantic.Relate{ID: "R4", Type: "RT-new", From: "N4", To: "N3"},
+		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a relation of a type deprecated within the request: %v", err)
+	}
 }

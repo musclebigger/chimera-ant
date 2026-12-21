@@ -361,6 +361,25 @@ func carriedTo(tx Tx, ref Ref, affected []Affected) ([]Affected, error) {
 	return append(all, rest...), err
 }
 
+// ontologyTarget returns the concept or the relation type op changes, if any.
+func ontologyTarget(op semantic.Op) (Ref, bool) {
+	switch o := op.(type) {
+	case semantic.DefineConcept:
+		return Ref{semantic.KindConcept, o.ID}, true
+	case semantic.ReviseConcept:
+		return Ref{semantic.KindConcept, o.Concept}, true
+	case semantic.ReuseConcept:
+		return Ref{semantic.KindConcept, o.Concept}, true
+	case semantic.Deprecate:
+		return Ref{o.Kind, o.ID}, true
+	case semantic.DefineRelationType:
+		return Ref{semantic.KindRelationType, o.ID}, true
+	case semantic.ReviseRelationType:
+		return Ref{semantic.KindRelationType, o.ID}, true
+	}
+	return Ref{}, false
+}
+
 // keepsTo reports, as an error, whether the node's live relations are of the
 // relation types the concept's members take part in, for it to be classified
 // under it.
