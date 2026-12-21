@@ -363,6 +363,20 @@ func standing(r Reader, ref Ref) (in, itself bool, err error) {
 	return true, true, nil
 }
 
+// fallen reports whether an object no longer holds: invalidated, or a node
+// refuted. A node merged into another holds or not as that one.
+func fallen(r Reader, ref Ref) (bool, error) {
+	in, itself, err := standing(r, ref)
+	if err != nil || !in {
+		return !in, err
+	}
+	if ref.Kind != semantic.KindNode || !itself {
+		return false, nil
+	}
+	n, err := r.Node(ref.ID)
+	return err == nil && n.Verification == semantic.Refuted, err
+}
+
 // waiting reports whether an object waits to be verified again: evidence to
 // be verified again, or an object rechecked and not yet resolved.
 func waiting(r Reader, ref Ref) (bool, error) {

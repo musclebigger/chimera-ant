@@ -61,14 +61,17 @@ type Recheck struct {
 	Kind   ObjectKind
 	Object string
 	// Causes are what affected it since it opened, such as a data source's
-	// change, once for each time: each changes the recheck, however alike it
-	// is told, so that a resolution made before it is not taken. Paths are,
-	// for each, the objects from what the change touched to it, as "kind ID".
+	// change, once for each time, however alike told; Paths are, for each,
+	// the objects from what the change touched to it, as "kind ID".
 	Causes []string
 	Paths  [][]string
 	// Direct is set when a change affected the object itself, rather than
 	// through what it depends on.
-	Direct  bool
+	Direct bool
+	// Impacts counts the times the object was affected, over every time
+	// the recheck opened: each changes the recheck, opened again as it was
+	// too, so that a resolution made before it is not taken.
+	Impacts int
 	State   RecheckState
 	Outcome Outcome `json:",omitempty"`
 	Updated Stamp
@@ -85,7 +88,7 @@ func NewRecheck(kind ObjectKind, id, cause string, path []string, at Stamp) (*Re
 		return nil, err
 	}
 	return &Recheck{ID: RecheckID(kind, id), Kind: kind, Object: id, Causes: []string{cause}, Paths: [][]string{path},
-		Direct: len(path) == 2, State: Open, Updated: at}, nil
+		Direct: len(path) == 2, Impacts: 1, State: Open, Updated: at}, nil
 }
 
 // Affect takes in that cause affected the object again, along path: an
@@ -95,6 +98,7 @@ func (r *Recheck) Affect(cause string, path []string, at Stamp) {
 	if r.State != Open {
 		r.State, r.Outcome, r.Causes, r.Paths, r.Direct = Open, "", nil, nil, false
 	}
+	r.Impacts++
 	r.Updated = at
 	r.Causes = append(r.Causes, cause)
 	r.Paths = append(r.Paths, path)
@@ -109,16 +113,19 @@ func (r *Recheck) Retire(at Stamp) {
 	}
 }
 
-// Resolve records what verifying the object again found. A recheck retired
-// because its object was invalidated is resolved as invalid only, which says
-// why: whether it was, the caller knows.
-func (r *Recheck) Resolve(o Outcome, invalidated bool, at Stamp) error {
+// Resolve records what verifying the object again found: invalid when the
+// object no longer holds, invalidated or refuted, which the caller knows, and
+// only then. A recheck retired because its object was invalidated is
+// resolved so too, which says why.
+func (r *Recheck) Resolve(o Outcome, fallen bool, at Stamp) error {
 	switch {
 	case !slices.Contains([]Outcome{StillHolds, Amended, Invalid}, o):
 		return fmt.Errorf("%w: a recheck is resolved as still holding, amended or invalid, not %q", ErrInvalid, o)
-	case r.State == Retired && invalidated && o != Invalid:
-		return fmt.Errorf("%w: %s %s is invalidated: its recheck is resolved as invalid only", ErrState, r.Kind, r.Object)
-	case r.State != Open && !(r.State == Retired && invalidated):
+	case fallen && o != Invalid:
+		return fmt.Errorf("%w: %s %s no longer holds: its recheck is resolved as invalid", ErrState, r.Kind, r.Object)
+	case !fallen && o == Invalid:
+		return fmt.Errorf("%w: %s %s holds: invalidate or refute it first", ErrState, r.Kind, r.Object)
+	case r.State != Open && !(r.State == Retired && fallen):
 		return fmt.Errorf("%w: recheck %s is %s", ErrState, r.ID, r.State)
 	}
 	r.State, r.Outcome, r.Updated = Resolved, o, at

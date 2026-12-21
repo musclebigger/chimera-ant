@@ -170,7 +170,7 @@ func TestARecheckIsResolvedAndOpensAgainOnTheNextChange(t *testing.T) {
 	// What was made against the version before it opened again is not taken
 	// for it.
 	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "stale", Base: base,
-		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid}}})
+		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Amended}}})
 	if !errors.Is(err, runtime.ErrConflict) {
 		t.Errorf("a resolution on the version before: %v", err)
 	}
@@ -404,6 +404,7 @@ func TestAReviewedLossStaysReviewed(t *testing.T) {
 	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Gone, Fields: []string{"mcc"}})
 	apply(t, rt, person, update)
 	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Inapplicable},
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted},
 		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid})
 	if rc, err := submit(t, rt, person, update); err != nil || rc.Request.Status != runtime.NoOp {
 		t.Errorf("the update told again: %+v, %v", rc.Request, err)
@@ -789,5 +790,37 @@ func TestAnObjectInvalidatedIsResolvedInvalid(t *testing.T) {
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindIndex, ID: "X1", Reason: "not needed"})
 	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindIndex, Object: "X1", Outcome: semantic.StillHolds}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("an invalidated index said to still hold: %v", err)
+	}
+}
+
+// TestInvalidIsForWhatNoLongerHolds: a recheck is resolved as invalid once
+// its object no longer holds, refuted or invalidated, and only so.
+func TestInvalidIsForWhatNoLongerHolds(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1, holding, resolved as invalid: %v", err)
+	}
+	apply(t, rt, agents, semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1, refuted, said to still hold: %v", err)
+	}
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid})
+}
+
+// TestARecheckReopenedAsItWasIsChanged: a recheck resolved and opened again
+// as it was, in one request, is a change: a resolution made before it is not
+// taken.
+func TestARecheckReopenedAsItWasIsChanged(t *testing.T) {
+	rt := layered(t)
+	correction := semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}}
+	apply(t, rt, person, correction)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	base := current(t, rt)
+	apply(t, rt, person, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}, correction)
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "stale", Base: base,
+		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a resolution made before N1 was opened again: %v", err)
 	}
 }
