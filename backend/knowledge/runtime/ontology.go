@@ -307,7 +307,7 @@ func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 			return err
 		}
 		if c.Kind == semantic.KindRelationType && before.Propagates && !after.Propagates {
-			carried, err := carriedTo(tx, ref, all)
+			carried, err := carriedTo(tx, ref, all, changes)
 			if err != nil {
 				return err
 			}
@@ -354,8 +354,9 @@ func meaningChanged(c Change) bool {
 
 // carriedTo returns what the relations of the relation type ref carried a
 // change to while it propagated, but for what affected holds already: their
-// To nodes, and what rests on them.
-func carriedTo(tx Tx, ref Ref, affected []Affected) ([]Affected, error) {
+// To nodes, and what rests on them. Its relations are those in effect, and
+// those the request, its changes, invalidated.
+func carriedTo(tx Tx, ref Ref, affected []Affected, changes []Change) ([]Affected, error) {
 	seen := map[Ref]bool{ref: true}
 	for _, a := range affected {
 		seen[a.Ref] = true
@@ -363,6 +364,12 @@ func carriedTo(tx Tx, ref Ref, affected []Affected) ([]Affected, error) {
 	refs, err := tx.Referrers(ref.Kind, ref.ID)
 	if err != nil {
 		return nil, err
+	}
+	for _, c := range changes {
+		var rel struct{ Type string }
+		if c.Kind == semantic.KindRelation && c.Type == Invalidated && json.Unmarshal(c.After, &rel) == nil && rel.Type == ref.ID {
+			refs = append(refs, Ref{semantic.KindRelation, c.Object})
+		}
 	}
 	var queue []step
 	for _, x := range refs {
@@ -402,6 +409,10 @@ func ontologyTarget(op semantic.Op) (Ref, bool) {
 		return Ref{semantic.KindRelationType, o.ID}, true
 	case semantic.ReviseRelationType:
 		return Ref{semantic.KindRelationType, o.ID}, true
+	case semantic.Invalidate:
+		if o.Kind == semantic.KindConcept || o.Kind == semantic.KindRelationType {
+			return Ref{o.Kind, o.ID}, true
+		}
 	}
 	return Ref{}, false
 }

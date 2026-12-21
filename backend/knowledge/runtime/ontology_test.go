@@ -494,3 +494,29 @@ func TestAnAliasTakenBackRechecks(t *testing.T) {
 		t.Errorf("rechecks %v: want N1, classified under C-merchant, vendor taken back", sortedKeys(open))
 	}
 }
+
+// TestAnOntologyObjectRevisedIsNotInvalidatedInTheSameRequest: invalidating
+// is a change of a concept or a relation type too, once in a request.
+func TestAnOntologyObjectRevisedIsNotInvalidatedInTheSameRequest(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.DefineRelationType{ID: "RT-new", Name: "new", Definition: "x"})
+	if err := try(t, rt, person, semantic.ReviseRelationType{ID: "RT-new", Name: "new", Definition: "y"},
+		semantic.Invalidate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("RT-new revised and invalidated in one request: %v", err)
+	}
+}
+
+// TestARelationInvalidatedAsItsTypeStopsPropagatingRechecksWhatItCarried:
+// what a relation carried a change to before its type stopped propagating
+// is rechecked though the same request invalidated the relation.
+func TestARelationInvalidatedAsItsTypeStopsPropagatingRechecksWhatItCarried(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	apply(t, rt, person, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"},
+		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
+	}
+}
