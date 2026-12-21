@@ -391,14 +391,14 @@ func keepsTo(r Reader, n *semantic.Node, c *semantic.Concept) error {
 	return nil
 }
 
-// conforms reports, as an error, whether a node or a relation keeps to the
-// relation types the concepts of the nodes in it say their members take part
-// in.
+// conforms reports, as an error, whether a node or a relation in effect keeps
+// to the relation types the concepts of the nodes in it say their members
+// take part in.
 func conforms(r Reader, ref Ref) error {
 	switch ref.Kind {
 	case semantic.KindNode:
 		n, err := r.Node(ref.ID)
-		if err != nil || n.Concept == "" {
+		if err != nil || n.Concept == "" || !n.Live() {
 			return err
 		}
 		c, err := r.Concept(n.Concept)
@@ -408,7 +408,7 @@ func conforms(r Reader, ref Ref) error {
 		return keepsTo(r, n, c)
 	case semantic.KindRelation:
 		rel, err := r.Relation(ref.ID)
-		if err != nil {
+		if err != nil || !rel.Live() {
 			return err
 		}
 		t, err := r.RelationType(rel.Type)

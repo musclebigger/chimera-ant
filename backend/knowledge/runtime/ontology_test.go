@@ -374,3 +374,31 @@ func TestARelationBreakingItsConceptsIsNotFoundToHold(t *testing.T) {
 	apply(t, rt, agents, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "a count takes part in payments only"},
 		semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.Invalid})
 }
+
+// TestARequestKeepsToTheOntologyItLeaves: a relation made in a request that
+// loosens a concept for it and tightens it back is refused: what a request
+// commits keeps to the ontology as it leaves it.
+func TestARequestKeepsToTheOntologyItLeaves(t *testing.T) {
+	rt := drafted(t)
+	loose := semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about", "RT-paid"}}
+	tight := semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Aliases: []string{"vendor"},
+		Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"}
+	if err := try(t, rt, agents, loose, semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N1"}, tight); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a relation its concept allowed only within the request: %v", err)
+	}
+}
+
+// TestAVersionIsOneAfterTheLastCommitted: a concept revised several times in
+// one request is at the version after the one it was at, which the log keeps.
+func TestAVersionIsOneAfterTheLastCommitted(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-count", Term: "count"}, semantic.ReuseConcept{Concept: "C-count", Term: "tally"})
+	if c := concept(ontology(t, rt, runtime.Latest), "C-count"); c.Version != 2 || !slices.Equal(c.Aliases, []string{"count", "tally"}) {
+		t.Errorf("C-count, given two aliases in one request %+v", c)
+	}
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "x"},
+		semantic.ReviseConcept{Concept: "C-fee", Name: "fee", Definition: "charged per payment"})
+	if c := concept(ontology(t, rt, runtime.Latest), "C-fee"); c.Version != 1 {
+		t.Errorf("C-fee, defined and revised in one request %+v", c)
+	}
+}

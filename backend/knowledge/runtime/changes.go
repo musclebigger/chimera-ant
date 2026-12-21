@@ -341,6 +341,14 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if changes, err = rec.settle(); err != nil {
 		return nil, err
 	}
+	// What it commits keeps to the ontology as it leaves it.
+	for _, c := range changes {
+		if c.Kind == semantic.KindNode || c.Kind == semantic.KindRelation {
+			if err := conforms(tx, Ref{c.Kind, c.Object}); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, c := range changes {
 		later, err := tx.Changes(ChangeFilter{Since: req.Base, Kind: c.Kind, Object: c.Object})
 		if err != nil {
@@ -495,7 +503,11 @@ func (r *recorder) settle() ([]Change, error) {
 	var changes []Change
 	for _, t := range r.touched {
 		if t.before == nil || !bytes.Equal(content(t.ref.Kind, t.before), content(t.ref.Kind, t.after)) {
-			changes = append(changes, Change{Kind: t.ref.Kind, Object: t.ref.ID, Type: changeType(t.before, t.after), Before: t.before, After: t.after})
+			after, err := r.versioned(t)
+			if err != nil {
+				return nil, err
+			}
+			changes = append(changes, Change{Kind: t.ref.Kind, Object: t.ref.ID, Type: changeType(t.before, after), Before: t.before, After: after})
 			continue
 		}
 		if bytes.Equal(t.before, t.after) {
@@ -510,6 +522,42 @@ func (r *recorder) settle() ([]Change, error) {
 		}
 	}
 	return changes, nil
+}
+
+// versioned returns what a changed object is as committed: a concept or a
+// relation type at the version after the one it was at before the request,
+// or at its first, however many times the request revised it, so that every
+// version is one the log keeps.
+func (r *recorder) versioned(t touch) (json.RawMessage, error) {
+	if t.ref.Kind != semantic.KindConcept && t.ref.Kind != semantic.KindRelationType {
+		return t.after, nil
+	}
+	var was struct{ Version int }
+	if t.before != nil {
+		if err := json.Unmarshal(t.before, &was); err != nil {
+			return nil, err
+		}
+	}
+	obj, err := decode(t.ref.Kind, t.after)
+	if err != nil {
+		return nil, err
+	}
+	switch o := obj.(type) {
+	case *semantic.Concept:
+		if o.Version == was.Version+1 {
+			return t.after, nil
+		}
+		o.Version = was.Version + 1
+	case *semantic.RelationType:
+		if o.Version == was.Version+1 {
+			return t.after, nil
+		}
+		o.Version = was.Version + 1
+	}
+	if err := r.Tx.Save(obj); err != nil {
+		return nil, err
+	}
+	return json.Marshal(obj)
 }
 
 func changeType(before, after json.RawMessage) ChangeType {
