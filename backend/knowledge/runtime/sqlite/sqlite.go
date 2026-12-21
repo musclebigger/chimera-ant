@@ -289,6 +289,24 @@ func (t *txn) ids(query string, args ...any) ([]string, error) {
 	return ids, rows.Err()
 }
 
+func (t *txn) Built(kind semantic.ObjectKind, id string) ([]runtime.Ref, error) {
+	refs, err := t.Referrers(kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var merged []string
+	switch kind {
+	case semantic.KindDomain:
+		merged, err = t.ids("SELECT id FROM nodes WHERE domain = ? AND state = 'merged'", id)
+	case semantic.KindConcept:
+		merged, err = t.ids("SELECT id FROM nodes WHERE concept = ? AND state = 'merged'", id)
+	}
+	for _, m := range merged {
+		refs = append(refs, runtime.Ref{Kind: semantic.KindNode, ID: m})
+	}
+	return refs, err
+}
+
 func (t *txn) Syntheses(node string) ([]string, error) {
 	return t.ids("SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified', 'merged')", node)
 }

@@ -39,6 +39,10 @@ type Reader interface {
 	Referrers(kind semantic.ObjectKind, id string) ([]Ref, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
+	// Built returns what is built on a domain, a concept or a relation type:
+	// the live objects referring to it, and the nodes of it merged into
+	// others.
+	Built(kind semantic.ObjectKind, id string) ([]Ref, error)
 	// Syntheses returns the syntheses drawn from the node that are in
 	// effect, themselves or merged into another.
 	Syntheses(node string) ([]string, error)

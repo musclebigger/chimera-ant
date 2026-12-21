@@ -651,3 +651,44 @@ func TestAChangeOfTheOntologyAffectsWhatRestsOnIt(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUpdateBackToAVersionSeenIsNewForEvidenceNotTouchedSince: evidence
+// verified at a version, its source since moved by a correction elsewhere,
+// is to be verified again when its source is updated back to that version.
+func TestAnUpdateBackToAVersionSeenIsNewForEvidenceNotTouchedSince(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	apply(t, rt, agents, semantic.ReviewEvidence{Evidence: "E1", Validity: semantic.Valid})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ef56", Historical: true, Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Valid || e.SourceNow != "sha256:ef56" {
+		t.Errorf("E1, not touched by the correction, its source moved %+v", e)
+	}
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1, its source updated back to a version it was verified at %+v", e)
+	}
+}
+
+// TestAChangeOfADomainReachesThroughItsMergedNodes: a node of a domain and
+// a concept, merged into a node of another domain, carries a change of either
+// to it.
+func TestAChangeOfADomainReachesThroughItsMergedNodes(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.CreateDomain{ID: "D-risk", Name: "risk"},
+		semantic.AddNode{ID: "N7", Domain: "D-risk", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "the merchant code is 7997", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.ClassifyNode{Node: "N8", Concept: "C-merchant"},
+		semantic.MergeNodes{Into: "N7", Nodes: []string{"N8"}})
+	for _, from := range []runtime.Ref{{Kind: semantic.KindDomain, ID: "D-pay"}, {Kind: semantic.KindConcept, ID: "C-merchant"}} {
+		im, err := rt.Impact(ctx, []runtime.Ref{from})
+		must(t, err)
+		var got []string
+		for _, a := range im.Affected {
+			got = append(got, string(a.Kind)+" "+a.ID)
+		}
+		if !slices.Contains(got, "node N8") || !slices.Contains(got, "node N7") {
+			t.Errorf("impact of %v: %v", from, got)
+		}
+	}
+}

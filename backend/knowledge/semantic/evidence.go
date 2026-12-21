@@ -144,12 +144,19 @@ func (e *Evidence) Touch() {
 	}
 }
 
-// Readable takes in whether the version the evidence was read from can be
-// read, its source being now of version: not if what it says is gone; if it
-// is that version; otherwise, as historical says of older versions.
-func (e *Evidence) Readable(version string, historical, gone bool) {
+// Follow takes in that its source is now of version, whether the change
+// touched the evidence or not: the version is the one it was last said to
+// be, which a later change is told against, and whether the version the
+// evidence was read from can be read follows: not if what it says is gone;
+// if it is that version; otherwise, as historical says of older versions.
+// Whether it holds, Follow leaves as it is.
+func (e *Evidence) Follow(version string, historical, gone bool) {
 	if !e.Live() {
 		return
+	}
+	e.SourceNow = version
+	if version == e.SourceVersion {
+		e.SourceNow = ""
 	}
 	switch {
 	case gone:

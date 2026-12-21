@@ -88,16 +88,17 @@ func walk(r Reader, queue []step, seen map[Ref]bool) ([]Affected, error) {
 	return all, nil
 }
 
-// dependents are the objects that depend on an object: what rests on a
-// domain, a concept or a relation type; the evidence read from a data source; what evidence, or a link, is linked to; the relations and
-// indexes resting on a node, the syntheses drawn from it, merged or not, and
-// the node it was merged into; the To of a relation of a type that
-// propagates.
+// dependents are the objects that depend on an object: what is built on a
+// domain, a concept or a relation type, merged nodes included; the evidence
+// read from a data source; what evidence, or a link, is linked to; the
+// relations and indexes resting on a node, the syntheses drawn from it,
+// merged or not, and the node it was merged into; the To of a relation of a
+// type that propagates.
 func dependents(r Reader, ref Ref) ([]Ref, error) {
 	var out []Ref
 	switch ref.Kind {
 	case semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType:
-		return r.Referrers(ref.Kind, ref.ID)
+		return r.Built(ref.Kind, ref.ID)
 	case semantic.KindDataSource:
 		read, err := r.EvidenceFrom(ref.ID)
 		if err != nil {
@@ -246,9 +247,10 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 			}
 			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
-		// Whether the version it was read from can be read follows every
-		// change, touched or not; what was said to be gone stays gone.
-		e.Readable(op.Version, op.Historical, d.Gone(e))
+		// The version its source is of, and whether the version it was read
+		// from can be read, follow every change, touched or not; what was
+		// said to be gone stays gone.
+		e.Follow(op.Version, op.Historical, d.Gone(e))
 		if *e != was {
 			if err := tx.Save(e); err != nil {
 				return err
