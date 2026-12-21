@@ -115,13 +115,29 @@ func (rt *Runtime) Ontology(ctx context.Context, v Version) (Ontology, error) {
 	if err != nil {
 		return Ontology{}, err
 	}
-	history, err := rt.OntologyHistory(ctx)
-	for _, rev := range history {
-		if rev.Version <= o.Version {
-			o.Number = rev.Number
+	err = rt.store.View(ctx, func(r Reader) (err error) {
+		o.Number, err = ontologyNumber(r, o.Version)
+		return err
+	})
+	return o, err
+}
+
+// ontologyNumber returns the number of the version of the ontology in effect
+// at semantic version v: how many commits up to it changed the ontology.
+func ontologyNumber(r Reader, v Version) (int, error) {
+	versions := map[Version]bool{}
+	for _, kind := range []semantic.ObjectKind{semantic.KindConcept, semantic.KindRelationType} {
+		changes, err := r.Changes(ChangeFilter{Kind: kind})
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range changes {
+			if c.Version <= v {
+				versions[c.Version] = true
+			}
 		}
 	}
-	return o, err
+	return len(versions), nil
 }
 
 // ExportOntology returns the ontology in use now, as a package named
@@ -506,7 +522,13 @@ func keepsToOntology(r Reader, changes []Change) error {
 			if err := t.Usable(); err != nil {
 				return fmt.Errorf("relation %s: %w", rel.ID, err)
 			}
-		case semantic.KindConcept:
+		case semantic.KindConcept, semantic.KindRelationType:
+			if err := replacedInUse(r, c); err != nil {
+				return err
+			}
+			if c.Kind == semantic.KindRelationType {
+				continue
+			}
 			// What a concept came to say its members take part in is in use.
 			var before, after struct{ Relations []string }
 			if c.Before != nil {
@@ -563,6 +585,39 @@ func keepsToOntology(r Reader, changes []Change) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// replacedInUse reports, as an error, whether what a concept or a relation
+// type was deprecated for in the change is in use, as the request leaves it.
+func replacedInUse(r Reader, c Change) error {
+	var before, after struct{ Deprecated *semantic.Deprecation }
+	if c.Before != nil {
+		if err := json.Unmarshal(c.Before, &before); err != nil {
+			return err
+		}
+	}
+	if err := json.Unmarshal(c.After, &after); err != nil {
+		return err
+	}
+	if after.Deprecated == nil || after.Deprecated.ReplacedBy == "" || before.Deprecated != nil {
+		return nil
+	}
+	var err error
+	if c.Kind == semantic.KindConcept {
+		var by *semantic.Concept
+		if by, err = r.Concept(after.Deprecated.ReplacedBy); err == nil {
+			err = by.Usable()
+		}
+	} else {
+		var by *semantic.RelationType
+		if by, err = r.RelationType(after.Deprecated.ReplacedBy); err == nil {
+			err = by.Usable()
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s, replaced: %w", c.Kind, c.Object, err)
 	}
 	return nil
 }

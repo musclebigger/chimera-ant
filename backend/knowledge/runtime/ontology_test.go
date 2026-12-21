@@ -469,3 +469,17 @@ func TestWhatReplacesADeprecatedObjectStays(t *testing.T) {
 		t.Errorf("impact of RT-states: %+v", im.Affected)
 	}
 }
+
+// TestAReplacementIsInUseAsTheRequestLeavesIt: a concept deprecated for one
+// the same request deprecates is refused.
+func TestAReplacementIsInUseAsTheRequestLeavesIt(t *testing.T) {
+	rt := drafted(t)
+	if err := try(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x", ReplacedBy: "C-merchant"},
+		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("C-count replaced by C-merchant, deprecated in the same request: %v", err)
+	}
+	if err := try(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "x", ReplacedBy: "RT-about"},
+		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-about", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("RT-paid replaced by RT-about, deprecated in the same request: %v", err)
+	}
+}
