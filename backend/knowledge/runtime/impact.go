@@ -357,14 +357,16 @@ func retire(tx Tx, ref Ref, at semantic.Stamp) error {
 }
 
 // standing reports whether an object is in effect, and whether it is so
-// itself: a node merged into another is in effect through that one only.
+// itself: a node merged into another is in effect through that one only, as
+// long as that one is.
 func standing(r Reader, ref Ref) (in, itself bool, err error) {
 	o, err := load(r, ref)
 	if err != nil {
 		return false, false, err
 	}
 	if n, ok := o.(*semantic.Node); ok && n.State == semantic.Merged {
-		return true, false, nil
+		in, _, err := standing(r, Ref{semantic.KindNode, n.MergedInto})
+		return in, false, err
 	}
 	if l, ok := o.(interface{ Live() bool }); ok && !l.Live() {
 		return false, false, nil

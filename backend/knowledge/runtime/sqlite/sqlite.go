@@ -247,6 +247,13 @@ func about(kind semantic.ObjectKind) referrer {
 		WHERE u.state = 'open' AND json_extract(s.value, '$.Kind') = '` + string(kind) + `' AND json_extract(s.value, '$.ID') = ?`}
 }
 
+// aboutMerged is what refers to a node as what an open item is about: a node
+// merged into it, or into one merged into it, which is in effect through it.
+var aboutMerged = referrer{semantic.KindUnresolved, `WITH RECURSIVE merged(id) AS (
+		SELECT id FROM nodes WHERE merged_into = ?1 UNION SELECT n.id FROM nodes n JOIN merged m ON n.merged_into = m.id)
+	SELECT u.id FROM unresolved u, json_each(CAST(u.body AS TEXT), '$.Subjects') s
+		WHERE u.state = 'open' AND json_extract(s.value, '$.Kind') = 'node' AND json_extract(s.value, '$.ID') IN (SELECT id FROM merged)`}
+
 var referrers = map[semantic.ObjectKind][]referrer{
 	semantic.KindDomain: {
 		{semantic.KindConcept, "SELECT id FROM concepts WHERE domain = ? AND state = 'active'"},
@@ -267,6 +274,7 @@ var referrers = map[semantic.ObjectKind][]referrer{
 		{semantic.KindNode, "SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified')"},
 		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE node = ? AND state = 'active'"},
 		about(semantic.KindNode),
+		aboutMerged,
 	},
 	semantic.KindRelation: {
 		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE relation = ? AND state = 'active'"},

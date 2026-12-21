@@ -293,3 +293,23 @@ func TestWhatAnOpenItemIsAboutStaysWhileItIsOpen(t *testing.T) {
 		}
 	}
 }
+
+// TestAMergedNodeIsInEffectAsItsCanonical: an open item about a node merged
+// into another keeps that one from being invalidated; invalidated, the
+// merged node is no longer in effect for an item to be about.
+func TestAMergedNodeIsInEffectAsItsCanonical(t *testing.T) {
+	rt := indexed(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "55,139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.MergeNodes{Into: "N7", Nodes: []string{"N8"}},
+		semantic.RaiseUnresolved{ID: "U1", Index: "X3", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N8"}}, Note: "one count only"})
+	if err := try(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N7", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N7 invalidated, an item open about N8, merged into it: %v", err)
+	}
+	apply(t, rt, agents, semantic.SettleUnresolved{ID: "U1", State: semantic.ItemDismissed, Basis: "N7 is to go"})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N7", Reason: "not a fact"})
+	if err := try(t, rt, agents, semantic.RaiseUnresolved{ID: "U2", Index: "X3", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N8"}}, Note: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("an item about N8, merged into N7, invalidated: %v", err)
+	}
+}
