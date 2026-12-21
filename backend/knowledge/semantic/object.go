@@ -39,6 +39,9 @@ const (
 	// KindDataSource is what is told of a data source evidence is read
 	// from, which belongs with Evidence.
 	KindDataSource ObjectKind = "data_source"
+	// KindRecheck is an object a change affected, waiting to be verified
+	// again.
+	KindRecheck ObjectKind = "recheck"
 )
 
 // lifecycle is what the objects that are active until invalidated share.

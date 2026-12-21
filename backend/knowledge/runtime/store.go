@@ -45,6 +45,10 @@ type Reader interface {
 	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
 	LinksFrom(evidence string) ([]*semantic.EvidenceLink, error)
 	DataSource(id string) (*semantic.DataSource, error)
+	Recheck(id string) (*semantic.Recheck, error)
+	// OpenRechecks returns the rechecks waiting for their objects to be
+	// verified again, in order.
+	OpenRechecks() ([]*semantic.Recheck, error)
 	// EvidenceFrom returns the live evidence read from the data source.
 	EvidenceFrom(source string) ([]*semantic.Evidence, error)
 

@@ -136,6 +136,39 @@ func (e *Evidence) SourceChanged(version string, historical bool) bool {
 	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
 }
 
+// Lost takes in that what the evidence says can no longer be read where it
+// was, its source being now of version: it is to be verified again, and
+// cannot be from where it was read. It reports whether the evidence changed.
+func (e *Evidence) Lost(version string) bool {
+	if !e.Live() {
+		return false
+	}
+	was := *e
+	e.Validity, e.Access = Pending, Unavailable
+	if version != e.SourceVersion {
+		e.SourceNow = version
+	}
+	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
+}
+
+// Touched reports whether a change of its source, as change says with the
+// fields and the places it names, touches the evidence: an update touches all
+// of it, a correction the places, a restructuring the fields, and what is
+// gone what it names, or all if it names nothing.
+func (e *Evidence) Touched(change SourceChange, fields, locations []string) bool {
+	switch change {
+	case "", Updated:
+		return true
+	case Corrected:
+		return slices.Contains(locations, e.Location)
+	case Restructured:
+		return slices.Contains(fields, e.Field.Name)
+	case Gone:
+		return len(fields)+len(locations) == 0 || slices.Contains(fields, e.Field.Name) || slices.Contains(locations, e.Location)
+	}
+	return false
+}
+
 // Verifiable reports whether the evidence can be verified again: the version
 // it was read from can still be read.
 func (e *Evidence) Verifiable() bool { return e.Access == Available }

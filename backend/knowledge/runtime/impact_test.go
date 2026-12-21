@@ -1,0 +1,174 @@
+package runtime_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// What a change affects (#14), through Submit, on a real database.
+
+// layered is withManual organized further:
+//
+//	E1 (payments, mcc, psp_reference=1) supports N1
+//	E2 (payments, merchant, psp_reference=2) supports N2
+//	E3 (manual.md, fraud definition, §7) supports N5
+//	S1 is drawn from N1 and N2; index X1 organizes N1
+//	R1: N1 about N3, which does not propagate
+//	R2: N5 defines N2, which propagates
+func layered(t *testing.T) *runtime.Runtime {
+	t.Helper()
+	rt := withManual(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N5", Domain: "D-pay", Kind: semantic.Fact, Statement: "fraud is a share of amount", Sources: []semantic.Source{{Work: "W3", Candidate: "c1"}}},
+		semantic.DefineRelationType{ID: "RT-defines", Name: "defines", Definition: "the From defines how the To is counted", Propagates: true},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"},
+		semantic.RecordEvidence{ID: "E2", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"},
+			Location: "psp_reference=2", Quote: "55139"},
+		semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W3", Candidate: "c1"}, Field: semantic.Field{Source: "manual.md", Name: "fraud definition"}, Quote: "amount"},
+		semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports},
+		semantic.LinkEvidence{ID: "L2", Evidence: "E2", Node: "N2", Stance: semantic.Supports},
+		semantic.LinkEvidence{ID: "L3", Evidence: "E3", Node: "N5", Stance: semantic.Supports},
+		semantic.AddNode{ID: "S1", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the busiest merchant is a gym", DerivedFrom: []string{"N1", "N2"}},
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1"}},
+		semantic.Relate{ID: "R1", Type: "RT-about", From: "N1", To: "N3"},
+		semantic.Relate{ID: "R2", Type: "RT-defines", From: "N5", To: "N2"})
+	return rt
+}
+
+// rechecks are the open rechecks, by ID.
+func rechecks(t *testing.T, rt *runtime.Runtime) map[string]*semantic.Recheck {
+	t.Helper()
+	open := map[string]*semantic.Recheck{}
+	read(t, rt, func(r runtime.Reader) error {
+		all, err := r.OpenRechecks()
+		for _, x := range all {
+			open[x.ID] = x
+		}
+		return err
+	})
+	return open
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestACorrectedRecordRechecksWhatRestsOnIt(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	// Only the evidence at the corrected record is to be verified again.
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending {
+		t.Errorf("E1 at the corrected record %+v", e)
+	}
+	if e := evidence(t, rt, "E2"); e.Validity != semantic.Valid {
+		t.Errorf("E2 at another record %+v", e)
+	}
+	// What rests on it, through the dependencies, and not N3, which N1 is
+	// merely about.
+	open := rechecks(t, rt)
+	if got := sortedKeys(open); !slices.Equal(got, []string{"index:X1", "node:N1", "node:S1", "relation:R1"}) {
+		t.Fatalf("rechecks %v", got)
+	}
+	if n1 := open["node:N1"]; !n1.Direct || !strings.Contains(n1.Causes[0], "source payments corrected to sha256:cd34") {
+		t.Errorf("N1's recheck %+v", n1)
+	}
+	if s1 := open["node:S1"]; s1.Direct || !slices.Equal(s1.Paths[0], []string{"evidence E1", "node N1", "node S1"}) {
+		t.Errorf("S1's recheck %+v", s1)
+	}
+	// Being affected does not make it wrong.
+	read(t, rt, func(r runtime.Reader) error {
+		n, err := r.Node("N1")
+		if err == nil && (n.State != semantic.Unclassified || n.Verified() != semantic.Unverified) {
+			t.Errorf("N1 rechecked %+v", n)
+		}
+		return err
+	})
+}
+
+func TestAChangePropagatesOnlyAlongRelationsThatPropagate(t *testing.T) {
+	rt := layered(t)
+	// A correction of the manual, a document, at the place the evidence is.
+	apply(t, rt, person, semantic.UpdateSource{Source: "manual.md", Version: "sha256:78", Historical: true, Change: semantic.Corrected,
+		Locations: []string{"§7, paragraph 2"}})
+	open := rechecks(t, rt)
+	if got := sortedKeys(open); !slices.Equal(got, []string{"node:N2", "node:N5", "node:S1", "relation:R2"}) {
+		t.Fatalf("rechecks %v", got)
+	}
+	if n2 := open["node:N2"]; !slices.Equal(n2.Paths[0], []string{"evidence E3", "node N5", "relation R2", "node N2"}) {
+		t.Errorf("N2's recheck %+v", n2)
+	}
+	// A chain of propagating relations going round ends.
+	apply(t, rt, agents, semantic.Relate{ID: "R3", Type: "RT-defines", From: "N2", To: "N5"})
+	im, err := rt.Impact(ctx, []runtime.Ref{{Kind: semantic.KindEvidence, ID: "E3"}})
+	must(t, err)
+	var got []string
+	for _, a := range im.Affected {
+		got = append(got, string(a.Kind)+" "+a.ID)
+	}
+	if im.Version != current(t, rt) || !slices.Equal(got, []string{"node N5", "relation R2", "relation R3", "node N2", "node S1"}) {
+		t.Errorf("impact of E3 at version %d: %v", im.Version, got)
+	}
+}
+
+func TestAStructuralChangeOrALossTouchesWhatItNames(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Restructured, Fields: []string{"merchant"}})
+	if e1, e2 := evidence(t, rt, "E1"), evidence(t, rt, "E2"); e1.Validity != semantic.Valid || e2.Validity != semantic.Pending || !e2.Verifiable() {
+		t.Errorf("after merchant was restructured: E1 %+v, E2 %+v", e1, e2)
+	}
+	// What can no longer be read cannot be verified again.
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Gone, Locations: []string{"psp_reference=1"}})
+	if e := evidence(t, rt, "E1"); e.Validity != semantic.Pending || e.Verifiable() {
+		t.Errorf("E1 gone %+v", e)
+	}
+	if got := sortedKeys(rechecks(t, rt)); !slices.Contains(got, "node:N1") || !slices.Contains(got, "node:N2") {
+		t.Errorf("rechecks %v", got)
+	}
+	if err := try(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "v9", Change: "renamed"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("an unknown change: %v", err)
+	}
+}
+
+func TestARecheckIsResolvedAndOpensAgainOnTheNextChange(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	base := current(t, rt)
+	// The Semantic Agents verify N1 again, and say what they found, in one
+	// request: the change log keeps both.
+	rc, err := submit(t, rt, agents, semantic.VerifyNode{Node: "N1", Verification: semantic.Verified},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	must(t, err)
+	if got := summary(rc.Changes); !slices.Equal(got, []string{"node N1 modified", "recheck node:N1 modified"}) {
+		t.Errorf("resolving changed %v", got)
+	}
+	if _, ok := rechecks(t, rt)["node:N1"]; ok {
+		t.Error("N1's recheck is still open")
+	}
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("resolved twice: %v", err)
+	}
+	// Another change opens it again, with that change only.
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ef56", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	n1 := rechecks(t, rt)["node:N1"]
+	if n1 == nil || len(n1.Causes) != 1 || !strings.Contains(n1.Causes[0], "sha256:ef56") || n1.Outcome != "" {
+		t.Fatalf("N1's recheck opened again %+v", n1)
+	}
+	// What was made against the version before it opened again is not taken
+	// for it.
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "stale", Base: base,
+		Ops: []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.Invalid}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a resolution on the version before: %v", err)
+	}
+}

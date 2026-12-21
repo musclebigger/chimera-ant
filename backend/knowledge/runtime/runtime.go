@@ -70,7 +70,7 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		}
 		return tx.Insert(c)
 	case semantic.DefineRelationType:
-		t, err := semantic.NewRelationType(op.ID, op.Name, op.Definition, at)
+		t, err := semantic.NewRelationType(op.ID, op.Name, op.Definition, op.Propagates, at)
 		if err != nil {
 			return err
 		}
@@ -225,37 +225,16 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		}
 		return tx.Save(e)
 	case semantic.UpdateSource:
-		switch d, err := tx.DataSource(op.Source); {
-		case err == nil:
-			if err := d.Update(op.Version, op.Historical, at); err != nil {
-				return err
-			}
-			if err := tx.Save(d); err != nil {
-				return err
-			}
-		case IsNotFound(err):
-			d, err := semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
-			if err != nil {
-				return err
-			}
-			if err := tx.Insert(d); err != nil {
-				return err
-			}
-		default:
-			return err
-		}
-		read, err := tx.EvidenceFrom(op.Source)
+		return updateSource(tx, op, at)
+	case semantic.ResolveRecheck:
+		r, err := tx.Recheck(semantic.RecheckID(op.Kind, op.Object))
 		if err != nil {
 			return err
 		}
-		for _, e := range read {
-			if e.SourceChanged(op.Version, op.Historical) {
-				if err := tx.Save(e); err != nil {
-					return err
-				}
-			}
+		if err := r.Resolve(op.Outcome, at); err != nil {
+			return err
 		}
-		return nil
+		return tx.Save(r)
 	case semantic.CreateIndex:
 		d, err := tx.Domain(op.Domain)
 		if err != nil {

@@ -21,6 +21,7 @@
 - 综合结论：`{"op":"synthesis","id":"S-...","statement":"...","sources":["节点 ID","节点 ID"],"evidence":["..."]}`，sources 是至少两个节点（候选节点、统一实体或综合结论），不是关系或未解决事项
 - 证据：`{"op":"evidence","id":"EV-...","candidate":"N-07","field":"原样抄录这个候选节点的一条证据","quote":"这条证据说了什么","node":"N-03","stance":"supports|contradicts","degree":"strong|partial|weak"}`，把一个候选节点的证据记成证据，关联到一个节点（或用 `"relation":"R..."` 关联到一条关系），写明是支持还是反驳。同一条证据可以支持一个节点、反驳另一个：再用同一个 id 关联即可，不用重记
 - 验证：`{"op":"verify","node":"N-04","verification":"verified|refuted|unverified","reason":"..."}`。有证据不等于成立：说法（claim）有证据支持也仍是未验证，要你判断成立后才标为 verified，被证据反驳就标 refuted
+- 复核结论：`{"op":"recheck","kind":"node|relation|index","object":"N-03","outcome":"still_holds|amended|invalid","reason":"..."}`。来源数据变化后，依据它的对象会列为待复核（semantic_overview 的"待复核"）：受影响不等于错误，回到数据核对后，仍成立就是 still_holds；需要修正就先提交修正（证据、关系等），再记 amended；不再成立就先作废或标为 refuted，再记 invalid
 - 未解决事项：`{"op":"unresolved","id":"U-...","note":"..."}`；解决了：`{"op":"resolve","id":"U-..."}`
 - 提议下一步：`{"op":"propose","task":"classify|consolidate|relate|abstract","objects":["..."],"reason":"..."}`。你认为还有该组织的对象，但不归你管、或者这一层做不完时用它，Knowledge Runner 会把它放进下一层
 

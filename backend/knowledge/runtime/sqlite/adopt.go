@@ -24,6 +24,7 @@ var tables = []struct {
 	{semantic.KindEvidence, "evidence"},
 	{semantic.KindEvidenceLink, "evidence_links"},
 	{semantic.KindDataSource, "data_sources"},
+	{semantic.KindRecheck, "rechecks"},
 	{semantic.KindIndex, "indexes"},
 }
 

@@ -13,9 +13,12 @@
 // version give the same whatever is committed meanwhile. Trace and TraceAt
 // follow a node back to the Workers' candidates and fields.
 //
+// Impact tells what a change would affect, along what depends on what; a
+// change of a data source rechecks what rests on the evidence it touches, in
+// the same transaction, for the Semantic Agents to verify again.
+//
 // Still to come on these ways in: the changes waiting to be organized (#10),
-// corrections from Knowledge Control Plane (#13), and what a change affects
-// (#14).
+// and corrections from Knowledge Control Plane (#13).
 //
 // It depends on the semantic and production packages, and on its Store; the
 // store in a SQLite database is in package sqlite.

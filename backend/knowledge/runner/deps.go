@@ -31,8 +31,8 @@ type Change struct {
 // make one task, however many sources call for it.
 type Item struct {
 	Object ObjectID
-	// Task is classify, consolidate, relate or abstract; empty leaves it to
-	// the space.
+	// Task is classify, consolidate, relate or abstract, or verify: verify
+	// again an object a change affected (#14); empty leaves it to the space.
 	Task string
 	// Causes are the changes, signals and proposals the task comes from.
 	// Knowledge Runtime tells each with one cause; Knowledge Runner merges
