@@ -119,12 +119,13 @@ func (n *Node) Classify(c *Concept, at Stamp) error {
 	switch {
 	case !n.Live():
 		return fmt.Errorf("%w: node %s is %s", ErrState, n.ID, n.State)
-	case !c.Live():
-		return fmt.Errorf("%w: concept %s is invalidated", ErrState, c.ID)
 	case c.Domain != n.Domain:
 		return fmt.Errorf("%w: concept %s is of domain %s, node %s of domain %s", ErrInvalid, c.ID, c.Domain, n.ID, n.Domain)
 	case n.Concept == c.ID:
 		return nil
+	}
+	if err := c.Usable(); err != nil {
+		return err
 	}
 	n.State, n.Concept, n.Updated = Classified, c.ID, at
 	return nil

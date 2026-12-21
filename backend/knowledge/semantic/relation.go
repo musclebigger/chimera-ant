@@ -21,9 +21,10 @@ func NewRelation(id string, t *RelationType, from, to *Node, basis []string, at 
 	if err := required("a relation's ID", id); err != nil {
 		return nil, err
 	}
+	if err := t.usable(); err != nil {
+		return nil, err
+	}
 	switch {
-	case !t.Live():
-		return nil, fmt.Errorf("%w: relation type %s is invalidated", ErrState, t.ID)
 	case from.ID == to.ID:
 		return nil, fmt.Errorf("%w: a relation's ends are two nodes", ErrInvalid)
 	}

@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-21'
-export const basis = 'main（ef33544：#8、#3、#18、#11、#5、#14 已合并），加上 issue-4-index-state 分支上的 Index 组织状态'
+export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7-ontology-versions 分支上的 Ontology 起草与版本化生效'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -210,7 +210,7 @@ const objectProgress = {
   42: [
     ['六类核心对象', [
       ['Semantic Domain', 'done', '#3，backend/knowledge/semantic'],
-      ['Ontology', 'partial', '概念与关系类型的存储，带版本，不预置任何业务类型（#3）；起草与按版本生效在 #7'],
+      ['Ontology', 'done', '不预置，Semantic Agents 起草后经校验直接生效（#3、#7）；本体版本由变更日志算出，每版记下改了什么、为什么；概念有稳定 ID、名称、别名、定义、适用范围、属性、关系约束、来源和版本，可修订、复用（记为别名）、废弃；修订和废弃按 #14 列出待复核的知识；本体包作为独立契约带入后续运行，只供起草'],
       ['Semantic Index（子 Index 与 Node 引用、语义范围、统计、版本）', 'done', '树形单父、Node 多引用、语义范围与覆盖概念、挪动与调整（#3、#4）；未解决事项是结构化对象，记种类、对象、状态和依据；统计与最后变化的版本读时计算，按稳定 ID 去重（Runtime.IndexState）；按范围和概念检索'],
       ['Node', 'done', '未分类、已分类、归并进统一节点、失效；稳定身份，追溯到多个候选节点（#3）'],
       ['Relation', 'done', '类型须是 Ontology 定义过的，可跨语义域（#3）'],
@@ -492,6 +492,8 @@ export const sediment = {
       ['未解决事项做成结构化对象后，成员真的在用它接力：一次运行登记了 7 条（重复候选、语义冲突、证据不足、其他），都写明涉及的对象；其中 4 条由别的成员处理并写下依据，比如冲突那条回数据核对后写明「两种口径都与数据相符，不是事实矛盾」。同一条被两个成员先后处理，第二次被拒，拦得对。只存一段文字的旧做法看不出这些。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
       ['索引的语义域边界会挡住成员想做的组织：抽象成员两次想把另一个域的综合结论放进本域索引，都被拒（索引只组织本域节点，#3 定下的约束）。提示词里没讲清这个约束，白交了两次；已补上。是否允许索引跨域组织，等真有跨域组织的需求时再定。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
       ['不预设目录时，成员按语义域各建了一个根索引，没有拆分层级，也没有每个概念一个：3 个域 10 个概念，3 个索引，各覆盖本域的概念、组织 5 到 7 个节点。层级要等索引里的东西多到需要拆的时候才会出现。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
+      ['本体版本按提交计，一份草稿要作为一个变更请求提交，v1 才是首轮草稿：testbed 把成员数组里的每个操作各自作为一个请求提交，第一次运行定义 7 个概念、6 种关系类型、修订 1 次，本体就走到了 v14，v1 只是第一个关系类型。正式的 Semantic Agents 起草本体时应把一次起草的概念和关系类型放进同一个请求。', '2026-12-21 #7 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerInheritsOntology/20261221-234746 与 20261221-235322'],
+      ['带入的本体包被当作起草依据，而不是原样照搬：第二次运行拿到上一次导出的 7 个概念，成员逐个重新定义，source 都写明来自 dabstep-run-1@v14，名称、别名、定义保持一致；同一数据集上全部采用是合理的。复用（reuse）这次没有用到：同一份数据里没有出现新叫法。', '2026-12-21 #7 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerInheritsOntology/20261221-234746 与 20261221-235322'],
       ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],

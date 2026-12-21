@@ -68,9 +68,11 @@ func (x *Index) under(parent *Index) error {
 func (x *Index) covered(concepts []*Concept) ([]string, error) {
 	var ids []string
 	for _, c := range concepts {
+		// A concept covered before it was deprecated may stay covered.
+		if err := c.Usable(); err != nil && (!c.Live() || !slices.Contains(x.Concepts, c.ID)) {
+			return nil, err
+		}
 		switch {
-		case !c.Live():
-			return nil, fmt.Errorf("%w: concept %s is invalidated", ErrState, c.ID)
 		case c.Domain != x.Domain:
 			return nil, fmt.Errorf("%w: concept %s is of domain %s, index %s of domain %s", ErrInvalid, c.ID, c.Domain, x.ID, x.Domain)
 		}

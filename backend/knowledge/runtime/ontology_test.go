@@ -1,0 +1,231 @@
+package runtime_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// drafted is the fixture's work with the first ontology the Semantic Agents
+// drafted from it, as one commit, and nodes organized under it.
+func drafted(t *testing.T) *runtime.Runtime {
+	t.Helper()
+	rt := fixture(t)
+	apply(t, rt, agents,
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.DefineRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"},
+		semantic.DefineRelationType{ID: "RT-paid", Name: "paid", Definition: "one paid the other"},
+		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid", Aliases: []string{"vendor"},
+			Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"},
+		semantic.DefineConcept{ID: "C-count", Domain: "D-pay", Name: "payment count", Definition: "how many payments"})
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
+		semantic.ClassifyNode{Node: "N2", Concept: "C-count"},
+		semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N1"})
+	return rt
+}
+
+func ontology(t *testing.T, rt *runtime.Runtime, v runtime.Version) runtime.Ontology {
+	t.Helper()
+	o, err := rt.Ontology(ctx, v)
+	must(t, err)
+	return o
+}
+
+func concept(o runtime.Ontology, id string) *semantic.Concept {
+	for _, c := range o.Concepts {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// TestTheFirstOntologyIsVersionOne: the concepts and relation types the
+// Semantic Agents draft first take effect as version 1 of the ontology,
+// recorded with the request and run that made it; there is none before.
+func TestTheFirstOntologyIsVersionOne(t *testing.T) {
+	rt := fixture(t)
+	if o := ontology(t, rt, runtime.Latest); o.Number != 0 || len(o.Concepts) != 0 {
+		t.Errorf("the ontology before any %+v", o)
+	}
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "run-1", Key: "draft", Base: runtime.InitialVersion, Reason: "first draft",
+		Ops: []semantic.Op{semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+			semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
+			semantic.DefineRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"}}})
+	must(t, err)
+	o := ontology(t, rt, runtime.Latest)
+	if o.Number != 1 || len(o.Concepts) != 1 || len(o.RelationTypes) != 1 || o.Concepts[0].Version != 1 {
+		t.Errorf("the ontology drafted %+v", o)
+	}
+	history, err := rt.OntologyHistory(ctx)
+	must(t, err)
+	if len(history) != 1 || history[0].Number != 1 || history[0].Run != "run-1" || history[0].Reason != "first draft" || len(history[0].Changes) != 2 {
+		t.Errorf("history %+v", history)
+	}
+}
+
+// TestARevisedConceptIsANewVersionAndRechecksWhatRestsOnIt: a concept
+// revised is at its next version, a new version of the ontology whose change
+// says what it was and is; the version before stays readable, and what rests
+// on the concept is rechecked. Revising it as it is changes nothing.
+func TestARevisedConceptIsANewVersionAndRechecksWhatRestsOnIt(t *testing.T) {
+	rt := drafted(t)
+	first := current(t, rt)
+	revise := semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "a business paid by card", Aliases: []string{"vendor"},
+		Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"}
+	apply(t, rt, agents, revise)
+	o := ontology(t, rt, runtime.Latest)
+	if c := concept(o, "C-merchant"); o.Number != 2 || c.Version != 2 || c.Definition != "a business paid by card" {
+		t.Errorf("the ontology revised: number %d, %+v", o.Number, c)
+	}
+	if c := concept(ontology(t, rt, first), "C-merchant"); c.Version != 1 || c.Definition != "who is paid" {
+		t.Errorf("C-merchant at version %d %+v", first, c)
+	}
+	history, err := rt.OntologyHistory(ctx)
+	must(t, err)
+	if last := history[len(history)-1]; last.Number != 2 || len(last.Changes) != 1 || last.Changes[0].Type != runtime.Modified || last.Changes[0].Before == nil {
+		t.Errorf("version 2 of the ontology %+v", last)
+	}
+	if open := rechecks(t, rt); open["node:N1"] == nil || open["relation:R1"] == nil {
+		t.Errorf("rechecks %v: want N1, classified under C-merchant, and R1, of it", sortedKeys(open))
+	}
+	before := current(t, rt)
+	if rc, err := submit(t, rt, agents, revise); err != nil || rc.Request.Status != runtime.NoOp || current(t, rt) != before {
+		t.Errorf("revised as it is: %+v, %v", rc.Request, err)
+	}
+}
+
+// TestAConceptIsReusedForATermOfTheSameMeaning: a term judged to mean a
+// concept already defined becomes an alias of it, the concept keeping its
+// identity; judged so again, the judgment is recorded and changes nothing.
+func TestAConceptIsReusedForATermOfTheSameMeaning(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-merchant", Term: "supplier"})
+	c := concept(ontology(t, rt, runtime.Latest), "C-merchant")
+	if !slices.Equal(c.Aliases, []string{"supplier", "vendor"}) || c.Version != 2 || c.ID != "C-merchant" {
+		t.Errorf("C-merchant reused for supplier %+v", c)
+	}
+	before := current(t, rt)
+	rc, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "run-2", Key: "reuse-vendor", Base: before, Reason: "vendor means merchant here",
+		Ops: []semantic.Op{semantic.ReuseConcept{Concept: "C-merchant", Term: "vendor"}}})
+	if err != nil || rc.Request.Status != runtime.NoOp || current(t, rt) != before {
+		t.Fatalf("reused for an alias: %+v, %v", rc.Request, err)
+	}
+	read(t, rt, func(r runtime.Reader) error {
+		reqs, err := r.Requests(runtime.RequestFilter{Run: "run-2"})
+		if err == nil && (len(reqs) != 1 || reqs[0].Status != runtime.NoOp || reqs[0].Ops[0].Verb != "reuse concept") {
+			t.Errorf("run-2's requests %+v", reqs)
+		}
+		return err
+	})
+	for name, op := range map[string]semantic.ReuseConcept{
+		"for no term":   {Concept: "C-merchant"},
+		"of no concept": {Concept: "C-none", Term: "x"},
+	} {
+		if err := try(t, rt, agents, op); err == nil {
+			t.Errorf("reused %s", name)
+		}
+	}
+}
+
+// TestADeprecatedConceptIsNotUsedAnyMore: a concept deprecated stays, with
+// what replaces it; no node is classified under it any more, and those that
+// are are rechecked.
+func TestADeprecatedConceptIsNotUsedAnyMore(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-business", Domain: "D-pay", Name: "business", Definition: "any business paid"})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "too narrow", ReplacedBy: "C-business"})
+	c := concept(ontology(t, rt, runtime.Latest), "C-merchant")
+	if c.Deprecated == nil || c.Deprecated.ReplacedBy != "C-business" || c.State != semantic.Active {
+		t.Errorf("C-merchant deprecated %+v", c)
+	}
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Errorf("rechecks %v: want N1", sortedKeys(open))
+	}
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
+	for name, c := range map[string]struct {
+		op   semantic.Op
+		want error
+	}{
+		"classified under it":    {semantic.ClassifyNode{Node: "N3", Concept: "C-merchant"}, semantic.ErrState},
+		"deprecated again":       {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"}, semantic.ErrState},
+		"replaced by itself":     {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x", ReplacedBy: "C-count"}, semantic.ErrInvalid},
+		"replaced by deprecated": {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x", ReplacedBy: "C-merchant"}, semantic.ErrState},
+		"with no reason":         {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count"}, semantic.ErrInvalid},
+		"a node":                 {semantic.Deprecate{Kind: semantic.KindNode, ID: "N1", Reason: "x"}, semantic.ErrInvalid},
+	} {
+		if err := try(t, rt, person, c.op); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-business"})
+}
+
+// TestAConceptSaysWhatRelationsItsMembersTakePartIn: a member of a concept
+// that says its relation types takes part in no other; one said to take part
+// in none in particular takes part in any.
+func TestAConceptSaysWhatRelationsItsMembersTakePartIn(t *testing.T) {
+	rt := drafted(t)
+	if err := try(t, rt, agents, semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N1"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("N1, a merchant, in a relation its concept does not say: %v", err)
+	}
+	apply(t, rt, agents, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about", "RT-paid"}})
+	apply(t, rt, agents, semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N1"})
+	if err := try(t, rt, agents, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-none"}}); !errors.Is(err, semantic.ErrNotFound) {
+		t.Errorf("a concept saying a relation type that is not: %v", err)
+	}
+}
+
+// TestARevisedRelationTypeRechecksItsRelations: a relation type revised is at
+// its next version, and the relations of it are rechecked; deprecated, no
+// relation is made of it any more.
+func TestARevisedRelationTypeRechecksItsRelations(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
+	o := ontology(t, rt, runtime.Latest)
+	if i := slices.IndexFunc(o.RelationTypes, func(t *semantic.RelationType) bool { return t.ID == "RT-about" }); o.RelationTypes[i].Version != 2 || !o.RelationTypes[i].Propagates {
+		t.Errorf("RT-about revised %+v", o.RelationTypes[i])
+	}
+	if open := rechecks(t, rt); open["relation:R1"] == nil {
+		t.Errorf("rechecks %v: want R1", sortedKeys(open))
+	}
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-paid", Reason: "says nothing about payments"})
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
+	if err := try(t, rt, agents, semantic.Relate{ID: "R3", Type: "RT-paid", From: "N3", To: "N2"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a relation of a deprecated type: %v", err)
+	}
+}
+
+// TestAnOntologyRevisedOnAnOldVersionIsRefused: a revision made against the
+// version before another took effect is refused, not laid over it.
+func TestAnOntologyRevisedOnAnOldVersionIsRefused(t *testing.T) {
+	rt := drafted(t)
+	base := current(t, rt)
+	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "corrected by a person"})
+	_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: "stale", Base: base,
+		Ops: []semantic.Op{semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "the agents' own"}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("revised on the version before: %v", err)
+	}
+}
+
+// TestTheOntologyIsCarriedAsAPackage: the ontology in use is exported, with
+// its domains, aliases and versions, and without what is deprecated.
+func TestTheOntologyIsCarriedAsAPackage(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "a fact, not a concept"})
+	p, err := rt.ExportOntology(ctx, "fuwalls-dabstep")
+	must(t, err)
+	if p.Source != "fuwalls-dabstep" || p.Number != 2 || len(p.Domains) != 1 || len(p.Concepts) != 1 || len(p.RelationTypes) != 2 {
+		t.Fatalf("package %+v", p)
+	}
+	if c := p.Concepts[0]; c.ID != "C-merchant" || !slices.Equal(c.Aliases, []string{"vendor"}) || c.Version != 1 || c.Domain != "D-pay" {
+		t.Errorf("the merchant packaged %+v", c)
+	}
+}

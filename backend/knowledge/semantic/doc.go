@@ -5,8 +5,12 @@
 // the ontology the Semantic Agents define says them.
 //
 //   - Domain: a space of knowledge its concepts, nodes and indexes belong to.
-//   - Ontology: the concepts of each domain and the relation types, each at
-//     a version, never overwritten (drafting and versioned activation: #7).
+//   - Ontology: the concepts of each domain and the relation types, which
+//     the Semantic Agents draft and which take effect with no one to approve
+//     them; a concept has a stable ID, a name and aliases, a definition and
+//     scope, its members' attributes and relation types, and a source. Each
+//     is at a version, revised to the next or deprecated, never overwritten;
+//     an ontology package carries them to a later run to draft from.
 //   - Index: the state of organization of part of a domain, never full text,
 //     in trees: its one parent or none, its scope and the concepts it covers,
 //     the nodes it organizes, which other indexes may organize too, and what
