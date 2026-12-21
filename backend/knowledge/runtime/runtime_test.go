@@ -355,7 +355,8 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 		}
 	}
 	// Ending what refers first, in one batch, then the object.
-	apply(t, rt, person, inv(semantic.KindRelation, "R1"), inv(semantic.KindNode, "S1"), inv(semantic.KindNode, "N2"), inv(semantic.KindEvidence, "E1"))
+	apply(t, rt, person, inv(semantic.KindRelation, "R1"), inv(semantic.KindNode, "S1"), inv(semantic.KindEvidenceLink, "L-E1"),
+		inv(semantic.KindNode, "N2"), inv(semantic.KindEvidence, "E1"))
 	read(t, rt, func(r runtime.Reader) error {
 		n2, err := r.Node("N2")
 		if err != nil {

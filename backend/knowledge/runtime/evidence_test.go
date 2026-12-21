@@ -352,3 +352,30 @@ func TestASynthesisChecksItsSharedNodesOnce(t *testing.T) {
 		t.Errorf("%d nodes read for a synthesis of %d", s.nodes, len(chain))
 	}
 }
+
+// TestEvidenceInUseIsNotInvalidated: evidence, a node or a relation that live
+// links refer to is not invalidated until the links are.
+func TestEvidenceInUseIsNotInvalidated(t *testing.T) {
+	rt := withManual(t)
+	apply(t, rt, agents,
+		semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N1"},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"},
+		semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N2", Stance: semantic.Supports},
+		semantic.LinkEvidence{ID: "L2", Evidence: "E1", Relation: "R1", Stance: semantic.Contradicts})
+	inv := func(kind semantic.ObjectKind, id string) semantic.Op {
+		return semantic.Invalidate{Kind: kind, ID: id, Reason: "wrong"}
+	}
+	for _, c := range []struct {
+		op   semantic.Op
+		left string
+	}{
+		{inv(semantic.KindEvidence, "E1"), "evidence_link L1"},
+		{inv(semantic.KindRelation, "R1"), "evidence_link L2"},
+	} {
+		if err := try(t, rt, person, c.op); !errors.Is(err, semantic.ErrState) || !strings.Contains(err.Error(), c.left) {
+			t.Errorf("%+v: %v, want refused for %s", c.op, err, c.left)
+		}
+	}
+	apply(t, rt, person, inv(semantic.KindEvidenceLink, "L1"), inv(semantic.KindEvidenceLink, "L2"),
+		inv(semantic.KindEvidence, "E1"), inv(semantic.KindRelation, "R1"))
+}

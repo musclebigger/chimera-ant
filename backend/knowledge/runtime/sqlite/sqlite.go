@@ -241,6 +241,13 @@ var referrers = map[semantic.ObjectKind][]struct {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE ? IN (from_node, to_node) AND state = 'active'"},
 		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_nodes n ON n.idx = i.id WHERE n.node = ? AND i.state = 'active'"},
 		{semantic.KindNode, "SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified')"},
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE node = ? AND state = 'active'"},
+	},
+	semantic.KindRelation: {
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE relation = ? AND state = 'active'"},
+	},
+	semantic.KindEvidence: {
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE evidence = ? AND state = 'active'"},
 	},
 	semantic.KindIndex: {
 		{semantic.KindIndex, "SELECT id FROM indexes WHERE parent = ? AND state = 'active'"},

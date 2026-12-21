@@ -37,7 +37,8 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 		semantic.LinkEvidence{ID: "L3", Evidence: "E3", Node: "N3", Stance: semantic.Supports},
 		semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N2", Reason: "wrong"})     // 4
-	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindEvidence, ID: "E3", Reason: "wrong"}, // 5
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindEvidenceLink, ID: "L3", Reason: "wrong"}, // 5
+		semantic.Invalidate{Kind: semantic.KindEvidence, ID: "E3", Reason: "wrong"},
 		semantic.Invalidate{Kind: semantic.KindNode, ID: "N3", Reason: "wrong"})
 
 	at(t, rt, 1, func(s runtime.Snapshot) error {
@@ -117,7 +118,8 @@ func TestTheLatestVersionIsTheSemanticLayerAsKept(t *testing.T) {
 	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
 	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-gym"}, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
 		semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"})
-	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "wrong"})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindEvidenceLink, ID: "L1", Reason: "wrong"},
+		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "wrong"})
 
 	kinds := []semantic.ObjectKind{semantic.KindDomain, semantic.KindConcept, semantic.KindRelationType, semantic.KindNode,
 		semantic.KindRelation, semantic.KindEvidence, semantic.KindEvidenceLink, semantic.KindIndex}
