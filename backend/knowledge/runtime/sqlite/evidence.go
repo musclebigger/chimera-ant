@@ -36,17 +36,49 @@ type attached struct {
 	Node     string
 	Relation string
 	Created  semantic.Stamp
+	ending
+}
+
+// ending is whether an object ended: its state, and its invalidation.
+type ending struct {
+	State       semantic.State
+	Invalidated *semantic.Invalidation
+}
+
+// target is the kind and the ID of what the evidence was attached to.
+func (a attached) target() (semantic.ObjectKind, string) {
+	if a.Node != "" {
+		return semantic.KindNode, a.Node
+	}
+	return semantic.KindRelation, a.Relation
 }
 
 // link is the link evidence attached before #5 became, as JSON: it supports
-// what the evidence was attached to, since the evidence was. It is nil for
-// evidence attached to nothing, as all evidence is since.
-func (a attached) link() (json.RawMessage, error) {
+// what the evidence was attached to, since the evidence was, and it ended
+// when the evidence did, or else when what it was attached to did, as told
+// by to. It is nil for evidence attached to nothing, as all evidence is
+// since.
+func (a attached) link(to ending) (json.RawMessage, error) {
 	if a.Node == "" && a.Relation == "" {
 		return nil, nil
 	}
-	return json.Marshal(map[string]any{"ID": "L-" + a.ID, "Evidence": a.ID, "Node": a.Node, "Relation": a.Relation,
-		"Stance": semantic.Supports, "State": semantic.Active, "Created": a.Created})
+	l := map[string]any{"ID": "L-" + a.ID, "Evidence": a.ID, "Node": a.Node, "Relation": a.Relation,
+		"Stance": semantic.Supports, "State": semantic.Active, "Created": a.Created}
+	ended := a.ending
+	if ended.State != semantic.Invalidated {
+		ended = to
+	}
+	if ended.State == semantic.Invalidated && ended.Invalidated != nil {
+		l["State"], l["Invalidated"] = semantic.Invalidated, ended.Invalidated
+	}
+	return json.Marshal(l)
+}
+
+// ended reads whether an object ended from its JSON.
+func ended(body string) (ending, error) {
+	var e ending
+	err := json.Unmarshal([]byte(body), &e)
+	return e, err
 }
 
 // attachedEvidence is evidence attached before #5, as it is since: of a
@@ -116,15 +148,29 @@ func migrateEvidence(db *sql.DB) error {
 			e.ID, e.Source.Work, e.Source.Candidate, e.Field.Source, e.State, moved); err != nil {
 			return err
 		}
-		link, err := a.link()
+		if a.Node == "" && a.Relation == "" {
+			continue
+		}
+		kind, id := a.target()
+		table := map[semantic.ObjectKind]string{semantic.KindNode: "nodes", semantic.KindRelation: "relations"}[kind]
+		var to string
+		if err := tx.QueryRow(`SELECT body FROM `+table+` WHERE id = ?`, id).Scan(&to); err != nil {
+			return fmt.Errorf("evidence %s attached to %s %s: %w", a.ID, kind, id, err)
+		}
+		end, err := ended(to)
 		if err != nil {
 			return err
 		}
-		if link == nil {
-			continue
+		link, err := a.link(end)
+		if err != nil {
+			return err
+		}
+		var state struct{ State semantic.State }
+		if err := json.Unmarshal(link, &state); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO evidence_links (id, evidence, node, relation, state, body) VALUES (?, ?, ?, ?, ?, ?)`,
-			"L-"+a.ID, a.ID, null(a.Node), null(a.Relation), semantic.Active, link); err != nil {
+			"L-"+a.ID, a.ID, null(a.Node), null(a.Relation), state.State, link); err != nil {
 			return fmt.Errorf("evidence %s: %w", a.ID, err)
 		}
 	}

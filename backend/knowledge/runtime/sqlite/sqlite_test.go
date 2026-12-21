@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -511,5 +512,75 @@ func TestANodeFromBeforeVerificationVerifiedAndBackIsAsItWas(t *testing.T) {
 	}})
 	if err != nil || rc.Request.Status != runtime.NoOp {
 		t.Errorf("a node from before verification verified and back: %+v, %+v, %v", rc.Request, rc.Changes, err)
+	}
+}
+
+// TestEvidenceAttachedToWhatEndedMovesToAnEndedLink: evidence of #3 that was
+// invalidated, or attached to a node that was, becomes a link that is
+// invalidated too, as of when that was; before, it is live.
+func TestEvidenceAttachedToWhatEndedMovesToAnEndedLink(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	old(t, path)
+	// In the database of #3, as it is, before it is moved: at version 3, E2,
+	// attached to N1, invalidated; at version 4, N1 invalidated.
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := `"State":"invalidated","Invalidated":{"By":{"Role":"human","Name":"auditor"},"At":"2026-12-20T01:00:00Z","Reason":"wrong"}`
+	e2 := `{"ID":"E2","Node":"N1","Source":{"Work":"W1","Candidate":"c1"},"Field":{"Source":"payments","Name":"merchant"},` +
+		`"Quote":"x","SourceVersion":"v1",` + gone + `,"Created":{"By":{"Role":"semantic_agents","Name":"classifier"},"At":"2026-12-20T00:00:00Z"}}`
+	var n1 string
+	if err := db.QueryRow(`SELECT body FROM nodes WHERE id = 'N1'`).Scan(&n1); err != nil {
+		t.Fatal(err)
+	}
+	n1 = strings.Replace(n1, `"State":"unclassified"`, gone, 1)
+	for _, q := range []string{
+		`INSERT INTO evidence (id, node, work, candidate, state, body) VALUES ('E2', 'N1', 'W1', 'c1', 'invalidated', '` + e2 + `')`,
+		`INSERT INTO change_requests (id, key, status, version, body) VALUES ('CR3', 'k3', 'committed', 3, '{}'), ('CR4', 'k4', 'committed', 4, '{}')`,
+		`INSERT INTO changes (request, version, kind, object, type, after) VALUES ('CR3', 3, 'evidence', 'E2', 'created', '` + e2 + `')`,
+		`UPDATE nodes SET state = 'invalidated', body = '` + n1 + `' WHERE id = 'N1'`,
+		`INSERT INTO changes (request, version, kind, object, type, after) VALUES ('CR4', 4, 'node', 'N1', 'invalidated', '` + n1 + `')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(s)
+	defer rt.Close()
+	states := func(v runtime.Version) map[string]semantic.State {
+		got := map[string]semantic.State{}
+		if err := rt.At(ctx, v, func(snap runtime.Snapshot) error {
+			links, err := snap.LinksOf(semantic.KindNode, "N1")
+			for _, l := range links {
+				got[l.ID] = l.State
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for v, want := range map[runtime.Version]map[string]semantic.State{
+		2:              {"L-E1": semantic.Active},
+		3:              {"L-E1": semantic.Active, "L-E2": semantic.Invalidated},
+		4:              {"L-E1": semantic.Invalidated, "L-E2": semantic.Invalidated},
+		runtime.Latest: {"L-E1": semantic.Invalidated, "L-E2": semantic.Invalidated},
+	} {
+		got := states(v)
+		if len(got) != len(want) {
+			t.Errorf("links of N1 at version %d: %v, want %v", v, got, want)
+		}
+		for id, state := range want {
+			if got[id] != state {
+				t.Errorf("link %s at version %d is %s, want %s", id, v, got[id], state)
+			}
+		}
 	}
 }

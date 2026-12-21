@@ -75,14 +75,21 @@ func (s *snapshot) IDs(kind semantic.ObjectKind) ([]string, error) {
 	return slices.Compact(ids), nil
 }
 
-// at reads the object of kind with id as it was at the snapshot's version.
-func at[T any](s *snapshot, kind semantic.ObjectKind, id string) (*T, error) {
+// object reads, as JSON, the object of kind with id as it was at the
+// snapshot's version.
+func (s *snapshot) object(kind semantic.ObjectKind, id string) (string, error) {
 	var after string
 	err := s.t.q.QueryRowContext(s.t.ctx, "SELECT after FROM changes WHERE kind = ? AND object = ? AND version <= ? ORDER BY id DESC LIMIT 1",
 		kind, id, s.v).Scan(&after)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %s %s at version %d", semantic.ErrNotFound, kind, id, s.v)
+		return "", fmt.Errorf("%w: %s %s at version %d", semantic.ErrNotFound, kind, id, s.v)
 	}
+	return after, err
+}
+
+// at reads the object of kind with id as it was at the snapshot's version.
+func at[T any](s *snapshot, kind semantic.ObjectKind, id string) (*T, error) {
+	after, err := s.object(kind, id)
 	if err != nil {
 		return nil, err
 	}
@@ -143,12 +150,22 @@ func (s *snapshot) attachedLinks(field, value string) ([]*semantic.EvidenceLink,
 		if err := json.Unmarshal([]byte(r), &a); err != nil {
 			return nil, err
 		}
-		data, err := a.link()
-		if err != nil {
+		if a.Node == "" && a.Relation == "" {
+			continue
+		}
+		var to ending
+		kind, id := a.target()
+		switch body, err := s.object(kind, id); {
+		case err == nil:
+			if to, err = ended(body); err != nil {
+				return nil, err
+			}
+		case !errors.Is(err, semantic.ErrNotFound):
 			return nil, err
 		}
-		if data == nil {
-			continue
+		data, err := a.link(to)
+		if err != nil {
+			return nil, err
 		}
 		l := new(semantic.EvidenceLink)
 		if err := json.Unmarshal(data, l); err != nil {
