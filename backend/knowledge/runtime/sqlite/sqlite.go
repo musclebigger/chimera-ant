@@ -7,8 +7,8 @@
 // Semantic Change Log has two: change requests, and the changes they
 // committed. Beside Knowledge Runtime's checks, the database refuses on its
 // own what must never happen: deleting an object, changing work once written,
-// moving evidence or a node's sources, changing the log, and two requests
-// committing one version.
+// moving evidence, its links or a node's sources, changing the log, and two
+// requests committing one version.
 package sqlite
 
 import (
@@ -42,6 +42,10 @@ func Open(path string) (*Store, error) {
 	// One connection: writes are serialized, and every transaction sees
 	// the foreign keys on.
 	db.SetMaxOpenConns(1)
+	if err := migrateEvidence(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("sqlite: move evidence to its links: %w", err)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: create the tables: %w", err)
@@ -81,11 +85,9 @@ CREATE TABLE IF NOT EXISTS relations (
 	id TEXT PRIMARY KEY, type TEXT NOT NULL REFERENCES relation_types(id),
 	from_node TEXT NOT NULL REFERENCES nodes(id), to_node TEXT NOT NULL REFERENCES nodes(id),
 	state TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS evidence (
-	id TEXT PRIMARY KEY, node TEXT REFERENCES nodes(id), relation TEXT REFERENCES relations(id),
-	work TEXT NOT NULL, candidate TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL,
-	FOREIGN KEY (work, candidate) REFERENCES candidates(work, id),
-	CHECK ((node IS NULL) <> (relation IS NULL)));
+` + evidenceTable("evidence") + `
+` + linksTable + `
+CREATE TABLE IF NOT EXISTS data_sources (id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS indexes (
 	id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(id), parent TEXT REFERENCES indexes(id),
 	state TEXT NOT NULL, body TEXT NOT NULL);
@@ -110,15 +112,18 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "indexes", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "indexes", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_changed BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, '%s are never changed'); END;\n", t, t, t)
 	}
-	b.WriteString(`CREATE TRIGGER IF NOT EXISTS evidence_stays BEFORE UPDATE ON evidence
-	WHEN NEW.node IS NOT OLD.node OR NEW.relation IS NOT OLD.relation OR NEW.work IS NOT OLD.work OR NEW.candidate IS NOT OLD.candidate
+	b.WriteString(`CREATE TRIGGER IF NOT EXISTS evidence_is_never_moved BEFORE UPDATE ON evidence
+	WHEN NEW.work IS NOT OLD.work OR NEW.candidate IS NOT OLD.candidate OR NEW.source IS NOT OLD.source
 	BEGIN SELECT RAISE(ABORT, 'evidence is never moved'); END;
+CREATE TRIGGER IF NOT EXISTS links_are_never_moved BEFORE UPDATE ON evidence_links
+	WHEN NEW.evidence IS NOT OLD.evidence OR NEW.node IS NOT OLD.node OR NEW.relation IS NOT OLD.relation
+	BEGIN SELECT RAISE(ABORT, 'an evidence link is never moved'); END;
 CREATE TRIGGER IF NOT EXISTS relation_ends_stay BEFORE UPDATE ON relations
 	WHEN NEW.type IS NOT OLD.type OR NEW.from_node IS NOT OLD.from_node OR NEW.to_node IS NOT OLD.to_node
 	BEGIN SELECT RAISE(ABORT, 'a relation''s type and ends are never changed'); END;
@@ -236,6 +241,13 @@ var referrers = map[semantic.ObjectKind][]struct {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE ? IN (from_node, to_node) AND state = 'active'"},
 		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_nodes n ON n.idx = i.id WHERE n.node = ? AND i.state = 'active'"},
 		{semantic.KindNode, "SELECT d.id FROM nodes d JOIN node_derivations s ON s.node = d.id WHERE s.source = ? AND d.state IN ('unclassified', 'classified')"},
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE node = ? AND state = 'active'"},
+	},
+	semantic.KindRelation: {
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE relation = ? AND state = 'active'"},
+	},
+	semantic.KindEvidence: {
+		{semantic.KindEvidenceLink, "SELECT id FROM evidence_links WHERE evidence = ? AND state = 'active'"},
 	},
 	semantic.KindIndex: {
 		{semantic.KindIndex, "SELECT id FROM indexes WHERE parent = ? AND state = 'active'"},
@@ -289,22 +301,53 @@ func (t *txn) MergedInto(node string) ([]*semantic.Node, error) {
 	return nodes, nil
 }
 
-func (t *txn) EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error) {
+func (t *txn) DataSource(id string) (*semantic.DataSource, error) {
+	return get[semantic.DataSource](t, "data_sources", "data source", id)
+}
+
+func (t *txn) EvidenceLink(id string) (*semantic.EvidenceLink, error) {
+	return get[semantic.EvidenceLink](t, "evidence_links", "evidence link", id)
+}
+
+// linkColumn is the column of evidence_links naming what of kind a link is
+// to.
+func linkColumn(kind semantic.ObjectKind) (string, error) {
 	column := map[semantic.ObjectKind]string{semantic.KindNode: "node", semantic.KindRelation: "relation"}[kind]
 	if column == "" {
-		return nil, fmt.Errorf("%w: evidence is attached to nodes and relations, not to a %s", semantic.ErrInvalid, kind)
+		return "", fmt.Errorf("%w: evidence is linked to nodes and relations, not to a %s", semantic.ErrInvalid, kind)
 	}
-	ids, err := t.ids("SELECT id FROM evidence WHERE "+column+" = ?", id)
+	return column, nil
+}
+
+func (t *txn) LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error) {
+	column, err := linkColumn(kind)
 	if err != nil {
 		return nil, err
 	}
-	var all []*semantic.Evidence
-	for _, x := range ids {
-		e, err := t.Evidence(x)
+	return each(t, t.EvidenceLink, "SELECT id FROM evidence_links WHERE "+column+" = ?", id)
+}
+
+func (t *txn) LinksFrom(evidence string) ([]*semantic.EvidenceLink, error) {
+	return each(t, t.EvidenceLink, "SELECT id FROM evidence_links WHERE evidence = ?", evidence)
+}
+
+func (t *txn) EvidenceFrom(source string) ([]*semantic.Evidence, error) {
+	return each(t, t.Evidence, "SELECT id FROM evidence WHERE source = ? AND state = 'active'", source)
+}
+
+// each reads, with get, the objects whose IDs query selects, in order.
+func each[T any](t *txn, get func(string) (*T, error), query string, args ...any) ([]*T, error) {
+	ids, err := t.ids(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var all []*T
+	for _, id := range ids {
+		obj, err := get(id)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, e)
+		all = append(all, obj)
 	}
 	return all, nil
 }
@@ -395,8 +438,19 @@ func (t *txn) Insert(obj any) error {
 		if err := exists("evidence", "evidence", o.ID); err != nil {
 			return err
 		}
-		return t.exec("INSERT INTO evidence (id, node, relation, work, candidate, state, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			o.ID, null(o.Node), null(o.Relation), o.Source.Work, o.Source.Candidate, o.State, body)
+		return t.exec("INSERT INTO evidence (id, work, candidate, source, state, body) VALUES (?, ?, ?, ?, ?, ?)",
+			o.ID, o.Source.Work, o.Source.Candidate, o.Field.Source, o.State, body)
+	case *semantic.DataSource:
+		if err := exists("data_sources", "data source", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO data_sources (id, body) VALUES (?, ?)", o.ID, body)
+	case *semantic.EvidenceLink:
+		if err := exists("evidence_links", "evidence link", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO evidence_links (id, evidence, node, relation, state, body) VALUES (?, ?, ?, ?, ?, ?)",
+			o.ID, o.Evidence, null(o.Node), null(o.Relation), o.State, body)
 	case *semantic.Index:
 		if err := exists("indexes", "index", o.ID); err != nil {
 			return err
@@ -410,9 +464,9 @@ func (t *txn) Insert(obj any) error {
 	return fmt.Errorf("sqlite: cannot insert a %T", obj)
 }
 
-// Save implements runtime.Tx. It writes what may change of an object: its
-// state and its body, and a node's concept and canonical node; what an
-// object refers to otherwise never changes.
+// Save implements runtime.Tx. It writes an object as it now is: its state
+// and body, and the columns of what it refers to, so that the database
+// refuses on its own to move evidence, a link or a relation.
 func (t *txn) Save(obj any) error {
 	body, err := json.Marshal(obj)
 	if err != nil {
@@ -429,9 +483,16 @@ func (t *txn) Save(obj any) error {
 		return t.update("UPDATE nodes SET concept = ?, merged_into = ?, state = ?, body = ? WHERE id = ?", "node", o.ID,
 			null(o.Concept), null(o.MergedInto), o.State, body, o.ID)
 	case *semantic.Relation:
-		return t.update("UPDATE relations SET state = ?, body = ? WHERE id = ?", "relation", o.ID, o.State, body, o.ID)
+		return t.update("UPDATE relations SET type = ?, from_node = ?, to_node = ?, state = ?, body = ? WHERE id = ?", "relation", o.ID,
+			o.Type, o.From, o.To, o.State, body, o.ID)
 	case *semantic.Evidence:
-		return t.update("UPDATE evidence SET state = ?, body = ? WHERE id = ?", "evidence", o.ID, o.State, body, o.ID)
+		return t.update("UPDATE evidence SET work = ?, candidate = ?, source = ?, state = ?, body = ? WHERE id = ?", "evidence", o.ID,
+			o.Source.Work, o.Source.Candidate, o.Field.Source, o.State, body, o.ID)
+	case *semantic.EvidenceLink:
+		return t.update("UPDATE evidence_links SET evidence = ?, node = ?, relation = ?, state = ?, body = ? WHERE id = ?", "evidence link", o.ID,
+			o.Evidence, null(o.Node), null(o.Relation), o.State, body, o.ID)
+	case *semantic.DataSource:
+		return t.update("UPDATE data_sources SET body = ? WHERE id = ?", "data source", o.ID, body, o.ID)
 	case *semantic.Index:
 		if err := t.update("UPDATE indexes SET state = ?, body = ? WHERE id = ?", "index", o.ID, o.State, body, o.ID); err != nil {
 			return err

@@ -56,14 +56,42 @@ type Relate struct {
 	Basis              []string
 }
 
-// AttachEvidence attaches evidence to a node or a relation: one of Node and
-// Relation is set. The evidence is a field the source candidate rests on; its
-// version, and its location unless Location says, are the work's.
-type AttachEvidence struct {
-	ID, Node, Relation    string
+// VerifyNode records whether a node's statement holds.
+type VerifyNode struct {
+	Node         string
+	Verification Verification
+}
+
+// RecordEvidence records evidence: a field the source candidate rests on. Its
+// type and version, and its location unless Location says, are the work's.
+type RecordEvidence struct {
+	ID                    string
 	Source                Source
 	Field                 Field
 	Location, Quote, Hash string
+}
+
+// LinkEvidence links evidence to a node or a relation, one of Node and
+// Relation: whether it supports or contradicts it, and how much.
+type LinkEvidence struct {
+	ID, Evidence, Node, Relation string
+	Stance                       Stance
+	Degree                       Degree
+}
+
+// ReviewEvidence records what verifying evidence again found: Valid or
+// Inapplicable.
+type ReviewEvidence struct {
+	Evidence string
+	Validity Validity
+}
+
+// UpdateSource takes in that a data source is now of a version, and whether
+// the versions it was of before can still be read: the evidence read from
+// another version of it is to be verified again.
+type UpdateSource struct {
+	Source, Version string
+	Historical      bool
 }
 
 // CreateIndex creates an index of a domain, under another or under none.
@@ -87,9 +115,13 @@ func (DefineConcept) Verb() string      { return "define concept" }
 func (DefineRelationType) Verb() string { return "define relation type" }
 func (AddNode) Verb() string            { return "add node" }
 func (ClassifyNode) Verb() string       { return "classify node" }
+func (VerifyNode) Verb() string         { return "verify node" }
 func (MergeNodes) Verb() string         { return "merge nodes" }
 func (Relate) Verb() string             { return "relate" }
-func (AttachEvidence) Verb() string     { return "attach evidence" }
+func (RecordEvidence) Verb() string     { return "record evidence" }
+func (LinkEvidence) Verb() string       { return "link evidence" }
+func (ReviewEvidence) Verb() string     { return "review evidence" }
+func (UpdateSource) Verb() string       { return "update source" }
 func (CreateIndex) Verb() string        { return "create index" }
 func (SetIndexNodes) Verb() string      { return "set index nodes" }
 func (Invalidate) Verb() string         { return "invalidate" }
@@ -101,9 +133,13 @@ func (DefineConcept) Allowed() []Role      { return organizers }
 func (DefineRelationType) Allowed() []Role { return organizers }
 func (AddNode) Allowed() []Role            { return organizers }
 func (ClassifyNode) Allowed() []Role       { return correctors }
+func (VerifyNode) Allowed() []Role         { return correctors }
 func (MergeNodes) Allowed() []Role         { return correctors }
 func (Relate) Allowed() []Role             { return correctors }
-func (AttachEvidence) Allowed() []Role     { return organizers }
+func (RecordEvidence) Allowed() []Role     { return organizers }
+func (LinkEvidence) Allowed() []Role       { return correctors }
+func (ReviewEvidence) Allowed() []Role     { return correctors }
+func (UpdateSource) Allowed() []Role       { return correctors }
 func (CreateIndex) Allowed() []Role        { return organizers }
 func (SetIndexNodes) Allowed() []Role      { return organizers }
 func (Invalidate) Allowed() []Role         { return correctors }

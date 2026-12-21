@@ -1,43 +1,100 @@
 package semantic
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
+
+// SourceType is the type of a data source: what its fields are and how a
+// place in it is told. The types below are known; any other is a type of its
+// own, told the same way as a document.
+type SourceType string
+
+const (
+	// Database: a table; a field is a column, a place a record's key.
+	Database SourceType = "database"
+	// Document: such as a PDF; a field is a part of it, a place a page and
+	// a paragraph.
+	Document SourceType = "document"
+	// Spreadsheet: a field is a sheet's column, a place a cell.
+	Spreadsheet SourceType = "spreadsheet"
+	// API: a field is a response's field path, a place a request.
+	API SourceType = "api"
+	// Image: a field is what is shown, a place a region of the image.
+	Image SourceType = "image"
+	// Computation: a field is an output, a place the run and its inputs'
+	// versions.
+	Computation SourceType = "computation"
+)
 
 // Field names a field of the data a task package brings: its data source and
-// itself.
+// itself, a column of a table or a part of a document.
 type Field struct {
 	Source string
 	Name   string
 }
 
-// Evidence is what a node or a relation rests on: a field a candidate of the
-// knowledge production layer rests on, where in its source it is, the quote
-// or the hash of what it says, and the version of the source it was read
-// from, so that it can be traced and verified again. The version and, unless
-// said, the place are the ones the work records for the field: they are not
-// anyone's to give otherwise. Evidence is never changed: what it says stays
-// as it was read; when it no longer holds it is invalidated, and stays.
+// Validity is whether evidence still holds for what its source now is.
+type Validity string
+
+const (
+	// Valid: it holds, as far as anyone knows.
+	Valid Validity = "valid"
+	// Pending: its source changed since it was read; it is to be verified
+	// again.
+	Pending Validity = "pending"
+	// Inapplicable: verified again, it no longer holds for its source.
+	Inapplicable Validity = "inapplicable"
+)
+
+// Access is whether the version of its source evidence was read from can
+// still be read: a hash tells whether content matches, it does not bring the
+// content back.
+type Access string
+
+const (
+	Available   Access = "available"
+	Unavailable Access = "unavailable"
+)
+
+// Evidence is an objective fact of where something is in a source: a field a
+// candidate of the knowledge production layer rests on, the type of its
+// source, where in it, the quote or the hash of what it says, and the version
+// of the source it was read from, so that it can be traced and verified
+// again. The version and, unless said, the place are the ones the work records
+// for the field: they are not anyone's to give otherwise. Evidence does not
+// say whether it supports or contradicts anything: its links do, so that one
+// piece of evidence may support one node and contradict another. What it says
+// never changes; its validity and the access to its source do as its source
+// changes, and when it no longer holds at all it is invalidated, and stays.
 type Evidence struct {
-	ID string
-	// Node or Relation is what the evidence is attached to: one of them.
-	Node     string `json:",omitempty"`
-	Relation string `json:",omitempty"`
-	Source   Source
-	// Field is the field the evidence is, such as a column of a table.
+	ID     string
+	Source Source
+	// Field is the field the evidence is, and Type the type of its source.
 	Field Field
-	// Location is where in the source, such as a record's key or a line.
+	Type  SourceType
+	// Location is where in the source: a record's key, a page and a
+	// paragraph, a cell.
 	Location      string `json:",omitempty"`
 	Quote         string `json:",omitempty"`
 	Hash          string `json:",omitempty"`
 	SourceVersion string
+	Validity      Validity
+	Access        Access
+	// SourceNow is the version its source was last said to be, once that is
+	// not the version it was read from.
+	SourceNow string `json:",omitempty"`
 	lifecycle
 }
 
-// NewEvidence returns new evidence attached to node or to relation, one of
-// them live, taken from a field a candidate rests on, of the version of its
-// source the work records. Knowledge Runtime looks the field up in the work.
-func NewEvidence(id string, node *Node, relation *Relation, source Source, field Field, location, quote, hash, sourceVersion string, at Stamp) (*Evidence, error) {
+// NewEvidence returns new evidence taken from a field a candidate rests on,
+// of the type and the version of its source the work records. Knowledge
+// Runtime looks the field up in the work. A source other than a database is
+// told by place, so its evidence needs one.
+func NewEvidence(id string, source Source, field Field, typ SourceType, location, quote, hash, sourceVersion string, at Stamp) (*Evidence, error) {
 	if err := firstError(required("evidence's ID", id), required("evidence's data source", field.Source),
-		required("evidence's field", field.Name), required("the version of evidence's source", sourceVersion)); err != nil {
+		required("evidence's field", field.Name), required("the type of evidence's source", string(typ)),
+		required("the version of evidence's source", sourceVersion)); err != nil {
 		return nil, err
 	}
 	switch {
@@ -45,22 +102,163 @@ func NewEvidence(id string, node *Node, relation *Relation, source Source, field
 		return nil, fmt.Errorf("%w: evidence's source names a work and a candidate", ErrInvalid)
 	case quote == "" && hash == "":
 		return nil, fmt.Errorf("%w: evidence quotes what it says or gives its hash", ErrInvalid)
+	case typ != Database && location == "":
+		return nil, fmt.Errorf("%w: evidence from a %s says where in it", ErrInvalid, typ)
+	}
+	return &Evidence{ID: id, Source: source, Field: field, Type: typ, Location: location, Quote: quote, Hash: hash,
+		SourceVersion: sourceVersion, Validity: Valid, Access: Available, lifecycle: newLifecycle(at)}, nil
+}
+
+// SourceChanged takes in that the evidence's source is now of version, and
+// whether the versions it was of before can still be read, against what the
+// source was last said to be. Back at the version it was read from, the
+// evidence holds, readable; at a version it was not last said to be, it is to
+// be verified again; at the version it was last said to be, only whether the
+// version it was read from can be read may change. It reports whether the
+// evidence changed.
+func (e *Evidence) SourceChanged(version string, historical bool) bool {
+	if !e.Live() {
+		return false
+	}
+	was := *e
+	access := Unavailable
+	if historical {
+		access = Available
+	}
+	switch {
+	case version == e.SourceVersion:
+		e.Validity, e.SourceNow, e.Access = Valid, "", Available
+	case version != e.SourceNow:
+		e.Validity, e.SourceNow, e.Access = Pending, version, access
+	default:
+		e.Access = access
+	}
+	return e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
+}
+
+// Verifiable reports whether the evidence can be verified again: the version
+// it was read from can still be read.
+func (e *Evidence) Verifiable() bool { return e.Access == Available }
+
+// Review records what verifying the evidence again found: that it holds, or
+// no longer does. That it holds is found only by reading the version it was
+// read from again; when that can no longer be read, the evidence cannot be
+// verified again, which is said, and it stays pending. Reviewing it as it is
+// changes nothing.
+func (e *Evidence) Review(v Validity) error {
+	switch {
+	case !e.Live():
+		return fmt.Errorf("%w: evidence %s is invalidated", ErrState, e.ID)
+	case v != Valid && v != Inapplicable:
+		return fmt.Errorf("%w: evidence is reviewed as valid or inapplicable, not %q", ErrInvalid, v)
+	case v == e.Validity:
+		return nil
+	case e.Validity != Pending:
+		return fmt.Errorf("%w: evidence %s is %s: only evidence to be verified again is reviewed", ErrState, e.ID, e.Validity)
+	case v == Valid && !e.Verifiable():
+		return fmt.Errorf("%w: evidence %s cannot be verified again: version %s of %s can no longer be read", ErrState, e.ID, e.SourceVersion, e.Field.Source)
+	}
+	e.Validity = v
+	return nil
+}
+
+// Invalidate marks the evidence as no longer holding at all; it stays, and
+// so do its links.
+func (e *Evidence) Invalidate(inv Invalidation) error { return e.invalidate("evidence "+e.ID, inv) }
+
+// DataSource is what Knowledge Runtime was last told of a data source: the
+// version it is of, and whether the versions it was of before can still be
+// read. Evidence recorded later from another version is to be verified again
+// from the start.
+type DataSource struct {
+	ID         string
+	Version    string
+	Historical bool
+	Updated    Stamp
+}
+
+// NewDataSource returns what is told of a data source.
+func NewDataSource(id, version string, historical bool, at Stamp) (*DataSource, error) {
+	if err := firstError(required("a data source", id), required("the version of a data source", version)); err != nil {
+		return nil, err
+	}
+	return &DataSource{ID: id, Version: version, Historical: historical, Updated: at}, nil
+}
+
+// Update takes in what is told of the data source now; told as it is, it
+// changes nothing.
+func (d *DataSource) Update(version string, historical bool, at Stamp) error {
+	if err := required("the version of a data source", version); err != nil {
+		return err
+	}
+	if version != d.Version || historical != d.Historical {
+		d.Version, d.Historical, d.Updated = version, historical, at
+	}
+	return nil
+}
+
+// Stance is what evidence is to what it is linked to.
+type Stance string
+
+const (
+	Supports    Stance = "supports"
+	Contradicts Stance = "contradicts"
+)
+
+// Degree is how much evidence supports or contradicts what it is linked to.
+type Degree string
+
+const (
+	Strong  Degree = "strong"
+	Partial Degree = "partial"
+	Weak    Degree = "weak"
+)
+
+// EvidenceLink is a piece of evidence linked to a node or a relation: whether
+// it supports or contradicts it, and how much. Which semantic version of the
+// object it was linked at, the Semantic Change Log tells. That a node rests on
+// evidence does not make it hold: whether it does is its verification.
+type EvidenceLink struct {
+	ID       string
+	Evidence string
+	// Node or Relation is what the evidence is linked to: one of them.
+	Node     string `json:",omitempty"`
+	Relation string `json:",omitempty"`
+	Stance   Stance
+	Degree   Degree `json:",omitempty"`
+	lifecycle
+}
+
+// NewEvidenceLink returns live evidence linked to node or to relation, one of
+// them live.
+func NewEvidenceLink(id string, e *Evidence, node *Node, relation *Relation, stance Stance, degree Degree, at Stamp) (*EvidenceLink, error) {
+	if err := required("an evidence link's ID", id); err != nil {
+		return nil, err
+	}
+	switch {
+	case !slices.Contains([]Stance{Supports, Contradicts}, stance):
+		return nil, fmt.Errorf("%w: evidence supports or contradicts, not %q", ErrInvalid, stance)
+	case degree != "" && !slices.Contains([]Degree{Strong, Partial, Weak}, degree):
+		return nil, fmt.Errorf("%w: a degree is strong, partial or weak, not %q", ErrInvalid, degree)
 	case (node == nil) == (relation == nil):
-		return nil, fmt.Errorf("%w: evidence is attached to a node or to a relation", ErrInvalid)
+		return nil, fmt.Errorf("%w: evidence is linked to a node or to a relation", ErrInvalid)
+	case !e.Live():
+		return nil, fmt.Errorf("%w: evidence %s is invalidated", ErrState, e.ID)
 	case node != nil && !node.Live():
 		return nil, fmt.Errorf("%w: node %s is %s", ErrState, node.ID, node.State)
 	case relation != nil && !relation.Live():
 		return nil, fmt.Errorf("%w: relation %s is invalidated", ErrState, relation.ID)
 	}
-	e := &Evidence{ID: id, Source: source, Field: field, Location: location, Quote: quote, Hash: hash,
-		SourceVersion: sourceVersion, lifecycle: newLifecycle(at)}
+	l := &EvidenceLink{ID: id, Evidence: e.ID, Stance: stance, Degree: degree, lifecycle: newLifecycle(at)}
 	if node != nil {
-		e.Node = node.ID
+		l.Node = node.ID
 	} else {
-		e.Relation = relation.ID
+		l.Relation = relation.ID
 	}
-	return e, nil
+	return l, nil
 }
 
-// Invalidate marks the evidence as no longer holding; it stays attached.
-func (e *Evidence) Invalidate(inv Invalidation) error { return e.invalidate("evidence "+e.ID, inv) }
+// Invalidate ends the link; it stays, for history.
+func (l *EvidenceLink) Invalidate(inv Invalidation) error {
+	return l.invalidate("evidence link "+l.ID, inv)
+}

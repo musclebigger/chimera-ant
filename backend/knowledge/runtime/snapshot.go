@@ -45,11 +45,14 @@ type Snapshot interface {
 	Relation(id string) (*semantic.Relation, error)
 	Evidence(id string) (*semantic.Evidence, error)
 	Index(id string) (*semantic.Index, error)
+	EvidenceLink(id string) (*semantic.EvidenceLink, error)
+	DataSource(id string) (*semantic.DataSource, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
-	// EvidenceOf returns the evidence attached to the node or the relation,
-	// invalidated evidence included.
-	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+	// LinksOf returns the evidence links to the node or the relation, and
+	// LinksFrom those of the evidence: invalidated ones included, in order.
+	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
+	LinksFrom(evidence string) ([]*semantic.EvidenceLink, error)
 }
 
 // At runs f on the semantic layer as it was at version v: a committed version,
@@ -59,13 +62,25 @@ func (rt *Runtime) At(ctx context.Context, v Version, f func(Snapshot) error) er
 	return rt.store.Snapshot(ctx, v, f)
 }
 
+// TraceRelationAt traces the relation with the given ID back to the knowledge
+// production layer, as the semantic layer was at version v.
+func (rt *Runtime) TraceRelationAt(ctx context.Context, v Version, id string) (RelationTrace, error) {
+	var t RelationTrace
+	err := rt.store.Snapshot(ctx, v, func(s Snapshot) error {
+		var err error
+		t, err = traceRelation(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, id)
+		return err
+	})
+	return t, err
+}
+
 // TraceAt traces the node with the given ID back to the knowledge production
 // layer, as the semantic layer was at version v.
 func (rt *Runtime) TraceAt(ctx context.Context, v Version, node string) (Trace, error) {
 	var t Trace
 	err := rt.store.Snapshot(ctx, v, func(s Snapshot) error {
 		var err error
-		t, err = trace(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, node, map[string]bool{})
+		t, err = trace(tracedAt{Snapshot: s, rt: rt, ctx: ctx}, node, newTracing())
 		return err
 	})
 	return t, err

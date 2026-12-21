@@ -39,7 +39,7 @@ func open(t *testing.T, path string) *runtime.Runtime {
 }
 
 func field(name string) production.Field {
-	return production.Field{Source: "payments", Name: name, Locator: "psp_reference=1", Version: "sha256:ab12"}
+	return production.Field{Source: "payments", Type: semantic.Database, Name: name, Locator: "psp_reference=1", Version: "sha256:ab12"}
 }
 
 func accepted(worker, task string) production.Acceptance {
@@ -192,10 +192,12 @@ func TestObjectsAndTheirReferencesAreKept(t *testing.T) {
 		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
 		// Across domains.
 		semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N3", Basis: []string{"same merchant key"}},
-		semantic.AttachEvidence{ID: "E1", Node: "N2", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"},
 			Location: "psp_reference=1", Quote: "Crossfit_Hanna"},
-		semantic.AttachEvidence{ID: "E2", Relation: "R1", Source: semantic.Source{Work: "W2", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"},
+		semantic.LinkEvidence{ID: "L-E1", Evidence: "E1", Node: "N2", Stance: semantic.Supports},
+		semantic.RecordEvidence{ID: "E2", Source: semantic.Source{Work: "W2", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"},
 			Hash: "sha256:9f"},
+		semantic.LinkEvidence{ID: "L-E2", Evidence: "E2", Relation: "R1", Stance: semantic.Supports, Degree: semantic.Partial},
 		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
 		semantic.CreateIndex{ID: "X2", Domain: "D-pay", Parent: "X1", Scope: "gyms"},
 		semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N1", "N2"}},
@@ -215,9 +217,12 @@ func TestObjectsAndTheirReferencesAreKept(t *testing.T) {
 		if rel.From != "N2" || rel.To != "N3" || rel.Type != "RT-about" || !rel.Live() {
 			t.Errorf("R1 %+v", rel)
 		}
-		e, err := r.EvidenceOf(semantic.KindRelation, "R1")
-		if err != nil || len(e) != 1 || e[0].Hash != "sha256:9f" || e[0].Source.Work != "W2" {
-			t.Errorf("evidence of R1 %+v, %v", e, err)
+		links, err := r.LinksOf(semantic.KindRelation, "R1")
+		if err != nil || len(links) != 1 || links[0].Evidence != "E2" || links[0].Degree != semantic.Partial {
+			t.Fatalf("links of R1 %+v, %v", links, err)
+		}
+		if e, err := r.Evidence("E2"); err != nil || e.Hash != "sha256:9f" || e.Source.Work != "W2" || e.Type != semantic.Database || e.Validity != semantic.Valid {
+			t.Errorf("E2 %+v, %v", e, err)
 		}
 		x, err := r.Index("X2")
 		if err != nil || x.Parent != "X1" || !slices.Equal(x.Nodes, []string{"N1", "N2"}) {
@@ -234,8 +239,9 @@ func TestObjectsAndTheirReferencesAreKept(t *testing.T) {
 func TestWritesThatBreakTheSchemaAreRefused(t *testing.T) {
 	rt := fixture(t)
 	organized(t, rt)
-	apply(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
 	src := semantic.Source{Work: "W1", Candidate: "c1"}
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}},
+		semantic.RecordEvidence{ID: "E0", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"})
 	for name, c := range map[string]struct {
 		op   semantic.Op
 		want error
@@ -257,10 +263,17 @@ func TestWritesThatBreakTheSchemaAreRefused(t *testing.T) {
 		"relation to nothing":       {semantic.Relate{ID: "R9", Type: "RT-about", From: "N2", To: "N9"}, semantic.ErrNotFound},
 		"unknown concept":           {semantic.ClassifyNode{Node: "N2", Concept: "C-missing"}, semantic.ErrNotFound},
 		"classify merged node":      {semantic.ClassifyNode{Node: "N3", Concept: "C-merchant"}, semantic.ErrState},
-		"evidence of no field":      {semantic.AttachEvidence{ID: "E9", Node: "N1", Source: src, Field: semantic.Field{Source: "payments", Name: "amount"}, Quote: "x"}, semantic.ErrNotFound},
-		"evidence saying nothing":   {semantic.AttachEvidence{ID: "E9", Node: "N1", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}}, semantic.ErrInvalid},
-		"evidence on two subjects":  {semantic.AttachEvidence{ID: "E9", Node: "N1", Relation: "R9", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"}, semantic.ErrInvalid},
-		"evidence on nothing":       {semantic.AttachEvidence{ID: "E9", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"}, semantic.ErrInvalid},
+		"evidence of no field":      {semantic.RecordEvidence{ID: "E9", Source: src, Field: semantic.Field{Source: "payments", Name: "amount"}, Quote: "x"}, semantic.ErrNotFound},
+		"evidence saying nothing":   {semantic.RecordEvidence{ID: "E9", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}}, semantic.ErrInvalid},
+		"evidence ID taken":         {semantic.RecordEvidence{ID: "E0", Source: src, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"}, semantic.ErrExists},
+		"a link to no evidence":     {semantic.LinkEvidence{ID: "L9", Evidence: "E9", Node: "N1", Stance: semantic.Supports}, semantic.ErrNotFound},
+		"a link on two subjects":    {semantic.LinkEvidence{ID: "L9", Evidence: "E0", Node: "N1", Relation: "R9", Stance: semantic.Supports}, semantic.ErrInvalid},
+		"a link on nothing":         {semantic.LinkEvidence{ID: "L9", Evidence: "E0", Stance: semantic.Supports}, semantic.ErrInvalid},
+		"a link without stance":     {semantic.LinkEvidence{ID: "L9", Evidence: "E0", Node: "N1"}, semantic.ErrInvalid},
+		"a link of unknown degree":  {semantic.LinkEvidence{ID: "L9", Evidence: "E0", Node: "N1", Stance: semantic.Supports, Degree: "total"}, semantic.ErrInvalid},
+		"a link to a merged node":   {semantic.LinkEvidence{ID: "L9", Evidence: "E0", Node: "N3", Stance: semantic.Supports}, semantic.ErrState},
+		"verify as maybe":           {semantic.VerifyNode{Node: "N1", Verification: "maybe"}, semantic.ErrInvalid},
+		"verify a merged node":      {semantic.VerifyNode{Node: "N3", Verification: semantic.Verified}, semantic.ErrState},
 		"index of no domain":        {semantic.CreateIndex{ID: "X9", Domain: "D-none", Scope: "x"}, semantic.ErrNotFound},
 		"merge into itself":         {semantic.MergeNodes{Into: "N1", Nodes: []string{"N1"}}, semantic.ErrInvalid},
 		"merge a merged node":       {semantic.MergeNodes{Into: "N2", Nodes: []string{"N3"}}, semantic.ErrState},
@@ -319,7 +332,8 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 	apply(t, rt, agents,
 		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
 		semantic.Relate{ID: "R1", Type: "RT-about", From: "N2", To: "N1"},
-		semantic.AttachEvidence{ID: "E1", Node: "N2", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c2"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "x"},
+		semantic.LinkEvidence{ID: "L-E1", Evidence: "E1", Node: "N2", Stance: semantic.Supports},
 		semantic.AddNode{ID: "S1", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the busiest merchant is a gym", DerivedFrom: []string{"N1", "N2"}},
 	)
 	inv := func(kind semantic.ObjectKind, id string) semantic.Op {
@@ -341,7 +355,8 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 		}
 	}
 	// Ending what refers first, in one batch, then the object.
-	apply(t, rt, person, inv(semantic.KindRelation, "R1"), inv(semantic.KindNode, "S1"), inv(semantic.KindNode, "N2"), inv(semantic.KindEvidence, "E1"))
+	apply(t, rt, person, inv(semantic.KindRelation, "R1"), inv(semantic.KindNode, "S1"), inv(semantic.KindEvidenceLink, "L-E1"),
+		inv(semantic.KindNode, "N2"), inv(semantic.KindEvidence, "E1"))
 	read(t, rt, func(r runtime.Reader) error {
 		n2, err := r.Node("N2")
 		if err != nil {
@@ -350,8 +365,11 @@ func TestInvalidatingKeepsHistoryAndLeavesNothingDangling(t *testing.T) {
 		if n2.State != semantic.Invalidated || n2.Invalidated == nil || n2.Invalidated.By != person || n2.Invalidated.Reason != "wrong" {
 			t.Errorf("N2 %+v", n2)
 		}
-		if e, err := r.EvidenceOf(semantic.KindNode, "N2"); err != nil || len(e) != 1 || e[0].State != semantic.Invalidated {
-			t.Errorf("the invalidated node's evidence %+v, %v: want it kept, invalidated", e, err)
+		if links, err := r.LinksOf(semantic.KindNode, "N2"); err != nil || len(links) != 1 || links[0].Evidence != "E1" {
+			t.Errorf("the invalidated node's evidence links %+v, %v: want them kept", links, err)
+		}
+		if e, err := r.Evidence("E1"); err != nil || e.State != semantic.Invalidated {
+			t.Errorf("the invalidated evidence %+v, %v: want it kept, invalidated", e, err)
 		}
 		if rel, err := r.Relation("R1"); err != nil || rel.State != semantic.Invalidated || rel.To != "N1" {
 			t.Errorf("R1 %+v, %v: want it kept with its ends", rel, err)
@@ -370,8 +388,10 @@ func TestNodesTraceBackToTheWorkersFields(t *testing.T) {
 	rt := fixture(t)
 	organized(t, rt)
 	apply(t, rt, agents,
-		semantic.AttachEvidence{ID: "E1", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"},
-		semantic.AttachEvidence{ID: "E3", Node: "N3", Source: semantic.Source{Work: "W2", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit Hanna"},
+		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"},
+		semantic.LinkEvidence{ID: "L-E1", Evidence: "E1", Node: "N1", Stance: semantic.Supports},
+		semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W2", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit Hanna"},
+		semantic.LinkEvidence{ID: "L-E3", Evidence: "E3", Node: "N3", Stance: semantic.Supports},
 		// Two Workers found the same merchant: one node, keeping both.
 		semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}},
 		semantic.AddNode{ID: "S1", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the busiest merchant is a gym", DerivedFrom: []string{"N1", "N2"}},
@@ -510,7 +530,7 @@ func TestMergingKeepsIndexesToLiveNodes(t *testing.T) {
 func TestEvidenceIsOfTheVersionTheWorkRead(t *testing.T) {
 	rt := fixture(t)
 	organized(t, rt)
-	apply(t, rt, agents, semantic.AttachEvidence{ID: "E1", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
 		Field: semantic.Field{Source: "payments", Name: "mcc"}, Quote: "7997"})
 	read(t, rt, func(r runtime.Reader) error {
 		e, err := r.Evidence("E1")
@@ -528,7 +548,7 @@ func TestEvidenceIsOfTheVersionTheWorkRead(t *testing.T) {
 		return nil
 	})
 	// A place said is kept; the version is still the work's.
-	apply(t, rt, agents, semantic.AttachEvidence{ID: "E3", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E3", Source: semantic.Source{Work: "W1", Candidate: "c1"},
 		Field: semantic.Field{Source: "payments", Name: "merchant"}, Location: "psp_reference=7", Quote: "Crossfit_Hanna"})
 	read(t, rt, func(r runtime.Reader) error {
 		e, err := r.Evidence("E3")
@@ -539,7 +559,7 @@ func TestEvidenceIsOfTheVersionTheWorkRead(t *testing.T) {
 	})
 	// A field the candidate does not rest on, of another source by the same
 	// name included, is not evidence.
-	err := try(t, rt, agents, semantic.AttachEvidence{ID: "E2", Node: "N1", Source: semantic.Source{Work: "W1", Candidate: "c1"},
+	err := try(t, rt, agents, semantic.RecordEvidence{ID: "E2", Source: semantic.Source{Work: "W1", Candidate: "c1"},
 		Field: semantic.Field{Source: "merchant_data", Name: "mcc"}, Quote: "7997"})
 	if !errors.Is(err, semantic.ErrNotFound) {
 		t.Errorf("evidence of a field of another source: %v", err)

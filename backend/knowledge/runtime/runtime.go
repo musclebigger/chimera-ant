@@ -86,9 +86,13 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			}
 		}
 		var from []*semantic.Node
+		ok := map[string]bool{}
 		for _, id := range op.DerivedFrom {
 			n, err := tx.Node(id)
 			if err != nil {
+				return err
+			}
+			if err := grounded(tx, id, map[string]bool{}, ok); err != nil {
 				return err
 			}
 			from = append(from, n)
@@ -108,6 +112,15 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			return err
 		}
 		if err := n.Classify(c, at); err != nil {
+			return err
+		}
+		return tx.Save(n)
+	case semantic.VerifyNode:
+		n, err := tx.Node(op.Node)
+		if err != nil {
+			return err
+		}
+		if err := n.Verify(op.Verification, at); err != nil {
 			return err
 		}
 		return tx.Save(n)
@@ -166,45 +179,83 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		// A relation rests on its ends, which trace to the work they come
+		// from; evidence linked to it is more.
+		ok := map[string]bool{}
+		for _, end := range []string{op.From, op.To} {
+			if err := grounded(tx, end, map[string]bool{}, ok); err != nil {
+				return err
+			}
+		}
 		r, err := semantic.NewRelation(op.ID, t, from, to, op.Basis, at)
 		if err != nil {
 			return err
 		}
 		return tx.Insert(r)
-	case semantic.AttachEvidence:
-		if (op.Node == "") == (op.Relation == "") {
-			return fmt.Errorf("%w: evidence is attached to a node or to a relation", semantic.ErrInvalid)
-		}
-		var node *semantic.Node
-		var relation *semantic.Relation
-		var err error
-		if op.Node != "" {
-			if node, err = tx.Node(op.Node); err != nil {
-				return err
-			}
-		}
-		if op.Relation != "" {
-			if relation, err = tx.Relation(op.Relation); err != nil {
-				return err
-			}
-		}
-		c, err := candidate(tx, op.Source)
+	case semantic.RecordEvidence:
+		f, err := field(tx, op.Source, op.Field)
 		if err != nil {
 			return err
 		}
-		// Evidence is a field the candidate rests on, of the version and,
-		// unless said, at the place the work records for it.
-		i := slices.IndexFunc(c.Fields, func(f production.Field) bool { return f.Source == op.Field.Source && f.Name == op.Field.Name })
-		if i < 0 {
-			return fmt.Errorf("%w: candidate %s of work %s rests on no field %s.%s", semantic.ErrNotFound,
-				op.Source.Candidate, op.Source.Work, op.Field.Source, op.Field.Name)
-		}
-		f := c.Fields[i]
-		e, err := semantic.NewEvidence(op.ID, node, relation, op.Source, op.Field, cmp.Or(op.Location, f.Locator), op.Quote, op.Hash, f.Version, at)
+		// Evidence is a field the candidate rests on, of the type and the
+		// version and, unless said, at the place the work records for it.
+		// Work written before fields had types read databases only.
+		e, err := semantic.NewEvidence(op.ID, op.Source, op.Field, cmp.Or(f.Type, semantic.Database), cmp.Or(op.Location, f.Locator),
+			op.Quote, op.Hash, f.Version, at)
 		if err != nil {
+			return err
+		}
+		// Its source may have been said to be of another version already.
+		switch d, err := tx.DataSource(op.Field.Source); {
+		case err == nil:
+			e.SourceChanged(d.Version, d.Historical)
+		case !IsNotFound(err):
 			return err
 		}
 		return tx.Insert(e)
+	case semantic.LinkEvidence:
+		return link(tx, op, at)
+	case semantic.ReviewEvidence:
+		e, err := tx.Evidence(op.Evidence)
+		if err != nil {
+			return err
+		}
+		if err := e.Review(op.Validity); err != nil {
+			return err
+		}
+		return tx.Save(e)
+	case semantic.UpdateSource:
+		switch d, err := tx.DataSource(op.Source); {
+		case err == nil:
+			if err := d.Update(op.Version, op.Historical, at); err != nil {
+				return err
+			}
+			if err := tx.Save(d); err != nil {
+				return err
+			}
+		case IsNotFound(err):
+			d, err := semantic.NewDataSource(op.Source, op.Version, op.Historical, at)
+			if err != nil {
+				return err
+			}
+			if err := tx.Insert(d); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		read, err := tx.EvidenceFrom(op.Source)
+		if err != nil {
+			return err
+		}
+		for _, e := range read {
+			if e.SourceChanged(op.Version, op.Historical) {
+				if err := tx.Save(e); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	case semantic.CreateIndex:
 		d, err := tx.Domain(op.Domain)
 		if err != nil {
@@ -273,8 +324,99 @@ func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
 	return tx.Save(obj)
 }
 
+// link links evidence to a node or a relation, once: the same evidence linked
+// to the same object again is refused, whatever its stance.
+func link(tx Tx, op semantic.LinkEvidence, at semantic.Stamp) error {
+	e, err := tx.Evidence(op.Evidence)
+	if err != nil {
+		return err
+	}
+	var node *semantic.Node
+	var relation *semantic.Relation
+	kind, target := semantic.KindNode, op.Node
+	switch {
+	case (op.Node == "") == (op.Relation == ""):
+		return fmt.Errorf("%w: evidence is linked to a node or to a relation", semantic.ErrInvalid)
+	case op.Node != "":
+		node, err = tx.Node(op.Node)
+	default:
+		kind, target = semantic.KindRelation, op.Relation
+		relation, err = tx.Relation(op.Relation)
+	}
+	if err != nil {
+		return err
+	}
+	links, err := tx.LinksOf(kind, target)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if l.Evidence == e.ID && l.Live() {
+			return fmt.Errorf("%w: evidence %s is linked to %s %s already, by %s", semantic.ErrExists, e.ID, kind, target, l.ID)
+		}
+	}
+	l, err := semantic.NewEvidenceLink(op.ID, e, node, relation, op.Stance, op.Degree, at)
+	if err != nil {
+		return err
+	}
+	return tx.Insert(l)
+}
+
+// grounded checks that a node rests, directly or through the nodes it is
+// drawn from, on work of the knowledge production layer: a reference to
+// nothing, or a chain going round, is no ground. Seen are the nodes on the way
+// to it, and ok those found grounded, which are not checked again.
+func grounded(r Reader, id string, seen, ok map[string]bool) error {
+	if ok[id] {
+		return nil
+	}
+	if seen[id] {
+		return fmt.Errorf("%w: node %s rests on itself", semantic.ErrInvalid, id)
+	}
+	seen[id] = true
+	defer delete(seen, id)
+	n, err := r.Node(id)
+	if err != nil {
+		return err
+	}
+	if len(n.Sources) == 0 && len(n.DerivedFrom) == 0 {
+		return fmt.Errorf("%w: node %s rests on nothing", semantic.ErrInvalid, id)
+	}
+	for _, s := range n.Sources {
+		if _, err := candidate(r, s); err != nil {
+			return err
+		}
+	}
+	for _, d := range n.DerivedFrom {
+		if err := grounded(r, d, seen, ok); err != nil {
+			return err
+		}
+	}
+	ok[id] = true
+	return nil
+}
+
+// field returns the field a candidate rests on, as the work records it.
+func field(r work, s semantic.Source, f semantic.Field) (production.Field, error) {
+	c, err := candidate(r, s)
+	if err != nil {
+		return production.Field{}, err
+	}
+	i := slices.IndexFunc(c.Fields, func(g production.Field) bool { return g.Source == f.Source && g.Name == f.Name })
+	if i < 0 {
+		return production.Field{}, fmt.Errorf("%w: candidate %s of work %s rests on no field %s.%s", semantic.ErrNotFound,
+			s.Candidate, s.Work, f.Source, f.Name)
+	}
+	return c.Fields[i], nil
+}
+
+// work is what reads work.
+type work interface {
+	Work(id string) (*production.Work, error)
+}
+
 // candidate returns the candidate a source names.
-func candidate(r Reader, s semantic.Source) (production.Candidate, error) {
+func candidate(r work, s semantic.Source) (production.Candidate, error) {
 	w, err := r.Work(s.Work)
 	if err != nil {
 		return production.Candidate{}, err
@@ -293,8 +435,8 @@ func (rt *Runtime) View(ctx context.Context, f func(Reader) error) error {
 
 // Trace is where a node comes from: the candidates and the fields of the
 // knowledge production layer it rests on, its own and those of the nodes
-// merged into it, the nodes a synthesis is drawn from, and the evidence
-// attached to all of them.
+// merged into it, the nodes a synthesis is drawn from, and the evidence linked
+// to all of them, with the fields of the work it was read from.
 type Trace struct {
 	Node *semantic.Node
 	// Merged are the nodes merged into the node, at any depth.
@@ -304,8 +446,17 @@ type Trace struct {
 	Sources []TracedSource
 	// DerivedFrom are the traces of the nodes a synthesis is drawn from.
 	DerivedFrom []Trace
-	// Evidence is attached to the node and to the nodes merged into it.
-	Evidence []*semantic.Evidence
+	// Evidence is linked to the node and to the nodes merged into it.
+	Evidence []TracedEvidence
+}
+
+// TracedEvidence is evidence linked to a node or a relation: the link, the
+// evidence, and the field of the work it was read from, as the work records
+// it.
+type TracedEvidence struct {
+	Link     *semantic.EvidenceLink
+	Evidence *semantic.Evidence
+	Field    production.Field
 }
 
 // TracedSource is a candidate a node comes from, with the work it is in.
@@ -322,26 +473,62 @@ func (rt *Runtime) Trace(ctx context.Context, node string) (Trace, error) {
 	var t Trace
 	err := rt.store.View(ctx, func(r Reader) error {
 		var err error
-		t, err = trace(r, node, map[string]bool{})
+		t, err = trace(r, node, newTracing())
 		return err
 	})
 	return t, err
 }
 
-// traced is what tracing reads: the current objects, or a snapshot.
-type traced interface {
-	Work(id string) (*production.Work, error)
-	Node(id string) (*semantic.Node, error)
-	MergedInto(node string) ([]*semantic.Node, error)
-	EvidenceOf(kind semantic.ObjectKind, id string) ([]*semantic.Evidence, error)
+// tracing is the state of one tracing: the nodes on the way to the one
+// traced, to tell a chain going round, and the traces made, which nodes
+// drawn from the same nodes share instead of making them again.
+type tracing struct {
+	seen map[string]bool
+	done map[string]Trace
 }
 
-func trace(r traced, id string, seen map[string]bool) (Trace, error) {
-	if seen[id] {
+func newTracing() tracing { return tracing{seen: map[string]bool{}, done: map[string]Trace{}} }
+
+// traced is what tracing reads: the current objects, or a snapshot.
+type traced interface {
+	work
+	Node(id string) (*semantic.Node, error)
+	Relation(id string) (*semantic.Relation, error)
+	Evidence(id string) (*semantic.Evidence, error)
+	MergedInto(node string) ([]*semantic.Node, error)
+	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)
+}
+
+// tracedEvidence is the evidence linked to the object of kind with id.
+func tracedEvidence(r traced, kind semantic.ObjectKind, id string) ([]TracedEvidence, error) {
+	links, err := r.LinksOf(kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var all []TracedEvidence
+	for _, l := range links {
+		e, err := r.Evidence(l.Evidence)
+		if err != nil {
+			return nil, err
+		}
+		f, err := field(r, e.Source, e.Field)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, TracedEvidence{Link: l, Evidence: e, Field: f})
+	}
+	return all, nil
+}
+
+func trace(r traced, id string, g tracing) (Trace, error) {
+	if t, ok := g.done[id]; ok {
+		return t, nil
+	}
+	if g.seen[id] {
 		return Trace{}, fmt.Errorf("%w: node %s derives from itself", semantic.ErrState, id)
 	}
-	seen[id] = true
-	defer delete(seen, id)
+	g.seen[id] = true
+	defer delete(g.seen, id)
 	n, err := r.Node(id)
 	if err != nil {
 		return Trace{}, err
@@ -374,18 +561,58 @@ func trace(r traced, id string, seen map[string]bool) (Trace, error) {
 			}
 			t.Sources = append(t.Sources, TracedSource{Work: w.ID, Worker: w.Worker, Task: w.Task, Candidate: c})
 		}
-		ev, err := r.EvidenceOf(semantic.KindNode, n.ID)
+		ev, err := tracedEvidence(r, semantic.KindNode, n.ID)
 		if err != nil {
 			return Trace{}, err
 		}
 		t.Evidence = append(t.Evidence, ev...)
 	}
 	for _, d := range n.DerivedFrom {
-		dt, err := trace(r, d, seen)
+		dt, err := trace(r, d, g)
 		if err != nil {
 			return Trace{}, err
 		}
 		t.DerivedFrom = append(t.DerivedFrom, dt)
+	}
+	g.done[id] = t
+	return t, nil
+}
+
+// RelationTrace is where a relation comes from: the evidence linked to it, and
+// the traces of its ends.
+type RelationTrace struct {
+	Relation *semantic.Relation
+	Evidence []TracedEvidence
+	From, To Trace
+}
+
+// TraceRelation traces the relation with the given ID back to the knowledge
+// production layer.
+func (rt *Runtime) TraceRelation(ctx context.Context, id string) (RelationTrace, error) {
+	var t RelationTrace
+	err := rt.store.View(ctx, func(r Reader) error {
+		var err error
+		t, err = traceRelation(r, id)
+		return err
+	})
+	return t, err
+}
+
+func traceRelation(r traced, id string) (RelationTrace, error) {
+	rel, err := r.Relation(id)
+	if err != nil {
+		return RelationTrace{}, err
+	}
+	t := RelationTrace{Relation: rel}
+	if t.Evidence, err = tracedEvidence(r, semantic.KindRelation, id); err != nil {
+		return RelationTrace{}, err
+	}
+	g := newTracing()
+	if t.From, err = trace(r, rel.From, g); err != nil {
+		return RelationTrace{}, err
+	}
+	if t.To, err = trace(r, rel.To, g); err != nil {
+		return RelationTrace{}, err
 	}
 	return t, nil
 }

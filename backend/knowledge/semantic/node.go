@@ -14,10 +14,22 @@ const (
 	Fact NodeKind = "fact"
 	// Entity: a thing in the world, such as an organization or a person.
 	Entity NodeKind = "entity"
-	// Claim: a statement yet to be verified.
+	// Claim: a statement put forward, which evidence may support or
+	// contradict.
 	Claim NodeKind = "claim"
 	// Synthesis: a conclusion drawn from other nodes.
 	Synthesis NodeKind = "synthesis"
+)
+
+// Verification is whether the Semantic Agents found a node's statement to
+// hold. It is theirs to judge: evidence linked to a node does not make it hold,
+// and a claim stays unverified until they verify it.
+type Verification string
+
+const (
+	Unverified Verification = "unverified"
+	Verified   Verification = "verified"
+	Refuted    Verification = "refuted"
 )
 
 // Source is a candidate node of the knowledge production layer that a node
@@ -38,6 +50,10 @@ type Node struct {
 	Statement string
 	// State is Unclassified, Classified, Merged or Invalidated.
 	State State
+	// Verification is Verified or Refuted once the Semantic Agents verify
+	// it; empty, it is unverified, as nodes written before verification was
+	// kept are. Verified tells it.
+	Verification Verification `json:",omitempty"`
 	// Concept is the concept the node is classified under.
 	Concept string `json:",omitempty"`
 	// MergedInto is the canonical node of a merged node.
@@ -112,6 +128,33 @@ func (n *Node) Classify(c *Concept, at Stamp) error {
 	}
 	n.State, n.Concept, n.Updated = Classified, c.ID, at
 	return nil
+}
+
+// Verify records whether the node's statement holds, as the Semantic Agents,
+// or a person correcting them, found. Verifying it as it is changes nothing.
+func (n *Node) Verify(v Verification, at Stamp) error {
+	switch {
+	case !slices.Contains([]Verification{Unverified, Verified, Refuted}, v):
+		return fmt.Errorf("%w: a node is verified, refuted or unverified, not %q", ErrInvalid, v)
+	case !n.Live():
+		return fmt.Errorf("%w: node %s is %s", ErrState, n.ID, n.State)
+	case n.Verified() == v:
+		return nil
+	}
+	// Unverified is kept one way, as it was before verification was kept.
+	n.Verification, n.Updated = v, at
+	if v == Unverified {
+		n.Verification = ""
+	}
+	return nil
+}
+
+// Verified is the node's verification.
+func (n *Node) Verified() Verification {
+	if n.Verification == "" {
+		return Unverified
+	}
+	return n.Verification
 }
 
 // MergeInto makes the node one with canonical, a live node standing for the
