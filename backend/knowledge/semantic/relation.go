@@ -21,7 +21,7 @@ func NewRelation(id string, t *RelationType, from, to *Node, basis []string, at 
 	if err := required("a relation's ID", id); err != nil {
 		return nil, err
 	}
-	if err := t.usable(); err != nil {
+	if err := t.Usable(); err != nil {
 		return nil, err
 	}
 	switch {

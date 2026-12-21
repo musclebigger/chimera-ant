@@ -341,13 +341,8 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if changes, err = rec.settle(); err != nil {
 		return nil, err
 	}
-	// What it commits keeps to the ontology as it leaves it.
-	for _, c := range changes {
-		if c.Kind == semantic.KindNode || c.Kind == semantic.KindRelation {
-			if err := conforms(tx, Ref{c.Kind, c.Object}); err != nil {
-				return nil, err
-			}
-		}
+	if err := keepsToOntology(tx, changes); err != nil {
+		return nil, err
 	}
 	for _, c := range changes {
 		later, err := tx.Changes(ChangeFilter{Since: req.Base, Kind: c.Kind, Object: c.Object})

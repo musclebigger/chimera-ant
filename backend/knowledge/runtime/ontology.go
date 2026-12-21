@@ -397,8 +397,9 @@ func keepsTo(r Reader, n *semantic.Node, c *semantic.Concept) error {
 func conforms(r Reader, ref Ref) error {
 	switch ref.Kind {
 	case semantic.KindNode:
+		// A node refuted no longer holds, to keep to anything.
 		n, err := r.Node(ref.ID)
-		if err != nil || n.Concept == "" || !n.Live() {
+		if err != nil || n.Concept == "" || !n.Live() || n.Verification == semantic.Refuted {
 			return err
 		}
 		c, err := r.Concept(n.Concept)
@@ -429,6 +430,51 @@ func conforms(r Reader, ref Ref) error {
 			}
 			if err := c.Allows(t); err != nil {
 				return fmt.Errorf("relation %s, node %s: %w", rel.ID, end, err)
+			}
+		}
+	}
+	return nil
+}
+
+// keepsToOntology reports, as an error, whether what a request committed
+// keeps to the ontology as the request leaves it: its nodes and relations in
+// effect, a relation it made of a type in use, and what a recheck it resolved
+// found to hold.
+func keepsToOntology(r Reader, changes []Change) error {
+	for _, c := range changes {
+		ref := Ref{c.Kind, c.Object}
+		switch c.Kind {
+		case semantic.KindNode:
+			if err := conforms(r, ref); err != nil {
+				return err
+			}
+		case semantic.KindRelation:
+			if err := conforms(r, ref); err != nil {
+				return err
+			}
+			if c.Type != Created {
+				continue
+			}
+			rel, err := r.Relation(c.Object)
+			if err != nil {
+				return err
+			}
+			t, err := r.RelationType(rel.Type)
+			if err != nil {
+				return err
+			}
+			if err := t.Usable(); err != nil {
+				return fmt.Errorf("relation %s: %w", rel.ID, err)
+			}
+		case semantic.KindRecheck:
+			var rc semantic.Recheck
+			if err := json.Unmarshal(c.After, &rc); err != nil {
+				return err
+			}
+			if rc.State == semantic.Resolved && rc.Outcome != semantic.Invalid {
+				if err := conforms(r, Ref{rc.Kind, rc.Object}); err != nil {
+					return err
+				}
 			}
 		}
 	}

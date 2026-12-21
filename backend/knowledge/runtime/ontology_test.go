@@ -402,3 +402,25 @@ func TestAVersionIsOneAfterTheLastCommitted(t *testing.T) {
 		t.Errorf("C-fee, defined and revised in one request %+v", c)
 	}
 }
+
+// TestWhatARequestLeavesKeepsToItsOntology: a node refuted for breaking its
+// concept may be; a recheck found to hold while a concept was loosened, or a
+// relation of a type deprecated, within the request, may not.
+func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
+	rt := drafted(t)
+	tightened := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-paid"}}
+	apply(t, rt, agents, tightened)
+	apply(t, rt, agents, semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N2", Outcome: semantic.Invalid})
+	loosened := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments"}
+	if err := try(t, rt, agents, loosened, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}, tightened); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("R1 found to hold while C-count was loosened within the request: %v", err)
+	}
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}})
+	if err := try(t, rt, agents, semantic.DefineRelationType{ID: "RT-new", Name: "new", Definition: "x"},
+		semantic.Relate{ID: "R3", Type: "RT-new", From: "N3", To: "N4"},
+		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a relation of a type deprecated within the request: %v", err)
+	}
+}
