@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"knowledge/production"
 	"knowledge/runtime"
 	"knowledge/semantic"
 )
@@ -299,5 +300,64 @@ func TestTheImpactOfALinkIsWhatItSupports(t *testing.T) {
 	}
 	if len(got) == 0 || got[0] != "node N1" || !slices.Contains(got, "node S1") {
 		t.Errorf("impact of L1: %v", got)
+	}
+}
+
+// TestANewlyReportedLossIsAnImpact: evidence already unreadable since an
+// update, said afterwards to be gone, reopens what rests on it.
+func TestANewlyReportedLossIsAnImpact(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34"})
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Gone, Fields: []string{"mcc"}})
+	if n1 := rechecks(t, rt)["node:N1"]; n1 == nil {
+		t.Error("N1's recheck stayed resolved once its evidence was said to be gone")
+	}
+}
+
+// TestTheSameNotificationAgainChangesNothing: told again what it was told,
+// with older versions said to be readable, evidence gone stays as it was, and
+// nothing is rechecked.
+func TestTheSameNotificationAgainChangesNothing(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ab12", Change: semantic.Gone, Fields: []string{"mcc"}})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true})
+	if rc, err := submit(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true}); err != nil || rc.Request.Status != runtime.NoOp {
+		t.Errorf("the same notification again: %+v, %v", rc.Request, err)
+	}
+}
+
+// TestDatabaseEvidenceWithoutAPlaceIsTouchedByAnyRecord: database evidence
+// that says no record, as an aggregate does, is touched by a correction or a
+// loss of any record of its source.
+func TestDatabaseEvidenceWithoutAPlaceIsTouchedByAnyRecord(t *testing.T) {
+	rt := withManual(t)
+	aggregate := production.Field{Source: "payments", Type: semantic.Database, Name: "eur_amount", Version: "sha256:ab12"}
+	must(t, rt.WriteWork(ctx, worker1, "W4", "T4", []production.Candidate{{ID: "c1", Kind: semantic.Fact, Statement: "the total amount", Fields: []production.Field{aggregate}}},
+		accepted("worker-1", "T4")))
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E4", Source: semantic.Source{Work: "W4", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "eur_amount"}, Quote: "12697297.46"})
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=9"}})
+	if e := evidence(t, rt, "E4"); e.Validity != semantic.Pending {
+		t.Errorf("an aggregate after a record of its source was corrected %+v", e)
+	}
+	// Recorded after a record was lost, it cannot be verified either.
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Gone, Locations: []string{"psp_reference=8"}})
+	apply(t, rt, agents, semantic.RecordEvidence{ID: "E5", Source: semantic.Source{Work: "W4", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "eur_amount"}, Quote: "x"})
+	if e := evidence(t, rt, "E5"); e.Verifiable() {
+		t.Errorf("an aggregate recorded after a record was lost %+v", e)
+	}
+}
+
+// TestALocalChangeNamesWhereItIs: a correction names its records or places,
+// a restructuring its fields.
+func TestALocalChangeNamesWhereItIs(t *testing.T) {
+	rt := layered(t)
+	for _, op := range []semantic.UpdateSource{
+		{Source: "payments", Version: "v9", Change: semantic.Corrected},
+		{Source: "payments", Version: "v9", Change: semantic.Restructured},
+	} {
+		if err := try(t, rt, person, op); !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("%s naming nothing: %v", op.Change, err)
+		}
 	}
 }

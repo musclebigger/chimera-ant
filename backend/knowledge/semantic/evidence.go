@@ -154,19 +154,26 @@ func (e *Evidence) Lost(version string) bool {
 // Touched reports whether a change of its source, as change says with the
 // fields and the places it names, touches the evidence: an update touches all
 // of it, a correction the places, a restructuring the fields, and what is
-// gone what it names, or all if it names nothing.
+// gone what it names, or all if it names nothing. Evidence that says no
+// place, as an aggregate of a table does, is touched by any place.
 func (e *Evidence) Touched(change SourceChange, fields, locations []string) bool {
 	switch change {
 	case "", Updated:
 		return true
 	case Corrected:
-		return slices.Contains(locations, e.Location)
+		return e.at(locations)
 	case Restructured:
 		return slices.Contains(fields, e.Field.Name)
 	case Gone:
-		return len(fields)+len(locations) == 0 || slices.Contains(fields, e.Field.Name) || slices.Contains(locations, e.Location)
+		return len(fields)+len(locations) == 0 || slices.Contains(fields, e.Field.Name) || e.at(locations)
 	}
 	return false
+}
+
+// at reports whether the evidence is at one of the places, or says no place
+// while some are named.
+func (e *Evidence) at(locations []string) bool {
+	return len(locations) > 0 && (e.Location == "" || slices.Contains(locations, e.Location))
 }
 
 // Verifiable reports whether the evidence can be verified again: the version
@@ -264,7 +271,7 @@ func (d *DataSource) Lose(fields, locations []string, at Stamp) {
 // Gone reports whether what the evidence says, from the source, can no longer
 // be read.
 func (d *DataSource) Gone(e *Evidence) bool {
-	return d.AllGone || slices.Contains(d.GoneFields, e.Field.Name) || slices.Contains(d.GoneLocations, e.Location)
+	return d.AllGone || slices.Contains(d.GoneFields, e.Field.Name) || e.at(d.GoneLocations)
 }
 
 // Stance is what evidence is to what it is linked to.

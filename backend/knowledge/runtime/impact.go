@@ -155,7 +155,15 @@ func dependents(r Reader, ref Ref) ([]Ref, error) {
 // objects resting on that evidence, rechecked.
 func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	switch op.Change {
-	case "", semantic.Updated, semantic.Corrected, semantic.Restructured, semantic.Gone:
+	case "", semantic.Updated, semantic.Gone:
+	case semantic.Corrected:
+		if len(op.Locations) == 0 {
+			return fmt.Errorf("%w: a correction of a source names its records or places", semantic.ErrInvalid)
+		}
+	case semantic.Restructured:
+		if len(op.Fields) == 0 {
+			return fmt.Errorf("%w: a restructuring of a source names its fields", semantic.ErrInvalid)
+		}
 	default:
 		return fmt.Errorf("%w: unknown change of a source %q", semantic.ErrInvalid, op.Change)
 	}
@@ -170,6 +178,7 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
+	before := *d // what was gone before
 	if op.Change == semantic.Gone {
 		d.Lose(op.Fields, op.Locations, at)
 	}
@@ -187,24 +196,29 @@ func updateSource(tx Tx, op semantic.UpdateSource, at semantic.Stamp) error {
 	}
 	var touched []Ref
 	for _, e := range read {
-		if !e.Touched(op.Change, op.Fields, op.Locations) {
+		// A loss newly told is an impact, even of evidence already
+		// unreadable; told again, it is none.
+		lost := d.Gone(e) && !(known && before.Gone(e))
+		if !lost && (op.Change == semantic.Gone || !e.Touched(op.Change, op.Fields, op.Locations)) {
 			continue
 		}
-		changed := false
+		was := *e
 		if op.Change != semantic.Gone {
-			changed = e.SourceChanged(op.Version, op.Historical)
+			e.SourceChanged(op.Version, op.Historical)
 		}
 		// What was said to be gone stays gone, whatever is said since.
-		if op.Change == semantic.Gone || d.Gone(e) {
-			changed = e.Lost(op.Version) || changed
+		if d.Gone(e) {
+			e.Lost(op.Version)
 		}
-		if !changed {
-			continue
+		changed := e.Validity != was.Validity || e.SourceNow != was.SourceNow || e.Access != was.Access
+		if changed {
+			if err := tx.Save(e); err != nil {
+				return err
+			}
 		}
-		if err := tx.Save(e); err != nil {
-			return err
+		if changed || lost {
+			touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 		}
-		touched = append(touched, Ref{semantic.KindEvidence, e.ID})
 	}
 	return recheck(tx, touched, sourceCause(op), at)
 }
