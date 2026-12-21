@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"oversight/trace"
+	tracesql "oversight/trace/sqlite"
 )
 
 // server is the backend service: it stores assemblies and prompt fragments,
@@ -21,6 +24,8 @@ type server struct {
 	assemblies *assemblies
 	fragments  *fragments
 	runs       *testRuns
+	traceStore *tracesql.Store
+	trace      *trace.Recorder
 }
 
 func newServer(data string, kinds map[string]kind) (*server, error) {
@@ -40,13 +45,18 @@ func newServer(data string, kinds map[string]kind) (*server, error) {
 		return nil, err
 	}
 	s.runs = runs
+	if s.traceStore, err = tracesql.Open(filepath.Join(data, "trace.db")); err != nil {
+		return nil, err
+	}
+	s.trace = trace.NewRecorder(s.traceStore, traceCapacity)
 	return s, nil
 }
 
 // shutdown cancels every test run still going and waits until each has wound
-// down, or ctx is done.
+// down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	return s.runs.shutdown(ctx)
+	err := errors.Join(s.runs.shutdown(ctx), s.trace.Close(ctx))
+	return errors.Join(err, s.traceStore.Close())
 }
 
 func (s *server) credentialsPath() string { return filepath.Join(s.data, "credentials.json") }
@@ -82,6 +92,10 @@ func (s *server) routes() http.Handler {
 	handle("POST /api/test-runs/{id}/cancel", s.cancelTest)
 	handle("DELETE /api/test-runs/{id}", s.deleteTest)
 	handle("GET /api/test-runs/{id}/events", s.testEvents)
+
+	handle("POST /api/trace/events", s.recordEvent)
+	handle("GET /api/trace/events", s.listEvents)
+	handle("GET /api/trace/health", s.traceHealth)
 	return mux
 }
 

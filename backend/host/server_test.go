@@ -459,6 +459,7 @@ func TestTestRunIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shutDown(t, restarted)
 	again, log, err := restarted.runs.get(run.ID)
 	if err != nil || again.State != "succeeded" || again.Output != run.Output {
 		t.Fatalf("after a restart: %+v, %v; want the run as it ended", again, err)
@@ -507,6 +508,7 @@ func TestInterruptedTestRunIsFoundFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shutDown(t, s)
 	found := s.runs.list("")
 	if len(found) != 1 || found[0].ID != cut.ID || found[0].State != "failed" || found[0].EndedAt == nil ||
 		!strings.Contains(found[0].Error, "stopped") {
