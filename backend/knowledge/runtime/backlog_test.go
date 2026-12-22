@@ -11,6 +11,9 @@ import (
 	"knowledge/semantic"
 )
 
+// settled is the error of settling, whatever it processed.
+func settled(_ int, err error) error { return err }
+
 func objects(s runner.Scope) []string {
 	var out []string
 	for _, it := range s.Items {
@@ -36,13 +39,15 @@ func TestTheBacklogTellsWhatWaits(t *testing.T) {
 	if _, _, err := rt.Claim(ctx, 0); !errors.Is(err, runner.ErrBacklogHeld) {
 		t.Errorf("claiming a held backlog: %v", err)
 	}
-	if err := rt.Settle(ctx, "bypass/2", runner.Scope{}, false); !errors.Is(err, semantic.ErrState) {
+	if _, err := rt.Settle(ctx, "bypass/2", runner.Scope{}, false); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("settling by a run not holding it: %v", err)
 	}
 	if w, _ := rt.Waiting(ctx); w.New != 1 || w.Running != "bypass/1" || w.Runs != 1 {
 		t.Errorf("while bypass/1 goes on %+v", w)
 	}
-	must(t, rt.Settle(ctx, "bypass/1", runner.Scope{Items: []runner.Item{{Object: "W1/c2"}}}, false))
+	if n, err := rt.Settle(ctx, "bypass/1", runner.Scope{Items: []runner.Item{{Object: "W1/c2"}}}, false); err != nil || n != 1 {
+		t.Errorf("bypass/1, leaving W1/c2, processed %d, %v; want W1/c1", n, err)
+	}
 	if w, _ := rt.Waiting(ctx); w.New != 2 || w.Running != "" || w.Last.IsZero() {
 		t.Errorf("after bypass/1 left W1/c2 %+v", w)
 	}
@@ -53,7 +58,7 @@ func TestTheBacklogTellsWhatWaits(t *testing.T) {
 	if got := objects(scope); run != "bypass/2" || !slices.Equal(got, []string{"W1/c2"}) {
 		t.Errorf("%s took %v; want bypass/2, W2/c1 made a node of", run, got)
 	}
-	must(t, rt.Settle(ctx, "bypass/2", runner.Scope{}, true))
+	must(t, settled(rt.Settle(ctx, "bypass/2", runner.Scope{}, true)))
 	if w, _ := rt.Waiting(ctx); w.New != 1 {
 		t.Errorf("after bypass/2 failed %+v", w)
 	}
@@ -81,7 +86,7 @@ func TestChangesWaitUntilARunTookThemUp(t *testing.T) {
 	if verify != changes {
 		t.Errorf("bypass/1 took %+v; want %d to verify", scope.Items, changes)
 	}
-	must(t, rt.Settle(ctx, run, runner.Scope{}, false))
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{}, false)))
 	if w, _ := rt.Waiting(ctx); w.Changes != 0 {
 		t.Errorf("after bypass/1 took them up %+v", w)
 	}
@@ -111,7 +116,7 @@ func TestTheBacklogNamesCandidatesApart(t *testing.T) {
 	if got := objects(scope); !slices.Contains(got, ab) || !slices.Contains(got, a) || len(got) != 5 {
 		t.Errorf("bypass/1 took %v; want %s and %s among five", got, ab, a)
 	}
-	must(t, rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{{Object: runner.ObjectID(a)}}}, false))
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{{Object: runner.ObjectID(a)}}}, false)))
 	_, scope, err = rt.Claim(ctx, 0)
 	must(t, err)
 	if got := objects(scope); !slices.Equal(got, []string{a}) {
@@ -127,7 +132,7 @@ func TestWhatARunLeftWaits(t *testing.T) {
 	run, _, err := rt.Claim(ctx, 1)
 	must(t, err)
 	classify := runner.Item{Object: "N1", Task: "classify", Causes: []string{"c1"}}
-	must(t, rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{classify}}, false))
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{classify}}, false)))
 	if w, _ := rt.Waiting(ctx); w.New != 2 || w.Changes != 1 {
 		t.Errorf("after %s left N1 to classify %+v", run, w)
 	}
@@ -140,7 +145,7 @@ func TestWhatARunLeftWaits(t *testing.T) {
 	if err != nil || len(held.Items) != len(scope.Items) {
 		t.Errorf("%s holds %+v, %v; want what it took, %+v", next, held.Items, err, scope.Items)
 	}
-	must(t, rt.Settle(ctx, next, runner.Scope{}, false))
+	must(t, settled(rt.Settle(ctx, next, runner.Scope{}, false)))
 	if w, _ := rt.Waiting(ctx); w.New != 0 || w.Changes != 0 {
 		t.Errorf("after %s took all up %+v", next, w)
 	}
@@ -154,7 +159,7 @@ func TestWhatAFailedRunTookWaitsWhateverItMade(t *testing.T) {
 	must(t, err)
 	apply(t, rt, agents, semantic.CreateDomain{ID: "D-pay", Name: "payments"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}})
-	must(t, rt.Settle(ctx, run, runner.Scope{}, true))
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{}, true)))
 	_, scope, err := rt.Claim(ctx, 0)
 	must(t, err)
 	if got := objects(scope); !slices.Contains(got, "W1/c1") {
@@ -168,7 +173,7 @@ func TestAWholeLayerLeftWaits(t *testing.T) {
 	rt := fixture(t)
 	run, _, err := rt.Claim(ctx, 0)
 	must(t, err)
-	must(t, rt.Settle(ctx, run, runner.Scope{Whole: true}, false))
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{Whole: true}, false)))
 	if w, _ := rt.Waiting(ctx); w.Changes != 1 {
 		t.Errorf("after %s left the whole layer %+v", run, w)
 	}
@@ -180,7 +185,7 @@ func TestAWholeLayerLeftWaits(t *testing.T) {
 	if held, err := rt.Held(ctx, next); err != nil || !held.Whole {
 		t.Errorf("%s holds %+v, %v; want the whole layer", next, held, err)
 	}
-	must(t, rt.Settle(ctx, next, runner.Scope{}, false))
+	must(t, settled(rt.Settle(ctx, next, runner.Scope{}, false)))
 	if w, _ := rt.Waiting(ctx); w.Changes != 0 {
 		t.Errorf("after %s verified the whole layer %+v", next, w)
 	}

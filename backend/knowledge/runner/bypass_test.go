@@ -24,6 +24,7 @@ type backlog struct {
 	settled  []string
 	failures int
 	stall    bool // the database stalls: reads wait until ctx is done
+	failWait int  // fail this many reads of what waits
 	// claimed, if set, answers a claim once it is made, as when the answer
 	// is lost.
 	claimed func() error
@@ -36,6 +37,10 @@ func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.failWait > 0 {
+		b.failWait--
+		return Backlogged{}, errors.New("the database is busy")
+	}
 	changes := 0
 	for _, id := range b.pending {
 		if strings.HasPrefix(id, "change:") {
@@ -83,22 +88,24 @@ func (b *backlog) Held(_ context.Context, run string) (Scope, error) {
 	return b.scopeOf(run), nil
 }
 
-func (b *backlog) Settle(_ context.Context, run string, left Scope, failed bool) error {
+func (b *backlog) Settle(_ context.Context, run string, left Scope, failed bool) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.settled = append(b.settled, run)
+	processed := 0
 	for _, id := range b.took[run] {
 		if failed || slices.ContainsFunc(left.Items, func(i Item) bool { return string(i.Object) == id }) {
 			b.pending = append(b.pending, id)
 		} else {
 			b.done = append(b.done, id)
+			processed++
 		}
 	}
 	if failed {
 		b.failures++
 	}
 	b.running, b.last = "", t0
-	return nil
+	return processed, nil
 }
 
 func waitFor(t *testing.T, b *Bypass) {
@@ -339,5 +346,94 @@ func TestANoticeDuringAnUnsuccessfulRunDoesNotRunAgain(t *testing.T) {
 	waitFor(t, b)
 	if bl.runs != 1 {
 		t.Errorf("%d runs; want one, the notice during it not running another", bl.runs)
+	}
+}
+
+// TestProgressIsWhatTheBacklogProcessed: whether a run got something done
+// is what the backlog processed as it settled: a candidate left to classify
+// is not done, though the run did more with it than it was given.
+func TestProgressIsWhatTheBacklogProcessed(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	k := &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "W1/c1", "a")},
+		Proposals: []Item{{Object: "W1/c1", Task: "classify", Causes: []string{"made a node"}}}}}}
+	s := &space{work: func(_ context.Context, layer int) error {
+		if layer == 2 {
+			return ErrRoundsExhausted
+		}
+		return nil
+	}}
+	b := &Bypass{Runner: newRunner(k, s), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if bl.runs != 1 || len(bl.pending) != 1 {
+		t.Errorf("%d runs, waiting %v; want one run, W1/c1 left to classify", bl.runs, bl.pending)
+	}
+}
+
+// TestClosingRecoversAfterAnEarlierFailure: an earlier look that failed
+// does not keep closing from ending the hold left and saying what waits.
+func TestClosingRecoversAfterAnEarlierFailure(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}, failWait: 1}
+	b := &Bypass{Runner: newRunner(&knowledge{}, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.Wait(ctx); err == nil {
+		t.Fatal("the look with the database busy")
+	}
+	if left, err := b.Close(ctx); err != nil || left.New != 1 {
+		t.Errorf("closing after it: %+v, %v", left, err)
+	}
+}
+
+// TestTheTimerCountsFromWhenBypassBegan: before any bypass run, the timer
+// counts from when organizing beside the main line began, not from ever.
+func TestTheTimerCountsFromWhenBypassBegan(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	s := &space{}
+	now := t0
+	b := &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, Every: time.Hour, From: t0, Now: func() time.Time { return now }}
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 0 {
+		t.Fatalf("a run as bypass began: %v", s.scopes)
+	}
+	now = t0.Add(2 * time.Hour)
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 1 {
+		t.Errorf("runs %v; want one, the timer due", s.scopes)
+	}
+
+	// Not told when it began, it began at the first notice.
+	bl = &backlog{pending: []string{"W1/c1"}}
+	s = &space{}
+	b = &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, Every: time.Hour, Now: func() time.Time { return now }}
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 0 || !b.From.Equal(now) {
+		t.Errorf("runs %v at the first notice, from %v; want none, from %v", s.scopes, b.From, now)
+	}
+}
+
+// TestARunTakenUpDoneLetsTheRestRun: a run left holding the backlog that
+// had ended done, taken up, lets what waits and is due run at once.
+func TestARunTakenUpDoneLetsTheRestRun(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{}
+	bl := &backlog{pending: []string{"W1/c1", "W1/c2"}}
+	id, took, err := bl.Claim(ctx, 1)
+	must(t, err)
+	// The run ended and kept how, then the service stopped before it
+	// settled.
+	if _, err := newRunner(k, &space{}).Start(ctx, id, took); err != nil {
+		t.Fatal(err)
+	}
+	s := &space{}
+	b := &Bypass{Runner: newRunner(k, s), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 1 || len(bl.done) != 2 {
+		t.Errorf("runs %v, done %v; want the rest run after the one taken up", s.scopes, bl.done)
 	}
 }

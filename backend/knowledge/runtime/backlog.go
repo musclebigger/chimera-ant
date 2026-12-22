@@ -178,11 +178,14 @@ func (rt *Runtime) Held(ctx context.Context, run string) (runner.Scope, error) {
 }
 
 // Settle ends run's hold on the backlog: what it left, or all it took if it
-// failed, waits again, and the rest it took is processed. What it left that
-// it did not take, a task it found to do on the way, waits as left.
-func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, failed bool) error {
+// failed, waits again, and the rest it took is processed; it returns how
+// many of what it took that is. What it left that it did not take, a task it
+// found to do on the way, or the whole layer, waits as left.
+func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, failed bool) (int, error) {
 	at := rt.stamp(semantic.Caller{}).At
-	return rt.store.Update(ctx, func(tx Tx) error {
+	processed := 0
+	err := rt.store.Update(ctx, func(tx Tx) error {
+		processed = 0
 		b, err := tx.Bypassing()
 		if err != nil {
 			return err
@@ -198,6 +201,8 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			e.State = BacklogProcessed
 			if failed || e.Kind == BacklogWhole && left.Whole || slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, e) }) {
 				e.State, e.Run = BacklogWaiting, ""
+			} else {
+				processed++
 			}
 			if err := tx.KeepBacklog(e); err != nil {
 				return err
@@ -222,6 +227,7 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 		}
 		return tx.SetBypassing(Bypassing{Runs: b.Runs, Last: at})
 	})
+	return processed, err
 }
 
 // give gives scope what a run is given for an entry taken up: the whole

@@ -52,8 +52,9 @@ type Backlog interface {
 	// Held returns what run took up and holds.
 	Held(ctx context.Context, run string) (Scope, error)
 	// Settle ends run's hold: what it left, or all it took if it failed,
-	// waits again, and the rest it took is processed.
-	Settle(ctx context.Context, run string, left Scope, failed bool) error
+	// waits again, and the rest it took is processed; it returns how many
+	// of what it took that is.
+	Settle(ctx context.Context, run string, left Scope, failed bool) (int, error)
 }
 
 // ErrBacklogHeld is wrapped by the error of claiming the backlog another run
@@ -64,14 +65,17 @@ var ErrBacklogHeld = errors.New("runner: another run holds the backlog")
 type Bypass struct {
 	Runner  *Runner
 	Backlog Backlog
-	// Every is how long after the last bypass run the timer is due; NewNodes
-	// and Changes, how many new nodes or changes waiting make a run due. A
-	// zero sets no such trigger.
+	// Every is how long after the last bypass run the timer is due, or,
+	// before any, after From; NewNodes and Changes, how many new nodes or
+	// changes waiting make a run due. A zero sets no such trigger.
 	Every    time.Duration
 	NewNodes int
 	Changes  int
 	// Batch is the most one run takes up; 0 sets no limit.
 	Batch int
+	// From is when organizing beside the main line began, as the first
+	// build released the second round; zero means at the first notice.
+	From time.Time
 	// Now tells the time; nil means time.Now.
 	Now func() time.Time
 
@@ -92,6 +96,9 @@ func (b *Bypass) Notify() {
 	defer b.mu.Unlock()
 	if b.closed {
 		return
+	}
+	if b.From.IsZero() {
+		b.From = b.now()
 	}
 	if b.going {
 		b.again = true
@@ -146,18 +153,24 @@ func (b *Bypass) Wait(ctx context.Context) error {
 func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	b.mu.Lock()
 	b.closed = true
-	if b.going {
+	done, going := b.done, b.going
+	if going {
 		b.cancel()
 	}
 	b.mu.Unlock()
-	if err := b.Wait(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return Backlogged{}, err
+	// Whatever the last look ended with, what is kept now is what counts.
+	if going {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return Backlogged{}, ctx.Err()
+		}
 	}
 	w, err := b.waiting(ctx)
 	if err != nil || w.Running == "" {
 		return w, err
 	}
-	if err := b.takeUp(ctx, w.Running); err != nil {
+	if _, err := b.takeUp(ctx, w.Running); err != nil {
 		return Backlogged{}, err
 	}
 	return b.waiting(ctx)
@@ -199,7 +212,8 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 		return false, false, err
 	}
 	if w.Running != "" {
-		return true, false, b.takeUp(ctx, w.Running)
+		done, err := b.takeUp(ctx, w.Running)
+		return true, done, err
 	}
 	if !b.due(w) {
 		return false, false, nil
@@ -216,63 +230,65 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 	defer b.Runner.release(id)
 	if scope.empty() {
 		// What waited was taken up meanwhile.
-		return false, false, b.settleAs(ctx, id, scope, false)
+		_, err := b.settleAs(ctx, id, scope, false)
+		return false, false, err
 	}
 	run, err := b.Runner.claimed(ctx, id, "", scope)
 	if err == nil {
-		done, err := b.settle(ctx, run, scope)
+		done, err := b.settle(ctx, run)
 		return true, done, err
 	}
 	reason := Failed
 	if ctx.Err() != nil {
 		reason = Cancelled
 	}
-	return true, false, errors.Join(err, b.recover(ctx, id, scope, reason, "the run stopped before it was kept: "+err.Error()))
+	_, rerr := b.recover(ctx, id, scope, reason, "the run stopped before it was kept: "+err.Error())
+	return true, false, errors.Join(err, rerr)
 }
 
-// takeUp takes up the run left holding the backlog, as by a restart.
-func (b *Bypass) takeUp(ctx context.Context, id string) error {
+// takeUp takes up the run left holding the backlog, as by a restart, and
+// reports whether it got something done.
+func (b *Bypass) takeUp(ctx context.Context, id string) (bool, error) {
 	if !b.Runner.claim(id) {
-		return nil
+		return false, nil
 	}
 	defer b.Runner.release(id)
 	took, err := b.held(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return b.recover(ctx, id, took, Abandoned, "the run was found holding the backlog, not kept, as by a restart")
 }
 
 // recover ends run id's hold on the backlog as the run is kept: as it ended,
-// or as abandoned if it was left running. One not kept, which a start of it
-// may yet keep, late, is ended for reason over what it took, at a generation
-// of its own, so that is stale. Until that is told, the hold is kept, and
-// the run taken up at the next notice.
-func (b *Bypass) recover(ctx context.Context, id string, took Scope, reason Reason, detail string) error {
+// or as abandoned if it was left running; and reports whether it got
+// something done. One not kept, which a start of it may yet keep, late, is
+// ended for reason over what it took, at a generation of its own, so that is
+// stale. Until that is told, the hold is kept, and the run taken up at the
+// next notice.
+func (b *Bypass) recover(ctx context.Context, id string, took Scope, reason Reason, detail string) (bool, error) {
 	fin := context.WithoutCancel(ctx)
 	run, ok, err := b.Runner.takeUp(fin, id)
 	if err == nil && !ok {
 		if took.empty() {
-			return b.settleAs(ctx, id, took, true)
+			_, err := b.settleAs(ctx, id, took, true)
+			return false, err
 		}
 		run, err = b.Runner.fenceOff(fin, id, took, reason, detail)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = b.settle(ctx, run, took)
-	return err
+	return b.settle(ctx, run)
 }
 
 // settle ends run's hold on the backlog as run ended, and reports whether
-// it ended without failing and got something it took done.
-func (b *Bypass) settle(ctx context.Context, run *Run, took Scope) (bool, error) {
+// it ended without failing and the backlog processed something it took.
+func (b *Bypass) settle(ctx context.Context, run *Run) (bool, error) {
 	e := run.Exit()
 	failed := slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason)
-	done := slices.ContainsFunc(took.Items, func(it Item) bool {
-		return !slices.ContainsFunc(e.Remaining.Items, func(left Item) bool { return left.Object == it.Object && left.Task == it.Task })
-	})
-	return !failed && done, b.settleAs(ctx, run.ID(), e.Remaining, failed)
+	processed, err := b.settleAs(ctx, run.ID(), e.Remaining, failed)
+	return !failed && processed > 0, err
 }
 
 // The calls to Knowledge Runtime, each within the Runner's CallTimeout; a
@@ -300,11 +316,10 @@ func (b *Bypass) held(ctx context.Context, id string) (Scope, error) {
 	})
 }
 
-func (b *Bypass) settleAs(ctx context.Context, id string, left Scope, failed bool) error {
-	_, err := bounded(context.WithoutCancel(ctx), b.Runner.callTimeout(), func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, b.Backlog.Settle(ctx, id, left, failed)
+func (b *Bypass) settleAs(ctx context.Context, id string, left Scope, failed bool) (int, error) {
+	return bounded(context.WithoutCancel(ctx), b.Runner.callTimeout(), func(ctx context.Context) (int, error) {
+		return b.Backlog.Settle(ctx, id, left, failed)
 	})
-	return err
 }
 
 // due reports whether what waits makes a run due.
@@ -312,7 +327,13 @@ func (b *Bypass) due(w Backlogged) bool {
 	if w.New+w.Changes == 0 {
 		return false
 	}
-	return (b.Every > 0 && b.now().Sub(w.Last) >= b.Every) ||
+	since := w.Last
+	if since.IsZero() {
+		b.mu.Lock()
+		since = b.From
+		b.mu.Unlock()
+	}
+	return (b.Every > 0 && b.now().Sub(since) >= b.Every) ||
 		(b.NewNodes > 0 && w.New >= b.NewNodes) ||
 		(b.Changes > 0 && w.Changes >= b.Changes)
 }
