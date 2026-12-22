@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -393,5 +394,47 @@ func TestARuleKeepsNodesApartWithinItsScope(t *testing.T) {
 	}
 	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}); err != nil {
 		t.Errorf("a merge in D-pay, by rules of D-geo and of classifying: %v", err)
+	}
+}
+
+// TestACorrectionNamesItsTargetByKindToo: a correction of rule N1 does not
+// verify node N1, of the same ID.
+func TestACorrectionNamesItsTargetByKindToo(t *testing.T) {
+	rt := layered(t)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindRule, ID: "N1"}}, "the rule N1",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a correction of rule N1 verifying node N1: %v", err)
+	}
+}
+
+// TestEveryPersonsChangeIsInTheHistory: a person's request made without
+// the contract of corrections is in their history too, of no type; a
+// correction taken back by a request that found it undone already is taken
+// back, and is not taken back again.
+func TestEveryPersonsChangeIsInTheHistory(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.VerifyNode{Node: "N2", Verification: semantic.Verified})
+	all, err := rt.Corrections(ctx, runtime.CorrectionFilter{})
+	must(t, err)
+	if !slices.ContainsFunc(all, func(r runtime.CorrectionRecord) bool { return r.Type == "" && r.Status == runtime.CorrectionEffective }) {
+		t.Errorf("history %+v: want the request made without the contract, of no type", all)
+	}
+
+	n1 := runtime.Ref{Kind: semantic.KindNode, ID: "N1"}
+	refuted, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1}, "N1 refuted",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	apply(t, rt, agents, semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified})
+	back := runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1, Revokes: refuted.Request.ID}
+	if _, err := correct(t, rt, back, "refuted wrongly", semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := rt.Corrections(ctx, runtime.CorrectionFilter{Status: runtime.CorrectionRevoked})
+	must(t, err)
+	if len(revoked) != 1 || revoked[0].ID != refuted.Request.ID {
+		t.Errorf("revoked %+v: want N1's refutation, taken back by a request changing nothing", revoked)
+	}
+	if _, err := correct(t, rt, back, "again", semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("taking it back again: %v", err)
 	}
 }

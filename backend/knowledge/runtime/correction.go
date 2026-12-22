@@ -137,7 +137,7 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops [
 		if inv, ok := op.(semantic.Invalidate); ok && !slices.Contains(correctionKinds[c.Type], inv.Kind) {
 			return fmt.Errorf("op %d: %w: a %s correction does not invalidate a %s", i+1, semantic.ErrInvalid, c.Type, inv.Kind)
 		}
-		if !slices.Contains(named(op), c.Target.ID) {
+		if !slices.Contains(named(op), c.Target) {
 			return fmt.Errorf("op %d (%s): %w: it names nothing of %s %s, which the correction corrects", i+1, op.Verb(), semantic.ErrInvalid, c.Target.Kind, c.Target.ID)
 		}
 	}
@@ -167,14 +167,18 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops [
 // revocations returns the corrections taken back, each with the correction
 // that took it back, whatever run either was made in.
 func revocations(r Reader) (map[string]string, error) {
-	committed, err := r.Requests(RequestFilter{Status: Committed})
-	if err != nil {
-		return nil, err
-	}
 	by := map[string]string{}
-	for _, q := range committed {
-		if q.Correction != nil && q.Correction.Revokes != "" {
-			by[q.Correction.Revokes] = q.ID
+	// One that changed nothing, the correction undone already, takes it
+	// back all the same.
+	for _, status := range []Status{Committed, NoOp} {
+		requests, err := r.Requests(RequestFilter{Status: status})
+		if err != nil {
+			return nil, err
+		}
+		for _, q := range requests {
+			if q.Correction != nil && q.Correction.Revokes != "" {
+				by[q.Correction.Revokes] = q.ID
+			}
 		}
 	}
 	return by, nil
@@ -194,56 +198,64 @@ func (c *Corrected) reached(r Reader) error {
 
 // named returns the objects op names: what it changes, and what it changes
 // that by.
-func named(op semantic.Op) []string {
+func named(op semantic.Op) []Ref {
+	node := func(id string) Ref { return Ref{semantic.KindNode, id} }
+	nodes := func(ids []string) []Ref {
+		out := make([]Ref, len(ids))
+		for i, id := range ids {
+			out[i] = node(id)
+		}
+		return out
+	}
 	switch o := op.(type) {
 	case semantic.DefineConcept:
-		return []string{o.ID}
+		return []Ref{{semantic.KindConcept, o.ID}}
 	case semantic.ReviseConcept:
-		return []string{o.Concept}
+		return []Ref{{semantic.KindConcept, o.Concept}}
 	case semantic.ReuseConcept:
-		return []string{o.Concept}
+		return []Ref{{semantic.KindConcept, o.Concept}}
 	case semantic.Deprecate:
-		return []string{o.ID, o.ReplacedBy}
+		return []Ref{{o.Kind, o.ID}, {o.Kind, o.ReplacedBy}}
 	case semantic.DefineRelationType:
-		return []string{o.ID}
+		return []Ref{{semantic.KindRelationType, o.ID}}
 	case semantic.ReviseRelationType:
-		return []string{o.ID}
+		return []Ref{{semantic.KindRelationType, o.ID}}
 	case semantic.AddNode:
-		return append([]string{o.ID}, o.DerivedFrom...)
+		return append([]Ref{node(o.ID)}, nodes(o.DerivedFrom)...)
 	case semantic.ClassifyNode:
-		return []string{o.Node, o.Concept}
+		return []Ref{node(o.Node), {semantic.KindConcept, o.Concept}}
 	case semantic.VerifyNode:
-		return []string{o.Node}
+		return []Ref{node(o.Node)}
 	case semantic.MergeNodes:
-		return append([]string{o.Into}, o.Nodes...)
+		return append([]Ref{node(o.Into)}, nodes(o.Nodes)...)
 	case semantic.UnmergeNode:
-		return []string{o.Node}
+		return []Ref{node(o.Node)}
 	case semantic.Relate:
-		return []string{o.ID, o.From, o.To}
+		return []Ref{{semantic.KindRelation, o.ID}, node(o.From), node(o.To)}
 	case semantic.RecordEvidence:
-		return []string{o.ID}
+		return []Ref{{semantic.KindEvidence, o.ID}}
 	case semantic.LinkEvidence:
-		return []string{o.ID, o.Evidence, o.Node, o.Relation}
+		return []Ref{{semantic.KindEvidenceLink, o.ID}, {semantic.KindEvidence, o.Evidence}, node(o.Node), {semantic.KindRelation, o.Relation}}
 	case semantic.ReviewEvidence:
-		return []string{o.Evidence}
+		return []Ref{{semantic.KindEvidence, o.Evidence}}
 	case semantic.ResolveRecheck:
-		return []string{o.Object}
+		return []Ref{{o.Kind, o.Object}}
 	case semantic.CreateIndex:
-		return []string{o.ID}
+		return []Ref{{semantic.KindIndex, o.ID}}
 	case semantic.SetIndexNodes:
-		return append([]string{o.Index}, o.Nodes...)
+		return append([]Ref{{semantic.KindIndex, o.Index}}, nodes(o.Nodes)...)
 	case semantic.MoveIndex:
-		return []string{o.Index}
+		return []Ref{{semantic.KindIndex, o.Index}}
 	case semantic.ScopeIndex:
-		return []string{o.Index}
+		return []Ref{{semantic.KindIndex, o.Index}}
 	case semantic.SettleUnresolved:
-		return []string{o.ID}
+		return []Ref{{semantic.KindUnresolved, o.ID}}
 	case semantic.SetRule:
-		return []string{o.ID}
+		return []Ref{{semantic.KindRule, o.ID}}
 	case semantic.RevokeRule:
-		return []string{o.ID}
+		return []Ref{{semantic.KindRule, o.ID}}
 	case semantic.Invalidate:
-		return []string{o.ID}
+		return []Ref{{o.Kind, o.ID}}
 	}
 	return nil
 }
@@ -339,12 +351,15 @@ func (rt *Runtime) Corrections(ctx context.Context, f CorrectionFilter) ([]Corre
 			return err
 		}
 		for _, q := range requests {
-			if q.Correction == nil {
+			if q.Kind != Correction {
 				continue
 			}
-			rec := CorrectionRecord{ID: q.ID, Actor: q.Caller, Run: q.Run, Type: q.Correction.Type, Target: q.Correction.Target,
-				Revokes: q.Correction.Revokes, Base: q.Base, Reason: q.Reason, Evidence: q.Evidence, Ops: q.Ops,
+			// A person's request made without the contract is of no type.
+			rec := CorrectionRecord{ID: q.ID, Actor: q.Caller, Run: q.Run, Base: q.Base, Reason: q.Reason, Evidence: q.Evidence, Ops: q.Ops,
 				RevokedBy: revokedBy[q.ID], Status: correctionStatus(q, revokedBy[q.ID])}
+			if c := q.Correction; c != nil {
+				rec.Type, rec.Target, rec.Revokes = c.Type, c.Target, c.Revokes
+			}
 			if q.Status == Committed {
 				rec.Result = q.Version
 				if rec.Changes, err = r.Changes(ChangeFilter{Request: q.ID}); err != nil {
