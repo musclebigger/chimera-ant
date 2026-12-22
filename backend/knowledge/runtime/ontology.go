@@ -445,6 +445,50 @@ func alone(ops []semantic.Op) error {
 	return nil
 }
 
+// reliedOn returns the concepts and relation types the changes judged by: a
+// node's concept, newly classified under; a relation's type, made of; the
+// concepts an index came to cover.
+func reliedOn(changes []Change) ([]Ref, error) {
+	var out []Ref
+	add := func(kind semantic.ObjectKind, id string) {
+		if ref := (Ref{kind, id}); id != "" && !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	for _, c := range changes {
+		var before, after struct {
+			Concept  string
+			Type     string
+			Concepts []string
+		}
+		if c.Before != nil {
+			if err := json.Unmarshal(c.Before, &before); err != nil {
+				return nil, err
+			}
+		}
+		if err := json.Unmarshal(c.After, &after); err != nil {
+			return nil, err
+		}
+		switch c.Kind {
+		case semantic.KindNode:
+			if after.Concept != before.Concept {
+				add(semantic.KindConcept, after.Concept)
+			}
+		case semantic.KindRelation:
+			if c.Type == Created {
+				add(semantic.KindRelationType, after.Type)
+			}
+		case semantic.KindIndex:
+			for _, id := range after.Concepts {
+				if !slices.Contains(before.Concepts, id) {
+					add(semantic.KindConcept, id)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // keepsTo reports, as an error, whether the node's live relations are of the
 // relation types the concept's members take part in, for it to be classified
 // under it.

@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -583,5 +584,38 @@ func TestARelationInvalidatedRechecksWhatItCarriedAChangeTo(t *testing.T) {
 	apply(t, rt, person, stopped)
 	if open := rechecks(t, rt); open["node:N1"] == nil {
 		t.Errorf("rechecks %v: want N1, which R1 carried a change to while RT-about propagated", sortedKeys(open))
+	}
+}
+
+// TestAJudgmentOnAnOntologyRevisedSinceIsAConflict: a node classified under
+// a concept, a relation made of a type, or a concept an index comes to cover,
+// that changed what it means after the version the request was made on, is a
+// conflict: the judgment was made on what it no longer is. An alias added
+// since changes no meaning, and is none.
+func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
+	rt := drafted(t)
+	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "payments"})
+	base := current(t, rt)
+	at := func(ops ...semantic.Op) error {
+		t.Helper()
+		_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Key: fmt.Sprintf("K%d", keys.Add(1)), Base: base, Ops: ops})
+		return err
+	}
+	apply(t, rt, agents, semantic.ReuseConcept{Concept: "C-merchant", Term: "seller"})
+	if err := at(semantic.ClassifyNode{Node: "N3", Concept: "C-merchant"}); err != nil {
+		t.Errorf("classified under C-merchant, given an alias since: %v", err)
+	}
+	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, by day"})
+	apply(t, rt, person, semantic.ReviseRelationType{ID: "RT-paid", Name: "paid", Definition: "one paid the other by card"})
+	for name, op := range map[string]semantic.Op{
+		"a node classified under C-count":  semantic.ClassifyNode{Node: "N1", Concept: "C-count"},
+		"a relation of RT-paid":            semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N4"},
+		"an index coming to cover C-count": semantic.ScopeIndex{Index: "X1", Scope: "payments", Concepts: []string{"C-count"}},
+	} {
+		if err := at(op); !errors.Is(err, runtime.ErrConflict) {
+			t.Errorf("%s, revised since the base: %v", name, err)
+		}
 	}
 }
