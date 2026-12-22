@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +32,7 @@ import (
 
 // Backlogged is what waits in the backlog: new candidates not organized yet,
 // changes that call for organizing again, the bypass run holding the
-// backlog, if one does, how many bypass runs there were, when the last
+// backlog, if one does, the number the last bypass run was given, when it
 // ended, and the current semantic version.
 type Backlogged struct {
 	New, Changes int
@@ -179,13 +180,15 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	case <-ctx.Done():
 		return Backlogged{}, ctx.Err()
 	}
+	if !b.Runner.claim(backlogClaim) {
+		return Backlogged{}, fmt.Errorf("runner: closing while another Bypass of the Runner looks at the backlog: %w", ErrBacklogHeld)
+	}
+	defer b.Runner.release(backlogClaim)
 	w, err := b.waiting(ctx)
-	if err != nil || w.Running == "" || !b.Runner.claim(backlogClaim) {
+	if err != nil || w.Running == "" {
 		return w, err
 	}
-	_, err = b.takeUp(ctx, w.Running)
-	b.Runner.release(backlogClaim)
-	if err != nil {
+	if _, err := b.takeUp(ctx, w.Running); err != nil {
 		return Backlogged{}, err
 	}
 	return b.waiting(ctx)

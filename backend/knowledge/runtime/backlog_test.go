@@ -211,3 +211,17 @@ func TestARecheckLeftIsToldByWhatItIs(t *testing.T) {
 		t.Errorf("after %s left its rechecks %+v; want them waiting", run, w)
 	}
 }
+
+// TestABypassRunIsNamedApartFromRunsKept: a bypass run is given an ID no run
+// kept has, whoever started that run.
+func TestABypassRunIsNamedApartFromRunsKept(t *testing.T) {
+	rt := fixture(t)
+	gen, err := rt.Begin(ctx, "bypass/1")
+	must(t, err)
+	must(t, rt.SaveRun(ctx, runner.RunRecord{ID: "bypass/1", Generation: gen, Revision: 1, State: runner.Completed}))
+	run, _, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if run == "bypass/1" {
+		t.Errorf("the bypass run named %s, a run kept", run)
+	}
+}

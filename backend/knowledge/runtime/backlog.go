@@ -58,8 +58,8 @@ const (
 	BacklogProcessed  BacklogState = "processed"
 )
 
-// Bypassing is who holds the backlog, how many bypass runs there were, and
-// when the last ended.
+// Bypassing is who holds the backlog, the number the last bypass run was
+// given, and when it ended.
 type Bypassing struct {
 	Running string
 	Runs    int
@@ -100,8 +100,8 @@ func (rt *Runtime) Waiting(ctx context.Context) (runner.Backlogged, error) {
 // Claim makes the next bypass run, bypass/<n>, hold the backlog, and takes
 // up to limit of what waits, 0 for all: the candidates first, then the
 // rechecks, the objects of which are to be verified again, then what runs
-// left. The run's ID is given in the same transaction, so no two runs share
-// one.
+// left. The run's ID is given in the same transaction, one no run kept has,
+// so no two runs share one.
 func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, error) {
 	var run string
 	var scope runner.Scope
@@ -113,7 +113,16 @@ func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, 
 		if b.Running != "" {
 			return fmt.Errorf("runtime: while %s goes on: %w", b.Running, runner.ErrBacklogHeld)
 		}
-		run = fmt.Sprintf("bypass/%d", b.Runs+1)
+		// The next ID no run kept has: a run may be started by any ID.
+		runs := b.Runs + 1
+		for ; ; runs++ {
+			run = fmt.Sprintf("bypass/%d", runs)
+			if _, err := tx.Run(run); IsNotFound(err) {
+				break
+			} else if err != nil {
+				return err
+			}
+		}
 		v, err := tx.Version()
 		if err != nil {
 			return err
@@ -154,7 +163,7 @@ func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, 
 				return err
 			}
 		}
-		return tx.SetBypassing(Bypassing{Running: run, Runs: b.Runs + 1, Last: b.Last})
+		return tx.SetBypassing(Bypassing{Running: run, Runs: runs, Last: b.Last})
 	})
 	return run, scope, err
 }

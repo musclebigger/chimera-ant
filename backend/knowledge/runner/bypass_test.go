@@ -499,3 +499,20 @@ func TestClosingWaitsForAClaimOutstanding(t *testing.T) {
 		t.Errorf("closed: %+v, %v; held by %q after; want no hold", left, err, running)
 	}
 }
+
+// TestClosingWhileAnotherLooksFails: closing while another Bypass of the
+// Runner looks at the backlog says it cannot close yet, rather than say what
+// waits while that one may change it.
+func TestClosingWhileAnotherLooksFails(t *testing.T) {
+	rn := newRunner(&knowledge{}, &space{})
+	b := &Bypass{Runner: rn, Backlog: &backlog{pending: []string{"W1/c1"}}, NewNodes: 1}
+	if !rn.claim(backlogClaim) {
+		t.Fatal("the backlog claimed")
+	}
+	defer rn.release(backlogClaim)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := b.Close(ctx); !errors.Is(err, ErrBacklogHeld) {
+		t.Errorf("closing while another looks: %v", err)
+	}
+}
