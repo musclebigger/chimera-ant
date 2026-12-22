@@ -29,6 +29,7 @@ type Runner struct {
 	// asked counts the claims of the backlog any asked for, not yet
 	// answered; answered is closed once none is.
 	looking  bool
+	again    bool // asked to look as another looked
 	asked    int
 	answered chan struct{}
 }
@@ -62,7 +63,9 @@ func (rn *Runner) now() time.Time {
 //
 // Start fails only when the run cannot be started, or its record cannot be
 // kept, which leaves the kept record behind the run: the run returned with
-// such an error stands as it is in memory, not as it is kept.
+// such an error stands as it is in memory, not as it is kept. An ID of
+// Bypass's, as BypassRunID names them, is refused with an error that wraps
+// ErrReservedID.
 //
 // Start returns in finite time whatever Knowledge Runtime does: within the
 // budget's Duration for the run, then at most two calls' CallTimeout to find
@@ -73,8 +76,12 @@ func (rn *Runner) Start(ctx context.Context, id string, first Scope) (*Run, erro
 }
 
 // Resume starts the run with id to take up what the ended run previous had
-// yet to do when it was forced to stop.
+// yet to do when it was forced to stop; an ID of Bypass's is refused as by
+// Start.
 func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error) {
+	if bypassRun(id) {
+		return nil, fmt.Errorf("runner: run %s: %w", id, ErrReservedID)
+	}
 	if rn.Knowledge == nil {
 		return nil, errors.New("runner: Knowledge is required")
 	}
@@ -93,6 +100,9 @@ func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error)
 }
 
 func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (*Run, error) {
+	if bypassRun(id) {
+		return nil, fmt.Errorf("runner: run %s: %w", id, ErrReservedID)
+	}
 	if !rn.claim(id) {
 		return nil, fmt.Errorf("runner: run %s: %w", id, ErrActive)
 	}

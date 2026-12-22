@@ -39,6 +39,9 @@ func TestTheBacklogTellsWhatWaits(t *testing.T) {
 	if _, _, err := rt.Claim(ctx, 0); !errors.Is(err, runner.ErrBacklogHeld) {
 		t.Errorf("claiming a held backlog: %v", err)
 	}
+	if _, err := rt.Settle(ctx, "", runner.Scope{}, false); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("settling by no run: %v", err)
+	}
 	if _, err := rt.Settle(ctx, "bypass/2", runner.Scope{}, false); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("settling by a run not holding it: %v", err)
 	}

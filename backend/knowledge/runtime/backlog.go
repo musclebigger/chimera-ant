@@ -118,7 +118,7 @@ func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, 
 		// The next ID no run kept has: a run may be started by any ID.
 		runs := b.Runs + 1
 		for ; ; runs++ {
-			run = fmt.Sprintf("bypass/%d", runs)
+			run = runner.BypassRunID(runs)
 			if _, err := tx.Run(run); IsNotFound(err) {
 				break
 			} else if err != nil {
@@ -199,8 +199,8 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 		if err != nil {
 			return err
 		}
-		if b.Running != run {
-			return fmt.Errorf("%w: %s does not hold the backlog, %q does", semantic.ErrState, run, b.Running)
+		if run == "" || b.Running != run {
+			return fmt.Errorf("%w: %q does not hold the backlog, %q does", semantic.ErrState, run, b.Running)
 		}
 		claimed, err := tx.Claimed(run)
 		if err != nil {

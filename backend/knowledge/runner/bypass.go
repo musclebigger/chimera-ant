@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -63,24 +64,40 @@ type Backlog interface {
 // holds.
 var ErrBacklogHeld = errors.New("runner: another run holds the backlog")
 
+// BypassRunID names the bypass run numbered n. The IDs are Bypass's alone:
+// a run is not started by one but by Bypass, so no other run's record is
+// ever taken for a batch's.
+func BypassRunID(n int) string { return fmt.Sprintf("bypass/%d", n) }
+
+// ErrReservedID is wrapped by the error of starting a run by an ID only
+// Bypass starts runs by.
+var ErrReservedID = errors.New("runner: the ID is Bypass's")
+
+func bypassRun(id string) bool { return strings.HasPrefix(id, "bypass/") }
+
 // look makes a Bypass the one of its Runner looking at the backlog, and
 // reports whether it is; unlook ends its look. Claiming, running and taking
 // up a run left are one Bypass's at a time, so none takes another's claim,
 // as it is made, for a hold left.
+// A Bypass asking to look as another does has that one look again.
 func (rn *Runner) look() bool {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	if rn.looking {
+		rn.again = true
 		return false
 	}
 	rn.looking = true
 	return true
 }
 
-func (rn *Runner) unlook() {
+// unlook reports whether another asked to look meanwhile.
+func (rn *Runner) unlook() bool {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
-	rn.looking = false
+	again := rn.again
+	rn.looking, rn.again = false, false
+	return again
 }
 
 // claimAsked counts a claim of the backlog asked for, and claimAnswered its
@@ -276,10 +293,21 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 // backlog is ended as the run is kept, not as it stands in memory.
 func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 	if !b.Runner.look() {
-		// Another Bypass of the Runner looks at it.
+		// Another Bypass of the Runner looks at it, and looks again.
 		return false, false, nil
 	}
-	defer b.Runner.unlook()
+	defer func() {
+		if b.Runner.unlook() {
+			b.mu.Lock()
+			b.again = true
+			b.mu.Unlock()
+		}
+	}()
+	return b.lookAt(ctx)
+}
+
+// lookAt looks at the backlog, as the one of the Runner looking.
+func (b *Bypass) lookAt(ctx context.Context) (ran, done bool, err error) {
 	w, err := b.waiting(ctx)
 	if err != nil {
 		return false, false, err

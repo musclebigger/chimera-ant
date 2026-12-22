@@ -25,6 +25,8 @@ type backlog struct {
 	failures int
 	stall    bool // the database stalls: reads wait until ctx is done
 	failWait int  // fail this many reads of what waits
+	// waited, if set, is called once what waits is read, without the lock.
+	waited func()
 	// claimed, if set, answers a claim once it is made, as when the answer
 	// is lost; onClaim is called before a claim is made, and once it is,
 	// without the lock.
@@ -37,6 +39,14 @@ func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
 		<-ctx.Done()
 		return Backlogged{}, ctx.Err()
 	}
+	w, err := b.waiting()
+	if err == nil && b.waited != nil {
+		b.waited()
+	}
+	return w, err
+}
+
+func (b *backlog) waiting() (Backlogged, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.failWait > 0 {
@@ -119,6 +129,20 @@ func (b *backlog) Settle(_ context.Context, run string, left Scope, failed bool)
 	}
 	b.running, b.last = "", t0
 	return processed, nil
+}
+
+// keepRun keeps a run under id over first, as a record of it left behind,
+// started past the reserve on bypass IDs.
+func keepRun(t *testing.T, k *knowledge, id string, first Scope) {
+	t.Helper()
+	rn := newRunner(k, &space{})
+	if !rn.claim(id) {
+		t.Fatalf("%s claimed", id)
+	}
+	defer rn.release(id)
+	if _, err := rn.claimed(context.Background(), id, "", first); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitFor(t *testing.T, b *Bypass) {
@@ -439,9 +463,7 @@ func TestARunTakenUpDoneLetsTheRestRun(t *testing.T) {
 	must(t, err)
 	// The run ended and kept how, then the service stopped before it
 	// settled.
-	if _, err := newRunner(k, &space{}).Start(ctx, id, took); err != nil {
-		t.Fatal(err)
-	}
+	keepRun(t, k, id, took)
 	s := &space{}
 	b := &Bypass{Runner: newRunner(k, s), Backlog: bl, NewNodes: 1}
 	b.Notify()
@@ -581,9 +603,7 @@ func TestABypassRunGivenAnIDARunTookLetsItsBatchWait(t *testing.T) {
 	bl := &backlog{pending: []string{"W1/c1"}}
 	bl.onTaken = func() {
 		bl.onTaken = nil
-		if _, err := newRunner(k, &space{}).Start(context.Background(), "bypass/1", scope(item("X/1", "new"))); err != nil {
-			t.Error(err)
-		}
+		keepRun(t, k, "bypass/1", scope(item("X/1", "new")))
 	}
 	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl, NewNodes: 1}
 	b.Notify()
@@ -642,9 +662,7 @@ func TestARunTakenUpOverAnotherBatchIsNotItsEnd(t *testing.T) {
 	if _, _, err := bl.Claim(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newRunner(k, &space{}).Start(ctx, "bypass/1", scope(item("X/1", "new"))); err != nil {
-		t.Fatal(err)
-	}
+	keepRun(t, k, "bypass/1", scope(item("X/1", "new")))
 	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl}
 	b.Notify()
 	waitFor(t, b)
@@ -713,9 +731,7 @@ func TestTheBacklogIsHeldApartFromRunIDs(t *testing.T) {
 func TestARunOfAnotherBatchIsNotSettledAsTheBatchs(t *testing.T) {
 	ctx := context.Background()
 	other := &knowledge{}
-	if _, err := newRunner(other, &space{}).Start(ctx, "bypass/1", scope(item("X/1", "new"))); err != nil {
-		t.Fatal(err)
-	}
+	keepRun(t, other, "bypass/1", scope(item("X/1", "new")))
 	k := &knowledge{}
 	loads := 0
 	k.onLoad = func() {
@@ -736,5 +752,41 @@ func TestARunOfAnotherBatchIsNotSettledAsTheBatchs(t *testing.T) {
 	b.Wait(wctx)
 	if bl.running != "" || len(bl.pending) != 1 || len(bl.done) != 0 {
 		t.Errorf("held by %q, waiting %v, done %v; want the batch waiting", bl.running, bl.pending, bl.done)
+	}
+}
+
+// TestOnlyBypassStartsBypassRuns: a run is not started, nor taken up from
+// another, by a bypass ID: those are Bypass's alone.
+func TestOnlyBypassStartsBypassRuns(t *testing.T) {
+	rn := newRunner(&knowledge{}, &space{})
+	if _, err := rn.Start(context.Background(), BypassRunID(1), scope(item("X/1", "new"))); !errors.Is(err, ErrReservedID) {
+		t.Errorf("starting bypass/1: %v", err)
+	}
+	if _, err := rn.Resume(context.Background(), BypassRunID(2), "r1"); !errors.Is(err, ErrReservedID) {
+		t.Errorf("resuming as bypass/2: %v", err)
+	}
+}
+
+// TestANoticeToAnotherBypassIsLookedAt: a notice to a Bypass while another
+// of the Runner looks has that one look again, so work due meanwhile runs.
+func TestANoticeToAnotherBypassIsLookedAt(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	rn := newRunner(&knowledge{}, &space{})
+	first := &Bypass{Runner: rn, Backlog: bl, NewNodes: 2}
+	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 2}
+	bl.waited = func() {
+		bl.waited = nil
+		// The first has seen one node waiting, not due; more work is
+		// written, and the other is told as the first still looks.
+		bl.mu.Lock()
+		bl.pending = append(bl.pending, "W1/c2")
+		bl.mu.Unlock()
+		other.Notify()
+		waitFor(t, other)
+	}
+	first.Notify()
+	waitFor(t, first)
+	if bl.runs != 1 || len(bl.done) != 2 {
+		t.Errorf("%d runs, done %v; want the work due run", bl.runs, bl.done)
 	}
 }
