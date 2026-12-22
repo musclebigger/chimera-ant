@@ -232,10 +232,17 @@ func (c *Corrected) undoes(r Reader) error {
 	if err != nil {
 		return err
 	}
+	revoked, err := r.Requests(RequestFilter{ID: c.Revokes})
+	if err != nil {
+		return err
+	}
+	// A recheck it resolved is what it changed; one it reopened, the
+	// target's or downstream, is not.
+	resolved := len(revoked) == 1 && slices.ContainsFunc(revoked[0].Ops, func(op LoggedOp) bool { return op.Verb == "resolve recheck" })
 	recheck := semantic.RecheckID(c.Target.Kind, c.Target.ID)
 	for _, ch := range changes {
-		if ch.Kind == semantic.KindRecheck && ch.Object != recheck {
-			continue // reopened downstream, not what it changed
+		if ch.Kind == semantic.KindRecheck && (ch.Object != recheck || !resolved) {
+			continue
 		}
 		now, err := load(r, Ref{ch.Kind, ch.Object})
 		if err != nil {
@@ -573,9 +580,16 @@ func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
 			// Merging is the consolidation task: the rule keeps them apart
 			// where it applies to consolidating what they are one in; one the
 			// request sets, whatever version it applies from.
-			applies, err := appliesTo(r, rule, root, v, set[rule.ID])
-			if err != nil {
-				return err
+			// It applies where it applies to the node they are one in, or
+			// to either of them: a node made to merge them into may be of
+			// no concept.
+			applies := false
+			for _, n := range []string{root, other, id} {
+				if applies, err = appliesTo(r, rule, n, v, set[rule.ID]); err != nil {
+					return err
+				} else if applies {
+					break
+				}
 			}
 			if applies {
 				return fmt.Errorf("%w: rule %s keeps %s and %s apart, which are one in node %s: %s",

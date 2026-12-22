@@ -526,3 +526,33 @@ func TestARevocationRestoresWhatTheCorrectionRemoved(t *testing.T) {
 		t.Errorf("N1 verified again, taking back its unverification: %v", err)
 	}
 }
+
+// TestARuleOfAConceptKeepsItsMembersApartAnywhere: a rule keeping apart
+// members of a concept refuses their merge into a node of no concept made
+// for it.
+func TestARuleOfAConceptKeepsItsMembersApartAnywhere(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}, semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"})
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-m"}}, "two merchants",
+		semantic.SetRule{ID: "RULE-m", Statement: "N1 and N2 are two merchants", Scope: semantic.RuleScope{Concept: "C-merchant"}, Apart: []string{"N1", "N2"}})
+	must(t, err)
+	if err := try(t, rt, agents, semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Entity, Statement: "one", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1", "N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 and N2 merged into N9, of no concept: %v", err)
+	}
+}
+
+// TestARevocationIsNotARecheckReopened: a correction that only reopened the
+// recheck of what another corrected, linking more evidence, takes nothing
+// back.
+func TestARevocationIsNotARecheckReopened(t *testing.T) {
+	rt := layered(t)
+	n3 := runtime.Ref{Kind: semantic.KindNode, ID: "N3"}
+	linked, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsEvidence, Target: n3}, "E2 supports N3",
+		semantic.LinkEvidence{ID: "L9", Evidence: "E2", Node: "N3", Stance: semantic.Supports})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsEvidence, Target: n3, Revokes: linked.Request.ID}, "more evidence",
+		semantic.LinkEvidence{ID: "L10", Evidence: "E1", Node: "N3", Stance: semantic.Supports}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("another link to N3 taking back L9: %v", err)
+	}
+}
