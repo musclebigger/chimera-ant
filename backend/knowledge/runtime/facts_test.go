@@ -94,3 +94,64 @@ func TestFactsCountWhatWasAskedAndWhatTookEffect(t *testing.T) {
 		t.Errorf("a window past the latest version: %v", err)
 	}
 }
+
+// TestFactsCountEveryPersonsChange: a person's request made without the
+// contract of corrections is counted among the corrections, of no type, and
+// one that changed nothing at the version it was taken at.
+func TestFactsCountEveryPersonsChange(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	apply(t, rt, person, semantic.VerifyNode{Node: "N2", Verification: semantic.Verified})
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "already unverified",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified})
+	must(t, err)
+	facts, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: runtime.Latest})
+	must(t, err)
+	want := []runtime.CorrectionFacts{
+		{Type: "", Status: runtime.CorrectionEffective, Count: 1},
+		{Type: runtime.CorrectsVerification, Status: runtime.CorrectionUnchanged, Count: 1},
+	}
+	if fmt.Sprint(facts.Corrections) != fmt.Sprint(want) {
+		t.Errorf("corrections %+v, want %+v", facts.Corrections, want)
+	}
+}
+
+// TestFactsOfAWindowAreTheSameNamedEitherWay: a window up to the current
+// version, named as the latest or by its number, has the same facts, the
+// requests made while it is current among them, and is open; once a later
+// version is committed, the window up to it is closed, and those requests
+// are of the window from it.
+func TestFactsOfAWindowAreTheSameNamedEitherWay(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	must(t, try(t, rt, agents, semantic.VerifyNode{Node: "N3", Verification: semantic.Verified}))
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N3", Nodes: []string{"N3"}}); err == nil {
+		t.Fatal("merging a node into itself")
+	}
+	to := current(t, rt)
+	latest, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: runtime.Latest})
+	must(t, err)
+	named, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: to})
+	must(t, err)
+	if fmt.Sprint(latest) != fmt.Sprint(named) || !named.Open {
+		t.Errorf("up to the latest %+v, up to %d %+v: want the same, open", latest, to, named)
+	}
+	rejected := func(f runtime.Facts) (n int) {
+		for _, r := range f.Requests {
+			n += r.Rejected
+		}
+		return n
+	}
+	if rejected(named) != 1 {
+		t.Errorf("facts %+v: want the merge rejected while %d is current", named, to)
+	}
+
+	must(t, try(t, rt, agents, semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}))
+	closed, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: to})
+	must(t, err)
+	next, err := rt.Facts(ctx, runtime.FactFilter{From: to, To: runtime.Latest})
+	must(t, err)
+	if closed.Open || rejected(closed) != 0 || rejected(next) != 1 {
+		t.Errorf("up to %d %+v, from it %+v: want it closed, the rejected merge of the window from it", to, closed, next)
+	}
+}

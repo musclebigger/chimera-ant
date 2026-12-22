@@ -883,3 +883,63 @@ func TestAMergeMadeInErrorIsUndone(t *testing.T) {
 		return err
 	})
 }
+
+// TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode: taking a node back
+// out of the node it was merged into takes away what that one rested on:
+// what rests on it, and on the node it is merged into in turn, is rechecked.
+// A node whose concept was deprecated or invalidated while it was merged is
+// not taken back under it.
+func TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna, one merchant", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}},
+		semantic.AddNode{ID: "S9", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the merchant is busy", DerivedFrom: []string{"N9", "N2"}},
+		semantic.AddNode{ID: "N10", Domain: "D-pay", Kind: semantic.Entity, Statement: "the merchant", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "S10", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the merchant is a gym", DerivedFrom: []string{"N10", "N2"}},
+		semantic.MergeNodes{Into: "N10", Nodes: []string{"N9"}})
+	apply(t, rt, person, semantic.UnmergeNode{Node: "N1"})
+	open := rechecks(t, rt)
+	for _, id := range []string{"node:N10", "node:S10"} {
+		if open[id] == nil {
+			t.Errorf("rechecks %v: want %s, resting on what N1 was taken out of", sortedKeys(open), id)
+		}
+	}
+	if n1 := open["node:N1"]; n1 == nil || !n1.Direct {
+		t.Errorf("N1's recheck %+v: want it affected directly", n1)
+	}
+	if r1 := open["relation:R1"]; r1 == nil || !r1.Direct || !slices.Equal(r1.Paths[0], []string{"node N1", "relation R1"}) {
+		t.Errorf("R1's recheck %+v: want it affected directly, through N1 alone", r1)
+	}
+
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a gym"},
+		semantic.ClassifyNode{Node: "N1", Concept: "C-gym"}, semantic.MergeNodes{Into: "N10", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "too narrow"})
+	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 taken back under C-gym, deprecated: %v", err)
+	}
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "no such concept"})
+	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 taken back under C-gym, invalidated: %v", err)
+	}
+}
+
+// TestAMergeUndoneOnAConceptRevisedSinceIsAConflict: a node taken back is
+// classified again under its concept; one revised after the version the
+// request was made on is a conflict, as a classification under it would be.
+func TestAMergeUndoneOnAConceptRevisedSinceIsAConflict(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna, one merchant", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}})
+	// Nothing rests on N9 that a revision of C-merchant would recheck.
+	apply(t, rt, agents, semantic.SetIndexNodes{Index: "X1", Nodes: []string{}}, semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "x"},
+		semantic.Invalidate{Kind: semantic.KindNode, ID: "S1", Reason: "x"})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N9", Reason: "not one merchant"})
+	base := current(t, rt)
+	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid by card"})
+	_, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "unmerge-stale", Base: base, Ops: []semantic.Op{semantic.UnmergeNode{Node: "N1"}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("N1 taken back under C-merchant, revised since the base: %v", err)
+	}
+}

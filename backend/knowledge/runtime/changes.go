@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"knowledge/semantic"
@@ -118,6 +119,13 @@ type Request struct {
 	Conflicted bool   `json:",omitempty"`
 }
 
+// conflicting reports whether the request was rejected for something it
+// changes was changed after its base: flagged so, or, rejected before
+// rejections were flagged, its result saying so.
+func (r *Request) conflicting() bool {
+	return r.Status == Rejected && (r.Conflicted || strings.HasPrefix(r.Result, ErrConflict.Error()))
+}
+
 // LoggedOp is an operation as the log keeps it: what it does, and its fields.
 type LoggedOp struct {
 	Verb string
@@ -167,7 +175,7 @@ func content(kind semantic.ObjectKind, obj json.RawMessage) []byte {
 	}
 	delete(fields, "Created")
 	delete(fields, "Updated")
-	if kind == semantic.KindConcept || kind == semantic.KindRelationType {
+	if kind == semantic.KindConcept || kind == semantic.KindRelationType || kind == semantic.KindRule {
 		delete(fields, "Version")
 	}
 	data, _ := json.Marshal(fields) // a map of raw values marshals
@@ -326,23 +334,36 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, fmt.Errorf("%w: base version %d, the current version is %d", semantic.ErrInvalid, req.Base, current)
 	}
 	for i, op := range req.Ops {
-		if err := semantic.Permit(caller, op); err != nil {
+		if err := req.Correction.permit(caller, op); err != nil {
 			return nil, fmt.Errorf("op %d: %w", i+1, err)
 		}
 	}
-	if err := req.Correction.check(tx, caller, req.Ops); err != nil {
+	if err := req.Correction.check(tx, caller, req.Reason, req.Ops); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.ruled(req.Ops); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.since(tx, req.Base); err != nil {
+		return nil, err
+	}
+	if err := alone(req.Ops); err != nil {
+		return nil, err
+	}
+	if err := judgedSince(tx, req.Base, req.Ops); err != nil {
 		return nil, err
 	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
-	ontology := map[Ref]bool{}
+	once := map[Ref]bool{}
 	for i, op := range req.Ops {
 		// A request goes through no ontology but the one it leaves: each
-		// concept or relation type changes once in it.
-		if ref, ok := ontologyTarget(op); ok {
-			if ontology[ref] {
+		// concept or relation type changes once in it; and each rule, every
+		// version of which is in the log.
+		if ref, ok := changedOnce(op); ok {
+			if once[ref] {
 				return nil, fmt.Errorf("op %d (%s): %w: %s %s is changed once in a request", i+1, op.Verb(), semantic.ErrInvalid, ref.Kind, ref.ID)
 			}
-			ontology[ref] = true
+			once[ref] = true
 		}
 		if err := apply(rec, op, at); err != nil {
 			return nil, fmt.Errorf("op %d (%s): %w", i+1, op.Verb(), err)
@@ -360,13 +381,23 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if changes, err = rec.settle(); err != nil {
 		return nil, err
 	}
+	// What a person's correction changed, what rests on it is rechecked.
+	if err := correctionImpact(rec, req.Correction, req.Ops, changes, at); err != nil {
+		return nil, err
+	}
+	if changes, err = rec.settle(); err != nil {
+		return nil, err
+	}
 	if err := keepsToOntology(tx, changes); err != nil {
 		return nil, err
 	}
-	if err := keepsToRules(tx, req.Ops); err != nil {
+	if err := keepsToRules(tx, req.Ops, current+1); err != nil {
 		return nil, err
 	}
 	if err := req.Correction.reached(tx); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.undoes(tx); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {

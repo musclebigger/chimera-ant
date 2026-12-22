@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
@@ -55,6 +56,13 @@ func NewRecorder(s Store, capacity int) *Recorder {
 func (r *Recorder) Record(e Event) error {
 	if err := e.Check(); err != nil {
 		return err
+	}
+	// What waits to be kept is the event as recorded, whatever the one who
+	// recorded it does with its slices and pointers after.
+	e.Context = slices.Clone(e.Context)
+	if e.Result != nil {
+		result := *e.Result
+		e.Result = &result
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()

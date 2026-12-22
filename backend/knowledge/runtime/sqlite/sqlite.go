@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -36,7 +37,9 @@ var _ runtime.Store = (*Store)(nil)
 
 // Open opens the database at path, creating it and its tables if need be.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// The path as a file URI: a # or a % in it is part of the path.
+	dsn := (&url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path),
+		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -751,11 +754,12 @@ func (t *txn) Version() (runtime.Version, error) {
 	return runtime.Version(v.Int64), nil
 }
 
-// RequestByKey implements runtime.Reader.
+// Run implements runtime.Reader.
 func (t *txn) Run(id string) (*runner.RunRecord, error) {
 	return get[runner.RunRecord](t, "runs", "run", id)
 }
 
+// Runs implements runtime.Reader.
 func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
 	rows, err := t.q.QueryContext(t.ctx, "SELECT id, body FROM runs WHERE ?1 = '' OR state = ?1 ORDER BY started, id", state)
 	if err != nil {
@@ -777,6 +781,7 @@ func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
 	return out, rows.Err()
 }
 
+// Build implements runtime.Reader.
 func (t *txn) Build(evaluation string) (*runner.Build, error) {
 	var body string
 	err := t.q.QueryRowContext(t.ctx, "SELECT body FROM builds WHERE evaluation = ?", evaluation).Scan(&body)
@@ -793,6 +798,7 @@ func (t *txn) Build(evaluation string) (*runner.Build, error) {
 	return b, nil
 }
 
+// KeepBuild implements runtime.Tx.
 func (t *txn) KeepBuild(b runner.Build) error {
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -802,16 +808,19 @@ func (t *txn) KeepBuild(b runner.Build) error {
 		ON CONFLICT (evaluation) DO UPDATE SET state = excluded.state, body = excluded.body`, b.Evaluation, b.State, body)
 }
 
+// WorksFor implements runtime.Reader.
 func (t *txn) WorksFor(task string) ([]*production.Work, error) {
 	return each(t, t.Work, "SELECT id FROM works WHERE task = ?", task)
 }
 
+// Organized implements runtime.Reader.
 func (t *txn) Organized(candidate semantic.Source) (bool, error) {
 	var n int
 	err := t.q.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM node_sources WHERE work = ? AND candidate = ?", candidate.Work, candidate.Candidate).Scan(&n)
 	return n > 0, err
 }
 
+// NextGeneration implements runtime.Tx.
 func (t *txn) NextGeneration(run string) (int64, error) {
 	var generation int64
 	err := t.q.QueryRowContext(t.ctx, `INSERT INTO run_generations (id, generation) VALUES (?, 1)
@@ -819,6 +828,7 @@ func (t *txn) NextGeneration(run string) (int64, error) {
 	return generation, err
 }
 
+// KeepRun implements runtime.Tx.
 func (t *txn) KeepRun(rec runner.RunRecord) error {
 	body, err := json.Marshal(rec)
 	if err != nil {
@@ -829,6 +839,7 @@ func (t *txn) KeepRun(rec runner.RunRecord) error {
 		rec.ID, rec.State, rec.Started.UnixNano(), body)
 }
 
+// RequestByKey implements runtime.Reader.
 func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
 	found, err := t.requests(" WHERE key = ?", key)
 	if err != nil {
