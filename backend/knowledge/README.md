@@ -127,6 +127,16 @@ Semantic Change Log 记录语义层怎么变化，它本身不是语义知识：
 
 `Run` 是聚合对象：状态只能通过 `OnIdle`、`Interrupt` 改变，状态不允许的迁移被拒绝；它只做判断，不碰 IO。`Runner` 执行 Run 的决定，每一步之后把 `RunRecord` 交给 Runtime 保存；`RestoreRun` 从记录接着走。Runner 需要的 Runtime 能力（`Knowledge`）和语义空间（`Space`）是它自己声明的接口；语义空间由 [agents/semanticagents](../agents/semanticagents/) 实现。
 
+## 首次构建（#9）
+
+首次构建是 Evaluation 唯一一次让主线等语义组织的地方：第 1 轮实际派发的任务都验收、Work 都写入后，Knowledge Runner 运行首次构建；只有它留下可以问数的语义层，Task Agents 才能进入第 2 轮。之后的整理都是旁路（#10）。
+
+- **等哪些任务**：`Gate.Dispatched` 记下 Task Agents 确认的首轮实际派发的任务（没派发的 Worker 不算）；返工属于原任务，不重复计数。同一 Evaluation 再确认同一组任务不改变什么，确认另一组被拒（`ErrOtherTasks`）。Work 按任务写入，所以一个任务只属于一个 Evaluation 的首轮：确认别的 Evaluation 已确认过的任务被拒（`ErrTaskTaken`），否则别人的 Work 会被当成自己的。
+- **何时构建**：Task Agents 在任务验收后、以及要进入第 2 轮前调用 `Gate.Advance`。Knowledge Runtime 告诉它哪些任务还没有写入的 Work（`Unkept`，Work 只在验收后才能写入），都写入了就开始构建；没写完时返回 `waiting`，并说明在等哪些任务。
+- **只构建一次**：状态（`waiting`、`building`、`ready`、`failed`）按 Evaluation 存在 Knowledge Runtime 里，每次保存是下一个修订号（`SaveBuild` 按修订号比较后写入，不是下一个就拒绝）。重复通知、多方同时调用都只有一方把它从 `waiting` 改成 `building` 并运行；每次尝试是一个自己的 Semantic Run（`first-build/<Evaluation>/<第几次>`），沿用 Runner 的幂等：同一 Runner 里正在运行就不再启动，重启后发现停在运行中的，收尾为 `Abandoned`。和 Runner 一样，一个 Knowledge Runtime 只配一个 Runner，Gate 用的就是它；保存过的构建不能改它等的任务。
+- **放行条件**：Agent 结束不等于语义层可用。运行结束后由 Knowledge Runtime 判断（`Usable`）：这次运行提交过版本并留下 Diff，并且在它最后提交的那个版本上，有生效的概念、首轮每个候选都组织成了仍然有效的节点（节点本身有效，或归并链的终点有效；作废的不算）、有活跃的索引；引用完整性在每次提交时已经校验。满足才是 `ready`，放行的就是被判断的那个版本，之后别的运行补上的东西不算进去；资源用完的运行也按这些条件判断。首次构建交给语义空间的候选以「Work/候选」命名，两段各自按路径段转义（`CandidateObject`），ID 里带斜杠也不会混淆。
+- **失败与恢复**：不满足、或运行因失败、取消、遗留被强制退出，就是 `failed`，写明原因，不放行，也不会无限等待；Gate 对 Knowledge Runtime 的每次调用都受 Runner 的 `CallTimeout` 限制，读写卡住时报错，不会无限等；一次尝试从保存为 `building` 之前、到运行、判断、保存结果，全程在 Runner 里占着这次运行（尝试的运行 ID 是确定的），别的调用遇到正在进行的尝试只返回当前状态，只有运行它的那一方保存结果；发起尝试或接手停在 `building` 的构建，占住之后都先核对记录的修订号，别人已经动过就照记录返回。保存 `building` 时被取消的（写入可能已生效而回答丢失，也可能迟到），在这次尝试自己的修订号上记为开始前被取消、`failed`，迟到的写入因修订号过期被拒；已生效的就在它之上收尾。运行被强制退出的构建一定是 `failed`，判断可用性出错也只是把原因写进理由，不会停在 `building`。调用方取消时，构建不会停在 `building`：按保存下来的运行记录收尾，停在运行中的按重启后的规则收尾为 `Abandoned`（不会重新组织），找不到记录的没有跑过：用新的代次把这次运行记为取消（还没拿到范围的先不受取消影响地读一次），之前任何一次启动迟到的写入都因代次过期被拒，构建都记为 `failed`，之后的判断和保存不受取消影响；`Gate.Retry` 另起一次运行重试。失败不代表 Knowledge Runner 能结束 Evaluation，那归 Task Agents。不同 Evaluation 的首次构建互不影响。
+
 ## 依赖
 
 ```

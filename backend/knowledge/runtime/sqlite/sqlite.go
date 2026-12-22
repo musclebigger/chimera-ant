@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS index_concepts (
 	idx TEXT NOT NULL REFERENCES indexes(id), concept TEXT NOT NULL REFERENCES concepts(id), PRIMARY KEY (idx, concept));
 CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_generations (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS builds (evaluation TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, state TEXT NOT NULL, started INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unresolved (
 	id TEXT PRIMARY KEY, idx TEXT NOT NULL REFERENCES indexes(id), state TEXT NOT NULL, body TEXT NOT NULL);
@@ -127,7 +128,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "run_generations", "runs", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "run_generations", "runs", "builds", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -778,6 +779,49 @@ func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// Build implements runtime.Reader.
+func (t *txn) Build(evaluation string) (*runner.Build, error) {
+	var body string
+	err := t.q.QueryRowContext(t.ctx, "SELECT body FROM builds WHERE evaluation = ?", evaluation).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: first build of %s", semantic.ErrNotFound, evaluation)
+	}
+	if err != nil {
+		return nil, err
+	}
+	b := new(runner.Build)
+	if err := json.Unmarshal([]byte(body), b); err != nil {
+		return nil, fmt.Errorf("sqlite: first build of %s: %w", evaluation, err)
+	}
+	return b, nil
+}
+
+// BuildFor implements runtime.Reader.
+func (t *txn) BuildFor(task string) (string, error) {
+	var evaluation string
+	err := t.q.QueryRowContext(t.ctx, `SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Tasks')
+		WHERE json_each.value = ?`, task).Scan(&evaluation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: first build waiting for task %s", semantic.ErrNotFound, task)
+	}
+	return evaluation, err
+}
+
+// KeepBuild implements runtime.Tx.
+func (t *txn) KeepBuild(b runner.Build) error {
+	body, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return t.exec(`INSERT INTO builds (evaluation, state, body) VALUES (?, ?, ?)
+		ON CONFLICT (evaluation) DO UPDATE SET state = excluded.state, body = excluded.body`, b.Evaluation, b.State, body)
+}
+
+// WorksFor implements runtime.Reader.
+func (t *txn) WorksFor(task string) ([]*production.Work, error) {
+	return each(t, t.Work, "SELECT id FROM works WHERE task = ?", task)
 }
 
 // NextGeneration implements runtime.Tx.
