@@ -94,6 +94,8 @@ var ErrOtherTasks = errors.New("runner: the first round was confirmed with other
 var ErrTaskTaken = errors.New("runner: the task is of another Evaluation's first round")
 
 // Gate holds an Evaluation's second round until its first build is done.
+// Its Runner is the one Runner of its Knowledge Runtime, as every Runner is:
+// a build found building with no run going on in it was left by a restart.
 type Gate struct {
 	Runner *Runner
 	Builds Builds

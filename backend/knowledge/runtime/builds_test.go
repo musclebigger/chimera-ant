@@ -124,7 +124,8 @@ func TestACandidateIsNamedApartFromEveryOther(t *testing.T) {
 
 // TestATaskIsOfOneFirstRound: a task the first round of one Evaluation
 // dispatched is of no other's: work is kept by task, so another's build would
-// take it for its own.
+// take it for its own. A build waits for the tasks it was first kept with,
+// revision after revision.
 func TestATaskIsOfOneFirstRound(t *testing.T) {
 	rt := fixture(t)
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildWaiting, Revision: 1}))
@@ -133,4 +134,7 @@ func TestATaskIsOfOneFirstRound(t *testing.T) {
 	}
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T3"}, State: runner.BuildWaiting, Revision: 1}))
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildRunning, Revision: 2}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T2", "T3"}, State: runner.BuildRunning, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E2's build taking T2, E1's, in a later revision: %v", err)
+	}
 }
