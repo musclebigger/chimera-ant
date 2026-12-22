@@ -26,12 +26,51 @@ var (
 // CreateDomain creates a semantic domain.
 type CreateDomain struct{ ID, Name, Description string }
 
-// DefineConcept defines a concept of a domain.
-type DefineConcept struct{ ID, Domain, Name, Definition string }
+// DefineConcept defines a concept of a domain: its name, and its aliases,
+// definition, scope, members' attributes and relation types, and source.
+type DefineConcept struct {
+	ID, Domain, Name, Definition string
+	Scope                        string   `json:",omitempty"`
+	Aliases                      []string `json:",omitempty"`
+	Attributes                   []string `json:",omitempty"`
+	Relations                    []string `json:",omitempty"`
+	Source                       string   `json:",omitempty"`
+}
+
+// ReviseConcept says a concept anew, all of what it is said to be, at its
+// next version.
+type ReviseConcept struct {
+	Concept, Name, Definition string
+	Scope                     string   `json:",omitempty"`
+	Aliases                   []string `json:",omitempty"`
+	Attributes                []string `json:",omitempty"`
+	Relations                 []string `json:",omitempty"`
+	Source                    string   `json:",omitempty"`
+}
+
+// ReuseConcept records that what a term means is a concept already defined,
+// rather than a new one: the term becomes an alias of it, if it is not its
+// name or an alias already, which changes nothing.
+type ReuseConcept struct{ Concept, Term string }
+
+// Deprecate deprecates a concept or a relation type, which stays, for what it
+// was: why, and what replaces it, if anything.
+type Deprecate struct {
+	Kind       ObjectKind
+	ID, Reason string
+	ReplacedBy string `json:",omitempty"`
+}
 
 // DefineRelationType defines a type of relation, which propagates a change
 // from a relation's From to its To, or not.
 type DefineRelationType struct {
+	ID, Name, Definition string
+	Propagates           bool   `json:",omitempty"`
+	Source               string `json:",omitempty"`
+}
+
+// ReviseRelationType says a relation type anew, at its next version.
+type ReviseRelationType struct {
 	ID, Name, Definition string
 	Propagates           bool `json:",omitempty"`
 }
@@ -172,6 +211,10 @@ type Invalidate struct {
 func (CreateDomain) Verb() string       { return "create domain" }
 func (DefineConcept) Verb() string      { return "define concept" }
 func (DefineRelationType) Verb() string { return "define relation type" }
+func (ReviseConcept) Verb() string      { return "revise concept" }
+func (ReuseConcept) Verb() string       { return "reuse concept" }
+func (Deprecate) Verb() string          { return "deprecate" }
+func (ReviseRelationType) Verb() string { return "revise relation type" }
 func (AddNode) Verb() string            { return "add node" }
 func (ClassifyNode) Verb() string       { return "classify node" }
 func (VerifyNode) Verb() string         { return "verify node" }
@@ -194,6 +237,10 @@ func (Invalidate) Verb() string         { return "invalidate" }
 // what they organized. Workers and Task Agents may do none of it.
 func (CreateDomain) Allowed() []Role       { return organizers }
 func (DefineConcept) Allowed() []Role      { return organizers }
+func (ReviseConcept) Allowed() []Role      { return correctors }
+func (ReuseConcept) Allowed() []Role       { return organizers }
+func (Deprecate) Allowed() []Role          { return correctors }
+func (ReviseRelationType) Allowed() []Role { return correctors }
 func (DefineRelationType) Allowed() []Role { return organizers }
 func (AddNode) Allowed() []Role            { return organizers }
 func (ClassifyNode) Allowed() []Role       { return correctors }

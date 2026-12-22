@@ -105,7 +105,7 @@ func TestObjectsWrittenWithoutTheLogAreAdopted(t *testing.T) {
 	// As the code of #3 wrote them: the objects, and no change log.
 	at := semantic.Stamp{By: semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, At: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)}
 	d, _ := semantic.NewDomain("D1", "payments", "", at)
-	c, _ := semantic.NewConcept("C1", d, "merchant", "who is paid", at)
+	c, _ := semantic.NewConcept("C1", d, semantic.ConceptTerms{Name: "merchant", Definition: "who is paid"}, nil, at)
 	body := func(v any) []byte {
 		data, err := json.Marshal(v)
 		if err != nil {

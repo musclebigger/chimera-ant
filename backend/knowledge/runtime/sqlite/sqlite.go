@@ -264,9 +264,12 @@ var referrers = map[semantic.ObjectKind][]referrer{
 		{semantic.KindNode, "SELECT id FROM nodes WHERE concept = ? AND state = 'classified'"},
 		{semantic.KindIndex, "SELECT i.id FROM indexes i JOIN index_concepts c ON c.idx = i.id WHERE c.concept = ? AND i.state = 'active'"},
 		about(semantic.KindConcept),
+		{semantic.KindConcept, "SELECT id FROM concepts WHERE json_extract(CAST(body AS TEXT), '$.Deprecated.ReplacedBy') = ? AND state = 'active'"},
 	},
 	semantic.KindRelationType: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE type = ? AND state = 'active'"},
+		{semantic.KindConcept, "SELECT c.id FROM concepts c, json_each(CAST(c.body AS TEXT), '$.Relations') r WHERE r.value = ? AND c.state = 'active'"},
+		{semantic.KindRelationType, "SELECT id FROM relation_types WHERE json_extract(CAST(body AS TEXT), '$.Deprecated.ReplacedBy') = ? AND state = 'active'"},
 	},
 	semantic.KindNode: {
 		{semantic.KindRelation, "SELECT id FROM relations WHERE ? IN (from_node, to_node) AND state = 'active'"},

@@ -64,17 +64,31 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
-		c, err := semantic.NewConcept(op.ID, d, op.Name, op.Definition, at)
+		relations, err := relationTypesOf(tx, op.Relations)
+		if err != nil {
+			return err
+		}
+		c, err := semantic.NewConcept(op.ID, d, semantic.ConceptTerms{Name: op.Name, Definition: op.Definition, Scope: op.Scope,
+			Source: op.Source, Aliases: op.Aliases, Attributes: op.Attributes, Relations: op.Relations}, relations, at)
 		if err != nil {
 			return err
 		}
 		return tx.Insert(c)
+	case semantic.ReviseConcept:
+		return reviseConcept(tx, op.Concept, semantic.ConceptTerms{Name: op.Name, Definition: op.Definition, Scope: op.Scope,
+			Source: op.Source, Aliases: op.Aliases, Attributes: op.Attributes, Relations: op.Relations}, at)
+	case semantic.ReuseConcept:
+		return reuseConcept(tx, op, at)
+	case semantic.Deprecate:
+		return deprecate(tx, op, at)
 	case semantic.DefineRelationType:
-		t, err := semantic.NewRelationType(op.ID, op.Name, op.Definition, op.Propagates, at)
+		t, err := semantic.NewRelationType(op.ID, op.Name, op.Definition, op.Propagates, op.Source, at)
 		if err != nil {
 			return err
 		}
 		return tx.Insert(t)
+	case semantic.ReviseRelationType:
+		return reviseRelationType(tx, op, at)
 	case semantic.AddNode:
 		d, err := tx.Domain(op.Domain)
 		if err != nil {
@@ -112,6 +126,9 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		}
 		c, err := tx.Concept(op.Concept)
 		if err != nil {
+			return err
+		}
+		if err := keepsTo(tx, n, c); err != nil {
 			return err
 		}
 		if err := n.Classify(c, at); err != nil {
@@ -194,6 +211,20 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		if err != nil {
 			return err
 		}
+		// A member of a concept takes part in the relation types the concept
+		// says, if it says any.
+		for _, end := range []*semantic.Node{from, to} {
+			if end.Concept == "" {
+				continue
+			}
+			c, err := tx.Concept(end.Concept)
+			if err != nil {
+				return err
+			}
+			if err := c.Allows(t); err != nil {
+				return fmt.Errorf("node %s: %w", end.ID, err)
+			}
+		}
 		// A relation rests on its ends, which trace to the work they come
 		// from; evidence linked to it is more.
 		ok := map[string]bool{}
@@ -252,6 +283,12 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 		fallen, err := fallen(tx, Ref{op.Kind, op.Object})
 		if err != nil {
 			return err
+		}
+		// What is found to hold keeps to the ontology as it is now.
+		if op.Outcome != semantic.Invalid {
+			if err := conforms(tx, Ref{op.Kind, op.Object}); err != nil {
+				return err
+			}
 		}
 		if err := r.Resolve(op.Outcome, fallen, at); err != nil {
 			return err
@@ -364,6 +401,11 @@ func invalidate(tx Tx, op semantic.Invalidate, at semantic.Stamp) error {
 	}
 	if err := tx.Save(obj); err != nil {
 		return err
+	}
+	if rel, ok := obj.(*semantic.Relation); ok {
+		if err := unrelated(tx, rel, at); err != nil {
+			return err
+		}
 	}
 	return retire(tx, Ref{op.Kind, op.ID}, at)
 }
