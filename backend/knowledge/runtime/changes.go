@@ -167,7 +167,7 @@ func content(kind semantic.ObjectKind, obj json.RawMessage) []byte {
 	}
 	delete(fields, "Created")
 	delete(fields, "Updated")
-	if kind == semantic.KindConcept || kind == semantic.KindRelationType {
+	if kind == semantic.KindConcept || kind == semantic.KindRelationType || kind == semantic.KindRule {
 		delete(fields, "Version")
 	}
 	data, _ := json.Marshal(fields) // a map of raw values marshals
@@ -374,7 +374,7 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, err
 	}
 	// What a person's correction changed, what rests on it is rechecked.
-	if err := correctionImpact(rec, req.Correction, changes, at); err != nil {
+	if err := correctionImpact(rec, req.Correction, req.Ops, changes, at); err != nil {
 		return nil, err
 	}
 	if changes, err = rec.settle(); err != nil {
@@ -387,6 +387,9 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, err
 	}
 	if err := req.Correction.reached(tx); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.undoes(tx); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {

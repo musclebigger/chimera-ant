@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -196,6 +198,39 @@ func (c *Corrected) reached(r Reader) error {
 	return nil
 }
 
+// undoes reports, as an error, whether a request taking back a correction
+// leaves what the correction changed of its target (the object itself, or
+// its recheck) as the correction left it: one that does takes nothing back.
+// What another request undid already is taken back.
+func (c *Corrected) undoes(r Reader) error {
+	if c == nil || c.Revokes == "" {
+		return nil
+	}
+	left, err := r.Changes(ChangeFilter{Request: c.Revokes})
+	if err != nil {
+		return err
+	}
+	recheck := Ref{semantic.KindRecheck, semantic.RecheckID(c.Target.Kind, c.Target.ID)}
+	for _, ch := range left {
+		ref := Ref{ch.Kind, ch.Object}
+		if ref != c.Target && ref != recheck {
+			continue
+		}
+		now, err := load(r, ref)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(now)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(content(ch.Kind, data), content(ch.Kind, ch.After)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: correction %s left %s %s as it is: taking it back changes it back", semantic.ErrInvalid, c.Revokes, c.Target.Kind, c.Target.ID)
+}
+
 // named returns the objects op names: what it changes, and what it changes
 // that by.
 func named(op semantic.Op) []Ref {
@@ -260,25 +295,33 @@ func named(op semantic.Op) []Ref {
 	return nil
 }
 
-// correctionImpact rechecks what rests on what a correction changed, but for
-// the rechecks and the ontology, which have their own: the correction does
-// not wait for it.
-func correctionImpact(tx Tx, c *Corrected, changes []Change, at semantic.Stamp) error {
+// correctionImpact rechecks what rests on what a correction changed, and what
+// it changed without naming it, but for the rechecks and the ontology, which
+// have their own: the correction does not wait for it.
+func correctionImpact(tx Tx, c *Corrected, ops []semantic.Op, changes []Change, at semantic.Stamp) error {
 	if c == nil {
 		return nil
 	}
 	var changed []Ref
+	var unnamed []Affected
 	for _, ch := range changes {
 		switch ch.Kind {
 		case semantic.KindRecheck, semantic.KindConcept, semantic.KindRelationType, semantic.KindRule:
 			continue
 		}
-		changed = append(changed, Ref{ch.Kind, ch.Object})
+		ref := Ref{ch.Kind, ch.Object}
+		changed = append(changed, ref)
+		// What the correction changed without naming it, as an index a
+		// merge leaves organizing the node merged into, is rechecked too.
+		if !slices.ContainsFunc(ops, func(op semantic.Op) bool { return slices.Contains(named(op), ref) }) {
+			unnamed = append(unnamed, Affected{Ref: ref, Direct: true, Path: []Ref{c.Target, ref}})
+		}
 	}
 	all, err := affected(tx, changed)
 	if err != nil {
 		return err
 	}
+	all = append(unnamed, all...)
 	return reopen(tx, all, fmt.Sprintf("a %s correction of %s %s", c.Type, c.Target.Kind, c.Target.ID), at)
 }
 

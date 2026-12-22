@@ -438,3 +438,50 @@ func TestEveryPersonsChangeIsInTheHistory(t *testing.T) {
 		t.Errorf("taking it back again: %v", err)
 	}
 }
+
+// TestARevocationTakesTheCorrectionBack: a request taking back a correction
+// leaves what it corrected otherwise than the correction left it; one
+// leaving it so is refused.
+func TestARevocationTakesTheCorrectionBack(t *testing.T) {
+	rt := layered(t)
+	n1 := runtime.Ref{Kind: semantic.KindNode, ID: "N1"}
+	refuted, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1}, "N1 refuted",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1, Revokes: refuted.Request.ID}, "refuted again",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a revocation leaving N1 refuted: %v", err)
+	}
+}
+
+// TestACorrectionRechecksWhatItChangedUnnamed: what a correction changed
+// without naming it, as an index the merge it makes leaves organizing the
+// node merged into, is rechecked too.
+func TestACorrectionRechecksWhatItChangedUnnamed(t *testing.T) {
+	rt := layered(t)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsConsolidation, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N2"}}, "one merchant",
+		semantic.MergeNodes{Into: "N2", Nodes: []string{"N1"}})
+	must(t, err)
+	if open := rechecks(t, rt); open["index:X1"] == nil {
+		t.Errorf("rechecks %v: want X1, which the merge left organizing N2", sortedKeys(open))
+	}
+}
+
+// TestARuleSaidAgainIsAsItWas: a rule revised and revised back has the
+// digest it had.
+func TestARuleSaidAgainIsAsItWas(t *testing.T) {
+	rt := layered(t)
+	rule := runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}
+	say := func(why, statement string) runtime.Receipt {
+		t.Helper()
+		rc, err := correct(t, rt, rule, why, semantic.SetRule{ID: "RULE-1", Statement: statement, Apart: []string{"N1", "N2"}})
+		must(t, err)
+		return rc
+	}
+	first := say("a", "apart")
+	say("b", "kept apart")
+	back := say("c", "apart")
+	if first.Changes[0].Digest() != back.Changes[0].Digest() {
+		t.Error("RULE-1 said again as it was has another digest")
+	}
+}
