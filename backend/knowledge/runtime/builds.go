@@ -192,9 +192,10 @@ func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) (stri
 }
 
 // stands reports whether the node stands at the snapshot: it is live, or
-// merged into a node that stands, down the chain.
+// merged into a node that stands, down the chain. An invalidated node keeps
+// what it was merged into, and stands no more.
 func stands(snap Snapshot, n *semantic.Node) (bool, error) {
-	for seen := map[string]bool{}; n.MergedInto != "" && !seen[n.ID]; {
+	for seen := map[string]bool{}; n.State == semantic.Merged && !seen[n.ID]; {
 		seen[n.ID] = true
 		next, err := snap.Node(n.MergedInto)
 		if err != nil {

@@ -85,6 +85,13 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 	if _, problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || len(problems) != 0 {
 		t.Errorf("with W1's c2 made a node merged into N1: %v, %v", problems, err)
 	}
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "build-1", Key: "invalidate merged", Base: current(t, rt), Reason: "not so", Ops: []semantic.Op{
+		semantic.Invalidate{Kind: semantic.KindNode, ID: "N4", Reason: "not so"},
+	}})
+	must(t, err)
+	if _, problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || len(problems) != 1 || !strings.Contains(problems[0], "c2 of work W1") {
+		t.Errorf("with N4, merged into N1, invalidated: %v, %v", problems, err)
+	}
 
 	if _, ok, err := rt.LoadBuild(ctx, "E1"); ok || err != nil {
 		t.Fatalf("a build never kept: %v, %v", ok, err)
