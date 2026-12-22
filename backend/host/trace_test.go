@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -66,4 +69,40 @@ func TestPeoplesBehaviorIsTraced(t *testing.T) {
 	if err != nil || len(all) != 2 || all[0].ID != "ev-2" || all[1].ID != "ev-1" {
 		t.Fatalf("after a restart: %+v, %v", all, err)
 	}
+}
+
+// TestTheServiceRunsOnWithoutItsTrace: a trace whose store cannot be opened
+// keeps nothing, and says why, while the service runs on: events sent are
+// accepted, and counted lost; reading them is unavailable.
+func TestTheServiceRunsOnWithoutItsTrace(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "trace.db"), 0o755); err != nil { // no database can be there
+		t.Fatal(err)
+	}
+	s, err := newServer(data, testKinds)
+	if err != nil {
+		t.Fatalf("the service did not start without its trace: %v", err)
+	}
+	shutDown(t, s)
+	srv := httptest.NewServer(s.routes())
+	defer srv.Close()
+	f := &fixture{t: t, url: srv.URL, data: data, timeout: testTimeout}
+	f.expect(http.StatusOK, "GET", "/api/assemblies", nil, nil)
+	looked := map[string]any{"id": "ev-1", "actor": "person-1", "plane": "kcp", "kind": "observed",
+		"target": map[string]any{"kind": "node", "id": "N1"}, "reason": map[string]any{"stated": false}, "at": "2026-12-22T01:00:00Z"}
+	f.expect(http.StatusAccepted, "POST", "/api/trace/events", looked, nil)
+	var h struct {
+		trace.Health
+		Unavailable string `json:"unavailable"`
+	}
+	for deadline := time.Now().Add(testTimeout); ; time.Sleep(10 * time.Millisecond) {
+		f.expect(http.StatusOK, "GET", "/api/trace/health", nil, &h)
+		if h.Failed == 1 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if h.Unavailable == "" || h.Failed != 1 || len(h.Losses) != 1 {
+		t.Errorf("health %+v", h)
+	}
+	f.expect(http.StatusServiceUnavailable, "GET", "/api/trace/events", nil, nil)
 }

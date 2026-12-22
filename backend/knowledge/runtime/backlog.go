@@ -23,14 +23,16 @@ import (
 var _ runner.Backlog = (*Runtime)(nil)
 
 // BacklogEntry is what a bypass run did with something of the backlog: a
-// candidate, named work/candidate, or a recheck, by its ID; the version it
-// was at when taken up.
+// candidate, named as CandidateObject names it, or a recheck, by its ID; the
+// version it was at when taken up.
 type BacklogEntry struct {
-	Kind  string
-	Ref   string
-	State BacklogState
-	Run   string
-	At    Version
+	Kind string
+	Ref  string
+	// Candidate is the candidate a candidate's entry is of.
+	Candidate semantic.Source
+	State     BacklogState
+	Run       string
+	At        Version
 }
 
 // What can be taken up from the backlog.
@@ -105,11 +107,11 @@ func (rt *Runtime) Claim(ctx context.Context, run string, limit int) (runner.Sco
 			return err
 		}
 		for _, c := range candidates {
-			ref := c.Work + "/" + c.Candidate
-			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogCandidate, Ref: ref, State: BacklogProcessing, Run: run, At: v}); err != nil {
+			object := CandidateObject(c)
+			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogCandidate, Ref: string(object), Candidate: c, State: BacklogProcessing, Run: run, At: v}); err != nil {
 				return err
 			}
-			scope.Items = append(scope.Items, runner.Item{Object: runner.ObjectID(ref), Causes: []string{"new"}})
+			scope.Items = append(scope.Items, runner.Item{Object: object, Causes: []string{"new"}})
 		}
 		rest := 0 // all
 		if limit > 0 {

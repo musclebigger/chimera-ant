@@ -5,7 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"knowledge/production"
 	"knowledge/runner"
+	"knowledge/runtime"
 	"knowledge/semantic"
 )
 
@@ -88,5 +90,31 @@ func TestChangesWaitUntilARunTookThemUp(t *testing.T) {
 	must(t, err)
 	if !slices.ContainsFunc(again.Items, func(it runner.Item) bool { return it.Object == "N2" && slices.Contains(it.Causes, "recheck:node:N2") }) {
 		t.Errorf("after the source changed again, bypass/2 took %+v; want N2's recheck again", again.Items)
+	}
+}
+
+// TestTheBacklogNamesCandidatesApart: candidates are taken up and left by
+// the names the first build gives them, told apart whatever their work's
+// and their own IDs hold.
+func TestTheBacklogNamesCandidatesApart(t *testing.T) {
+	rt := fixture(t)
+	must(t, rt.WriteWork(ctx, worker1, "a/b", "T3", []production.Candidate{
+		{ID: "c", Kind: semantic.Entity, Statement: "one", Fields: []production.Field{field("merchant")}},
+	}, accepted("worker-1", "T3")))
+	must(t, rt.WriteWork(ctx, worker1, "a", "T4", []production.Candidate{
+		{ID: "b/c", Kind: semantic.Entity, Statement: "another", Fields: []production.Field{field("merchant")}},
+	}, accepted("worker-1", "T4")))
+	ab := string(runtime.CandidateObject(semantic.Source{Work: "a/b", Candidate: "c"}))
+	a := string(runtime.CandidateObject(semantic.Source{Work: "a", Candidate: "b/c"}))
+	scope, err := rt.Claim(ctx, "bypass/1", 0)
+	must(t, err)
+	if got := objects(scope); !slices.Contains(got, ab) || !slices.Contains(got, a) || len(got) != 5 {
+		t.Errorf("bypass/1 took %v; want %s and %s among five", got, ab, a)
+	}
+	must(t, rt.Settle(ctx, "bypass/1", runner.Scope{Items: []runner.Item{{Object: runner.ObjectID(a)}}}, false))
+	scope, err = rt.Claim(ctx, "bypass/2", 0)
+	must(t, err)
+	if got := objects(scope); !slices.Equal(got, []string{a}) {
+		t.Errorf("bypass/2 took %v; want only %s, left", got, a)
 	}
 }

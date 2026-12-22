@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -36,7 +37,9 @@ var _ runtime.Store = (*Store)(nil)
 
 // Open opens the database at path, creating it and its tables if need be.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// The path as a file URI: a # or a % in it is part of the path.
+	dsn := (&url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path),
+		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -103,7 +106,9 @@ CREATE TABLE IF NOT EXISTS index_concepts (
 CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_generations (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS backlog (
-	kind TEXT NOT NULL, ref TEXT NOT NULL, state TEXT NOT NULL, run TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, ref));
+	kind TEXT NOT NULL, ref TEXT NOT NULL, work TEXT NOT NULL, candidate TEXT NOT NULL, state TEXT NOT NULL, run TEXT NOT NULL,
+	at INTEGER NOT NULL, PRIMARY KEY (kind, ref));
+CREATE INDEX IF NOT EXISTS backlog_by_candidate ON backlog (work, candidate);
 CREATE INDEX IF NOT EXISTS backlog_by_run ON backlog (run, state);
 CREATE TABLE IF NOT EXISTS bypassing (
 	id INTEGER PRIMARY KEY CHECK (id = 1), running TEXT NOT NULL, runs INTEGER NOT NULL, last INTEGER NOT NULL);
@@ -756,11 +761,12 @@ func (t *txn) Version() (runtime.Version, error) {
 	return runtime.Version(v.Int64), nil
 }
 
-// RequestByKey implements runtime.Reader.
+// Run implements runtime.Reader.
 func (t *txn) Run(id string) (*runner.RunRecord, error) {
 	return get[runner.RunRecord](t, "runs", "run", id)
 }
 
+// Runs implements runtime.Reader.
 func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
 	rows, err := t.q.QueryContext(t.ctx, "SELECT id, body FROM runs WHERE ?1 = '' OR state = ?1 ORDER BY started, id", state)
 	if err != nil {
@@ -782,6 +788,7 @@ func (t *txn) Runs(state runner.State) ([]*runner.RunRecord, error) {
 	return out, rows.Err()
 }
 
+// Build implements runtime.Reader.
 func (t *txn) Build(evaluation string) (*runner.Build, error) {
 	var body string
 	err := t.q.QueryRowContext(t.ctx, "SELECT body FROM builds WHERE evaluation = ?", evaluation).Scan(&body)
@@ -798,6 +805,18 @@ func (t *txn) Build(evaluation string) (*runner.Build, error) {
 	return b, nil
 }
 
+// BuildFor implements runtime.Reader.
+func (t *txn) BuildFor(task string) (string, error) {
+	var evaluation string
+	err := t.q.QueryRowContext(t.ctx, `SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Tasks')
+		WHERE json_each.value = ?`, task).Scan(&evaluation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: first build waiting for task %s", semantic.ErrNotFound, task)
+	}
+	return evaluation, err
+}
+
+// KeepBuild implements runtime.Tx.
 func (t *txn) KeepBuild(b runner.Build) error {
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -807,23 +826,19 @@ func (t *txn) KeepBuild(b runner.Build) error {
 		ON CONFLICT (evaluation) DO UPDATE SET state = excluded.state, body = excluded.body`, b.Evaluation, b.State, body)
 }
 
+// WorksFor implements runtime.Reader.
 func (t *txn) WorksFor(task string) ([]*production.Work, error) {
 	return each(t, t.Work, "SELECT id FROM works WHERE task = ?", task)
 }
 
-func (t *txn) Organized(candidate semantic.Source) (bool, error) {
-	var n int
-	err := t.q.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM node_sources WHERE work = ? AND candidate = ?", candidate.Work, candidate.Candidate).Scan(&n)
-	return n > 0, err
-}
-
+// WaitingCandidates implements runtime.Reader.
 func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
 	if limit <= 0 {
 		limit = -1
 	}
 	rows, err := t.q.QueryContext(t.ctx, `SELECT c.work, c.id FROM candidates c
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources s WHERE s.work = c.work AND s.candidate = c.id)
-		AND NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.ref = c.work || '/' || c.id AND b.state != 'waiting')
+		AND NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state != 'waiting')
 		ORDER BY c.rowid LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -840,17 +855,20 @@ func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
 	return out, rows.Err()
 }
 
+// BacklogEntry implements runtime.Reader.
 func (t *txn) BacklogEntry(kind, ref string) (runtime.BacklogEntry, bool, error) {
 	e := runtime.BacklogEntry{Kind: kind, Ref: ref}
-	err := t.q.QueryRowContext(t.ctx, "SELECT state, run, at FROM backlog WHERE kind = ? AND ref = ?", kind, ref).Scan(&e.State, &e.Run, &e.At)
+	err := t.q.QueryRowContext(t.ctx, "SELECT work, candidate, state, run, at FROM backlog WHERE kind = ? AND ref = ?", kind, ref).
+		Scan(&e.Candidate.Work, &e.Candidate.Candidate, &e.State, &e.Run, &e.At)
 	if errors.Is(err, sql.ErrNoRows) {
 		return runtime.BacklogEntry{}, false, nil
 	}
 	return e, err == nil, err
 }
 
+// Claimed implements runtime.Reader.
 func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
-	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, state, run, at FROM backlog WHERE run = ? AND state = 'processing' ORDER BY kind, ref", run)
+	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, state, run, at FROM backlog WHERE run = ? AND state = 'processing' ORDER BY kind, ref", run)
 	if err != nil {
 		return nil, err
 	}
@@ -858,7 +876,7 @@ func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
 	var out []runtime.BacklogEntry
 	for rows.Next() {
 		var e runtime.BacklogEntry
-		if err := rows.Scan(&e.Kind, &e.Ref, &e.State, &e.Run, &e.At); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Ref, &e.Candidate.Work, &e.Candidate.Candidate, &e.State, &e.Run, &e.At); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -866,6 +884,7 @@ func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
 	return out, rows.Err()
 }
 
+// Bypassing implements runtime.Reader.
 func (t *txn) Bypassing() (runtime.Bypassing, error) {
 	var b runtime.Bypassing
 	var last int64
@@ -879,11 +898,14 @@ func (t *txn) Bypassing() (runtime.Bypassing, error) {
 	return b, err
 }
 
+// KeepBacklog implements runtime.Tx.
 func (t *txn) KeepBacklog(e runtime.BacklogEntry) error {
-	return t.exec(`INSERT INTO backlog (kind, ref, state, run, at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (kind, ref) DO UPDATE SET state = excluded.state, run = excluded.run, at = excluded.at`, e.Kind, e.Ref, e.State, e.Run, e.At)
+	return t.exec(`INSERT INTO backlog (kind, ref, work, candidate, state, run, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (kind, ref) DO UPDATE SET state = excluded.state, run = excluded.run, at = excluded.at`,
+		e.Kind, e.Ref, e.Candidate.Work, e.Candidate.Candidate, e.State, e.Run, e.At)
 }
 
+// SetBypassing implements runtime.Tx.
 func (t *txn) SetBypassing(b runtime.Bypassing) error {
 	var last int64
 	if !b.Last.IsZero() {
@@ -893,6 +915,7 @@ func (t *txn) SetBypassing(b runtime.Bypassing) error {
 		ON CONFLICT (id) DO UPDATE SET running = excluded.running, runs = excluded.runs, last = excluded.last`, b.Running, b.Runs, last)
 }
 
+// NextGeneration implements runtime.Tx.
 func (t *txn) NextGeneration(run string) (int64, error) {
 	var generation int64
 	err := t.q.QueryRowContext(t.ctx, `INSERT INTO run_generations (id, generation) VALUES (?, 1)
@@ -900,6 +923,7 @@ func (t *txn) NextGeneration(run string) (int64, error) {
 	return generation, err
 }
 
+// KeepRun implements runtime.Tx.
 func (t *txn) KeepRun(rec runner.RunRecord) error {
 	body, err := json.Marshal(rec)
 	if err != nil {
@@ -910,6 +934,7 @@ func (t *txn) KeepRun(rec runner.RunRecord) error {
 		rec.ID, rec.State, rec.Started.UnixNano(), body)
 }
 
+// RequestByKey implements runtime.Reader.
 func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
 	found, err := t.requests(" WHERE key = ?", key)
 	if err != nil {

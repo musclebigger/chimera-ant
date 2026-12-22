@@ -5,7 +5,7 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
 export const asOf = '2026-12-22'
-export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针、issue-19 分支上的客观事实接口、issue-9 分支上的首次构建、issue-10 分支上的旁路整理'
+export const basis = 'main（05911a7：#8、#3、#18、#11、#5、#14、#4、#7、#6、#13、#15、#19、#9 已合并），加上 issue-10 分支上的旁路整理'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },

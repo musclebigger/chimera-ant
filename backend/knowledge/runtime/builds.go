@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 
 	"knowledge/runner"
 	"knowledge/semantic"
@@ -36,25 +38,47 @@ func (rt *Runtime) LoadBuild(ctx context.Context, evaluation string) (runner.Bui
 
 // SaveBuild keeps b if it is the next revision of the build kept, or the
 // first of one never kept; otherwise it fails with an error that wraps
-// runner.ErrStaleBuild.
+// runner.ErrStaleBuild. The first naming a task of another Evaluation's build
+// fails with an error that wraps runner.ErrTaskTaken: work is kept by task,
+// so the other's work would be taken for its own. A later one waits for the
+// tasks the first did, or fails with an error that wraps runner.ErrOtherTasks.
 func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 	if b.Evaluation == "" {
 		return fmt.Errorf("%w: a build names its Evaluation", semantic.ErrInvalid)
 	}
 	return rt.store.Update(ctx, func(tx Tx) error {
-		kept := 0
-		switch k, err := tx.Build(b.Evaluation); {
+		k, err := tx.Build(b.Evaluation)
+		switch {
 		case IsNotFound(err):
+			if b.Revision != 1 {
+				return fmt.Errorf("runtime: build of %s, revision %d of none kept: %w", b.Evaluation, b.Revision, runner.ErrStaleBuild)
+			}
+			if err := ownTasks(tx, b); err != nil {
+				return err
+			}
 		case err != nil:
 			return err
-		default:
-			kept = k.Revision
-		}
-		if b.Revision != kept+1 {
-			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, kept, runner.ErrStaleBuild)
+		case b.Revision != k.Revision+1:
+			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, k.Revision, runner.ErrStaleBuild)
+		case !slices.Equal(b.Tasks, k.Tasks):
+			return fmt.Errorf("runtime: build of %s waits for %v, not %v: %w", b.Evaluation, k.Tasks, b.Tasks, runner.ErrOtherTasks)
 		}
 		return tx.KeepBuild(b)
 	})
+}
+
+// ownTasks fails if a task of b is one another Evaluation's build waits for.
+func ownTasks(r Reader, b runner.Build) error {
+	for _, task := range b.Tasks {
+		switch other, err := r.BuildFor(task); {
+		case IsNotFound(err):
+		case err != nil:
+			return err
+		case other != b.Evaluation:
+			return fmt.Errorf("runtime: task %s of %s: dispatched in %s: %w", task, b.Evaluation, other, runner.ErrTaskTaken)
+		}
+	}
+	return nil
 }
 
 // Unkept returns those of the tasks no accepted work of which is kept: work
@@ -76,72 +100,146 @@ func (rt *Runtime) Unkept(ctx context.Context, tasks []string) ([]string, error)
 	return unkept, err
 }
 
-// FirstScope returns the candidates of the tasks' work, each named
-// work/candidate, as new.
+// CandidateObject names a candidate as an object of a run's scope: its
+// work's ID and its own, each escaped as a path segment, joined by a slash, so
+// no two candidates are named alike.
+func CandidateObject(s semantic.Source) runner.ObjectID {
+	return runner.ObjectID(url.PathEscape(s.Work) + "/" + url.PathEscape(s.Candidate))
+}
+
+// FirstScope returns the candidates of the tasks' work, as new.
 func (rt *Runtime) FirstScope(ctx context.Context, tasks []string) (runner.Scope, error) {
 	var scope runner.Scope
 	err := rt.store.View(ctx, func(r Reader) error {
-		return eachCandidate(r, tasks, func(s semantic.Source) error {
-			scope.Items = append(scope.Items, runner.Item{Object: runner.ObjectID(s.Work + "/" + s.Candidate), Causes: []string{"new"}})
-			return nil
-		})
+		candidates, err := candidatesOf(r, tasks)
+		for _, s := range candidates {
+			scope.Items = append(scope.Items, runner.Item{Object: CandidateObject(s), Causes: []string{"new"}})
+		}
+		return err
 	})
 	return scope, err
 }
 
-// Usable returns what keeps the semantic layer the run left from being usable
-// to ask of: an ontology in effect, every candidate of the tasks' work made a
-// node of, an index organizing the layer, and a version the run committed,
-// with its Diff. What is referred to holds, as every commit checks it.
-func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) ([]string, error) {
+// Usable returns the version the run left the semantic layer at, the last it
+// committed, "" if none, and what keeps the layer at that version from being
+// usable to ask of: a version the run committed, with its Diff; a concept in
+// effect; an index organizing the layer; and every candidate of the tasks'
+// work made a node of that stands, live or merged into one live. What is referred to holds, as every commit checks it.
+// A run that committed nothing is judged on the latest version.
+func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) (string, []string, error) {
 	var problems []string
-	ontology, err := rt.Ontology(ctx, Latest)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.ContainsFunc(ontology.Concepts, func(c *semantic.Concept) bool { return c.Usable() == nil }) {
-		problems = append(problems, "no concept is in effect")
-	}
-	err = rt.store.View(ctx, func(r Reader) error {
+	var candidates []semantic.Source
+	at := Latest
+	err := rt.store.View(ctx, func(r Reader) error {
 		changes, err := r.Changes(ChangeFilter{Run: run})
 		if err != nil {
 			return err
 		}
 		if len(changes) == 0 {
 			problems = append(problems, "run "+run+" committed no version")
+		} else {
+			at = changes[len(changes)-1].Version
 		}
-		indexes, err := r.FindIndexes("", "")
+		candidates, err = candidatesOf(r, tasks)
+		return err
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	err = rt.store.Snapshot(ctx, at, func(snap Snapshot) error {
+		concepts, err := live(snap, semantic.KindConcept, snap.Concept, func(c *semantic.Concept) bool { return c.Usable() == nil })
 		if err != nil {
 			return err
 		}
-		if len(indexes) == 0 {
+		if !concepts {
+			problems = append(problems, "no concept is in effect")
+		}
+		indexes, err := live(snap, semantic.KindIndex, snap.Index, (*semantic.Index).Live)
+		if err != nil {
+			return err
+		}
+		if !indexes {
 			problems = append(problems, "no index organizes the semantic layer")
 		}
-		return eachCandidate(r, tasks, func(s semantic.Source) error {
-			made, err := r.Organized(s)
-			if err == nil && !made {
+		made := map[semantic.Source]bool{}
+		ids, err := snap.IDs(semantic.KindNode)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			n, err := snap.Node(id)
+			if err != nil {
+				return err
+			}
+			if stands, err := stands(snap, n); err != nil {
+				return err
+			} else if !stands {
+				continue
+			}
+			for _, s := range n.Sources {
+				made[s] = true
+			}
+		}
+		for _, s := range candidates {
+			if !made[s] {
 				problems = append(problems, fmt.Sprintf("candidate %s of work %s is made no node of", s.Candidate, s.Work))
 			}
-			return err
-		})
+		}
+		return nil
 	})
-	return problems, err
+	if err != nil || at == Latest {
+		return "", problems, err
+	}
+	return strconv.FormatInt(int64(at), 10), problems, nil
 }
 
-// eachCandidate calls f with each candidate of the tasks' work.
-func eachCandidate(r Reader, tasks []string, f func(semantic.Source) error) error {
+// stands reports whether the node stands at the snapshot: it is live, or
+// merged into a node that stands, down the chain. An invalidated node keeps
+// what it was merged into, and stands no more.
+func stands(snap Snapshot, n *semantic.Node) (bool, error) {
+	for seen := map[string]bool{}; n.State == semantic.Merged && !seen[n.ID]; {
+		seen[n.ID] = true
+		next, err := snap.Node(n.MergedInto)
+		if err != nil {
+			return false, err
+		}
+		n = next
+	}
+	return n.Live(), nil
+}
+
+// live reports whether some object of the kind at the snapshot, got by get,
+// is as wanted.
+func live[T any](snap Snapshot, kind semantic.ObjectKind, get func(string) (T, error), wanted func(T) bool) (bool, error) {
+	ids, err := snap.IDs(kind)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		o, err := get(id)
+		if err != nil {
+			return false, err
+		}
+		if wanted(o) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// candidatesOf returns the candidates of the tasks' work, in order.
+func candidatesOf(r Reader, tasks []string) ([]semantic.Source, error) {
+	var out []semantic.Source
 	for _, task := range tasks {
 		works, err := r.WorksFor(task)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, w := range works {
 			for _, c := range w.Candidates {
-				if err := f(semantic.Source{Work: w.ID, Candidate: c.ID}); err != nil {
-					return err
-				}
+				out = append(out, semantic.Source{Work: w.ID, Candidate: c.ID})
 			}
 		}
 	}
-	return nil
+	return out, nil
 }

@@ -33,7 +33,7 @@ type Filter struct {
 }
 
 // Unrecorded returns the formal records, of results, that no event kept in s
-// names as what it made: what the probe missed, found against the records it
+// names as what it made, at its version if it has one: what the probe missed, found against the records it
 // cannot replace.
 func Unrecorded(ctx context.Context, s Store, results []Ref) ([]Ref, error) {
 	var missing []Ref
@@ -42,9 +42,21 @@ func Unrecorded(ctx context.Context, s Store, results []Ref) ([]Ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(found, func(e Event) bool { return e.Result.Kind == r.Kind }) {
+		if !slices.ContainsFunc(found, func(e Event) bool {
+			return e.Result.Kind == r.Kind && (r.Version == 0 || e.Result.Version == r.Version)
+		}) {
 			missing = append(missing, r)
 		}
 	}
 	return missing, nil
 }
+
+// Unavailable returns a store that keeps nothing, failing every call with
+// err: what is recorded to while the trace's own store cannot be opened, so
+// that the service recording goes on, and every event lost is counted.
+func Unavailable(err error) Store { return unavailable{err} }
+
+type unavailable struct{ err error }
+
+func (u unavailable) Add(context.Context, Event) (bool, error)        { return false, u.err }
+func (u unavailable) Events(context.Context, Filter) ([]Event, error) { return nil, u.err }

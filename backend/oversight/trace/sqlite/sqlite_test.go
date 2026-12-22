@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -90,5 +91,20 @@ func TestEventsAreKeptOnceAndFoundAgain(t *testing.T) {
 	missing, err := trace.Unrecorded(ctx, s, []trace.Ref{{Kind: "correction", ID: "CR-9"}, {Kind: "correction", ID: "CR-10"}})
 	if err != nil || len(missing) != 1 || missing[0].ID != "CR-10" {
 		t.Errorf("unrecorded %v, %v", missing, err)
+	}
+}
+
+// TestAPathIsAPath: a database at a path that reads as URI syntax, a # or a
+// %, or that is not ASCII, is opened there.
+func TestAPathIsAPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "工具 a#b %41")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "trace.db")
+	s := open(t, path)
+	s.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("no database at %s: %v", path, err)
 	}
 }
