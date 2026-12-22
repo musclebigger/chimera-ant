@@ -25,8 +25,10 @@ type Runner struct {
 
 	mu     sync.Mutex
 	active map[string]bool // runs going on in this Runner
-	// asked counts the claims of the backlog any Bypass of this Runner
-	// asked for, not yet answered; answered is closed once none is.
+	// looking is whether a Bypass of this Runner looks at the backlog;
+	// asked counts the claims of the backlog any asked for, not yet
+	// answered; answered is closed once none is.
+	looking  bool
 	asked    int
 	answered chan struct{}
 }

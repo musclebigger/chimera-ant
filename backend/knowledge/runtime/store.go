@@ -105,9 +105,10 @@ type Reader interface {
 	// of the work kept that no node was made of and no bypass run took up,
 	// and those a run took and put back, in the order they were written.
 	WaitingCandidates(limit int) ([]semantic.Source, error)
-	// BacklogEntry returns what was kept of something of the backlog a
-	// bypass run took up, and whether anything was.
-	BacklogEntry(kind, ref string) (BacklogEntry, bool, error)
+	// WaitingRechecks returns up to limit, 0 for all, of the open rechecks
+	// no bypass run took up since they last changed, each at the version it
+	// last changed at.
+	WaitingRechecks(limit int) ([]BacklogEntry, error)
 	// WaitingLeft returns up to limit, 0 for all, of what runs left that
 	// waits, tasks and the whole layer, in the order they were left.
 	WaitingLeft(limit int) ([]BacklogEntry, error)

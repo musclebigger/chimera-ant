@@ -506,10 +506,10 @@ func TestClosingWaitsForAClaimOutstanding(t *testing.T) {
 func TestClosingWhileAnotherLooksFails(t *testing.T) {
 	rn := newRunner(&knowledge{}, &space{})
 	b := &Bypass{Runner: rn, Backlog: &backlog{pending: []string{"W1/c1"}}, NewNodes: 1}
-	if !rn.claim(backlogClaim) {
+	if !rn.look() {
 		t.Fatal("the backlog claimed")
 	}
-	defer rn.release(backlogClaim)
+	defer rn.unlook()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := b.Close(ctx); !errors.Is(err, ErrBacklogHeld) {
@@ -612,10 +612,10 @@ func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
 	}()
 	for {
 		// Closing holds the backlog once it waits.
-		if !rn.claim(backlogClaim) {
+		if !rn.look() {
 			break
 		}
-		rn.release(backlogClaim)
+		rn.unlook()
 		select {
 		case err := <-closed:
 			t.Fatalf("closed before the claim outstanding was answered: %v", err)
@@ -666,5 +666,43 @@ func TestClosingWaitsForAClaimOnlySoLong(t *testing.T) {
 	defer cancel()
 	if _, err := b.Close(ctx); !errors.Is(err, ErrRuntimeTimeout) {
 		t.Errorf("closing with a claim never answered: %v", err)
+	}
+}
+
+// TestClosingEndsAHoldUnderAnIDInUse: a hold left under an ID that a run
+// starting in the Runner has is ended before closing says what waits: no
+// run of the batch goes on, so the batch waits again.
+func TestClosingEndsAHoldUnderAnIDInUse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bl := &backlog{pending: []string{"W1/c1"}}
+	if _, _, err := bl.Claim(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	rn := newRunner(&knowledge{}, &space{})
+	if !rn.claim("bypass/1") {
+		t.Fatal("bypass/1 claimed")
+	}
+	defer rn.release("bypass/1")
+	left, err := (&Bypass{Runner: rn, Backlog: bl}).Close(ctx)
+	if err != nil || left.Running != "" || left.New != 1 {
+		t.Errorf("closed: %+v, %v; want no hold, W1/c1 waiting", left, err)
+	}
+}
+
+// TestTheBacklogIsHeldApartFromRunIDs: a run of any ID, the backlog's name
+// included, keeps no Bypass from looking at the backlog.
+func TestTheBacklogIsHeldApartFromRunIDs(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	rn := newRunner(&knowledge{}, &space{})
+	if !rn.claim("the backlog") {
+		t.Fatal("the backlog claimed")
+	}
+	defer rn.release("the backlog")
+	b := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if len(bl.done) != 1 {
+		t.Errorf("done %v; want W1/c1, a run named the backlog going on", bl.done)
 	}
 }

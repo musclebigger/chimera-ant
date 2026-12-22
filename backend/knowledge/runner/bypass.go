@@ -63,10 +63,25 @@ type Backlog interface {
 // holds.
 var ErrBacklogHeld = errors.New("runner: another run holds the backlog")
 
-// backlogClaim is what a Bypass claims in its Runner as it looks at the
-// backlog: claiming, running and taking up a run left are one Bypass's at a
-// time, so none takes another's claim, as it is made, for a hold left.
-const backlogClaim = "the backlog"
+// look makes a Bypass the one of its Runner looking at the backlog, and
+// reports whether it is; unlook ends its look. Claiming, running and taking
+// up a run left are one Bypass's at a time, so none takes another's claim,
+// as it is made, for a hold left.
+func (rn *Runner) look() bool {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if rn.looking {
+		return false
+	}
+	rn.looking = true
+	return true
+}
+
+func (rn *Runner) unlook() {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	rn.looking = false
+}
 
 // claimAsked counts a claim of the backlog asked for, and claimAnswered its
 // answer.
@@ -208,10 +223,10 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	// held, so that no Bypass of the Runner claims the backlog any more,
 	// once every claim cut short is answered, as it may be made all the
 	// same.
-	if !b.Runner.claim(backlogClaim) {
+	if !b.Runner.look() {
 		return Backlogged{}, fmt.Errorf("runner: closing while another Bypass of the Runner looks at the backlog: %w", ErrBacklogHeld)
 	}
-	defer b.Runner.release(backlogClaim)
+	defer b.Runner.unlook()
 	select {
 	case <-b.Runner.claimsAnswered():
 	case <-ctx.Done():
@@ -260,11 +275,11 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 // and whether it got something of its batch done. A run's hold on the
 // backlog is ended as the run is kept, not as it stands in memory.
 func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
-	if !b.Runner.claim(backlogClaim) {
+	if !b.Runner.look() {
 		// Another Bypass of the Runner looks at it.
 		return false, false, nil
 	}
-	defer b.Runner.release(backlogClaim)
+	defer b.Runner.unlook()
 	w, err := b.waiting(ctx)
 	if err != nil {
 		return false, false, err
@@ -320,7 +335,11 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 // reports whether it got something done.
 func (b *Bypass) takeUp(ctx context.Context, id string) (bool, error) {
 	if !b.Runner.claim(id) {
-		return false, nil
+		// No run of a batch goes on but as a Bypass looks, as this one
+		// does: one starting in the Runner under the ID is another's, and
+		// the batch waits again.
+		_, err := b.settleAs(ctx, id, Scope{}, true)
+		return false, err
 	}
 	defer b.Runner.release(id)
 	took, err := b.held(ctx, id)

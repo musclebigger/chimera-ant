@@ -857,15 +857,30 @@ func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
 	return out, rows.Err()
 }
 
-// BacklogEntry implements runtime.Reader.
-func (t *txn) BacklogEntry(kind, ref string) (runtime.BacklogEntry, bool, error) {
-	e := runtime.BacklogEntry{Kind: kind, Ref: ref}
-	err := t.q.QueryRowContext(t.ctx, "SELECT work, candidate, state, run, at FROM backlog WHERE kind = ? AND ref = ?", kind, ref).
-		Scan(&e.Candidate.Work, &e.Candidate.Candidate, &e.State, &e.Run, &e.At)
-	if errors.Is(err, sql.ErrNoRows) {
-		return runtime.BacklogEntry{}, false, nil
+// WaitingRechecks implements runtime.Reader.
+func (t *txn) WaitingRechecks(limit int) ([]runtime.BacklogEntry, error) {
+	if limit <= 0 {
+		limit = -1
 	}
-	return e, err == nil, err
+	rows, err := t.q.QueryContext(t.ctx, `WITH open AS (
+		SELECT r.rowid AS n, r.id, COALESCE((SELECT MAX(c.version) FROM changes c WHERE c.kind = 'recheck' AND c.object = r.id), 0) AS at
+		FROM rechecks r WHERE r.state = 'open')
+		SELECT id, at FROM open o WHERE NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = o.id
+			AND (b.state = 'processing' OR b.state = 'processed' AND b.at >= o.at))
+		ORDER BY o.n LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.BacklogEntry
+	for rows.Next() {
+		e := runtime.BacklogEntry{Kind: runtime.BacklogRecheck}
+		if err := rows.Scan(&e.Ref, &e.At); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // Claimed implements runtime.Reader.

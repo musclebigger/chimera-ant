@@ -74,7 +74,7 @@ func (rt *Runtime) Waiting(ctx context.Context) (runner.Backlogged, error) {
 		if err != nil {
 			return err
 		}
-		rechecks, err := waitingRechecks(r, 0)
+		rechecks, err := r.WaitingRechecks(0)
 		if err != nil {
 			return err
 		}
@@ -136,13 +136,11 @@ func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, 
 			taken = append(taken, BacklogEntry{Kind: BacklogCandidate, Ref: string(CandidateObject(c)), Candidate: c, At: v})
 		}
 		if rest := limit - len(taken); limit == 0 || rest > 0 {
-			rechecks, err := waitingRechecks(tx, max(rest, 0))
+			rechecks, err := tx.WaitingRechecks(max(rest, 0))
 			if err != nil {
 				return err
 			}
-			for _, w := range rechecks {
-				taken = append(taken, BacklogEntry{Kind: BacklogRecheck, Ref: w.rc.ID, At: w.at})
-			}
+			taken = append(taken, rechecks...)
 		}
 		if rest := limit - len(taken); limit == 0 || rest > 0 {
 			left, err := tx.WaitingLeft(max(rest, 0))
@@ -312,43 +310,4 @@ func leaves(it runner.Item, kind string, given runner.Item) bool {
 		return it.Object == given.Object
 	}
 	return it.Object == given.Object && it.Task == given.Task
-}
-
-// waitingRecheck is an open recheck that waits, and the version it last
-// changed at.
-type waitingRecheck struct {
-	rc *semantic.Recheck
-	at Version
-}
-
-// waitingRechecks returns up to limit, 0 for all, of the open rechecks no
-// bypass run took up since they last changed.
-func waitingRechecks(r Reader, limit int) ([]waitingRecheck, error) {
-	open, err := r.OpenRechecks()
-	if err != nil {
-		return nil, err
-	}
-	var out []waitingRecheck
-	for _, rc := range open {
-		if limit > 0 && len(out) == limit {
-			break
-		}
-		changes, err := r.Changes(ChangeFilter{Kind: semantic.KindRecheck, Object: rc.ID})
-		if err != nil {
-			return nil, err
-		}
-		var at Version
-		if len(changes) > 0 {
-			at = changes[len(changes)-1].Version
-		}
-		e, ok, err := r.BacklogEntry(BacklogRecheck, rc.ID)
-		if err != nil {
-			return nil, err
-		}
-		if ok && (e.State == BacklogProcessing || e.State == BacklogProcessed && e.At >= at) {
-			continue
-		}
-		out = append(out, waitingRecheck{rc: rc, at: at})
-	}
-	return out, nil
 }
