@@ -17,7 +17,9 @@ import (
 // the work kept waits until a node is made of it or a bypass run took it up;
 // an open recheck (what a changed source, a correction, a revised concept
 // affects) waits until a bypass run took it up since it last changed; one a
-// run took and put back waits, whatever the run made of it. Only what a run
+// run took and put back waits, whatever the run made of it. The candidates
+// of a first round wait only once its first build released the second
+// round: until then they are the build's to organize. Only what a run
 // left of what it found to do on the way, a task no candidate or recheck
 // stands for, or the whole layer to verify, is kept apart, and waits as
 // left. A run holds the
@@ -215,19 +217,37 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 				return err
 			}
 		}
-		isLeft := func(i int) bool {
-			if claimed[i].Kind == BacklogWhole {
-				return left.Whole
+		// What was left and what was taken, by object, and by object and
+		// task: a candidate is told by its object, anything else by both.
+		type task struct {
+			object runner.ObjectID
+			task   string
+		}
+		leftObjects, leftTasks := map[runner.ObjectID]bool{}, map[task]bool{}
+		for _, it := range left.Items {
+			leftObjects[it.Object], leftTasks[task{it.Object, it.Task}] = true, true
+		}
+		takenCandidates, takenTasks := map[runner.ObjectID]bool{}, map[task]bool{}
+		for i, e := range claimed {
+			switch e.Kind {
+			case BacklogWhole:
+			case BacklogCandidate:
+				takenCandidates[given[i].Object] = true
+			default:
+				takenTasks[task{given[i].Object, given[i].Task}] = true
 			}
-			return slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, claimed[i].Kind, given[i]) })
+		}
+		isLeft := func(i int) bool {
+			switch claimed[i].Kind {
+			case BacklogWhole:
+				return left.Whole
+			case BacklogCandidate:
+				return leftObjects[given[i].Object]
+			}
+			return leftTasks[task{given[i].Object, given[i].Task}]
 		}
 		taken := func(it runner.Item) bool {
-			for i, e := range claimed {
-				if e.Kind != BacklogWhole && leaves(it, e.Kind, given[i]) {
-					return true
-				}
-			}
-			return false
+			return takenCandidates[it.Object] || takenTasks[task{it.Object, it.Task}]
 		}
 		for i, e := range claimed {
 			e.State = BacklogProcessed
@@ -301,13 +321,3 @@ func leftRef(it runner.Item) string {
 	return string(ref)
 }
 
-// leaves reports whether the item left is an entry of the kind taken up, as
-// the run was given it: a candidate by its object, whatever was done with
-// it; a recheck or a task left by its object and task, whatever causes it is
-// left with.
-func leaves(it runner.Item, kind string, given runner.Item) bool {
-	if kind == BacklogCandidate {
-		return it.Object == given.Object
-	}
-	return it.Object == given.Object && it.Task == given.Task
-}

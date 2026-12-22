@@ -225,3 +225,18 @@ func TestABypassRunIsNamedApartFromRunsKept(t *testing.T) {
 		t.Errorf("the bypass run named %s, a run kept", run)
 	}
 }
+
+// TestAFirstRoundsCandidatesWaitForItsBuild: the candidates of the tasks a
+// first build waits for are its own to organize, not the backlog's, until
+// it released the second round.
+func TestAFirstRoundsCandidatesWaitForItsBuild(t *testing.T) {
+	rt := fixture(t)
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1"}, State: runner.BuildRunning, Revision: 1}))
+	if w, _ := rt.Waiting(ctx); w.New != 1 {
+		t.Errorf("with E1's first build going on %+v; want only W2's candidate waiting", w)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1"}, State: runner.BuildReady, Revision: 2}))
+	if w, _ := rt.Waiting(ctx); w.New != 3 {
+		t.Errorf("with E1's first build ready %+v; want all three waiting", w)
+	}
+}

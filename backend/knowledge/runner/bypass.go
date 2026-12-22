@@ -319,6 +319,12 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 		return false, false, err
 	}
 	run, err := b.Runner.claimed(ctx, id, "", scope)
+	if err == nil && !ofBatch(run, scope) {
+		// A record of another run under the ID came late, as the run
+		// started: its end is not the batch's.
+		_, err := b.settleAs(ctx, id, Scope{}, true)
+		return true, false, err
+	}
 	if err == nil {
 		done, err := b.settle(ctx, run)
 		return true, done, err

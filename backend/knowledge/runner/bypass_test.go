@@ -706,3 +706,35 @@ func TestTheBacklogIsHeldApartFromRunIDs(t *testing.T) {
 		t.Errorf("done %v; want W1/c1, a run named the backlog going on", bl.done)
 	}
 }
+
+// TestARunOfAnotherBatchIsNotSettledAsTheBatchs: a record of another batch
+// kept under the bypass run's ID just as the run starts is not settled as
+// the batch's: the batch waits again.
+func TestARunOfAnotherBatchIsNotSettledAsTheBatchs(t *testing.T) {
+	ctx := context.Background()
+	other := &knowledge{}
+	if _, err := newRunner(other, &space{}).Start(ctx, "bypass/1", scope(item("X/1", "new"))); err != nil {
+		t.Fatal(err)
+	}
+	k := &knowledge{}
+	loads := 0
+	k.onLoad = func() {
+		// The second read of the record, as the run starts, finds the
+		// other's, kept late.
+		if loads++; loads == 2 {
+			if k.records == nil {
+				k.records = map[string]RunRecord{}
+			}
+			k.records["bypass/1"] = other.records["bypass/1"]
+		}
+	}
+	bl := &backlog{pending: []string{"W1/c1"}}
+	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	b.Wait(wctx)
+	if bl.running != "" || len(bl.pending) != 1 || len(bl.done) != 0 {
+		t.Errorf("held by %q, waiting %v, done %v; want the batch waiting", bl.running, bl.pending, bl.done)
+	}
+}
