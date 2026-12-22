@@ -463,13 +463,20 @@ func judgedSince(r Reader, base Version, ops []semantic.Op) error {
 			}
 		}
 	}
+	// The nodes the request classifies before relating them are judged by
+	// what it classifies them under; that, and the node, by the base.
+	classified := map[string]bool{}
 	for _, op := range ops {
 		switch o := op.(type) {
 		case semantic.ClassifyNode:
 			add(semantic.KindConcept, o.Concept)
+			classified[o.Node] = true
 		case semantic.Relate:
 			add(semantic.KindRelationType, o.Type)
 			for _, end := range []string{o.From, o.To} {
+				if classified[end] {
+					continue
+				}
 				n, err := r.Node(end)
 				switch {
 				case IsNotFound(err):

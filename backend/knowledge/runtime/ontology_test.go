@@ -598,6 +598,9 @@ func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
 	rt := drafted(t)
 	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
 		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.AddNode{ID: "N5", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub_Baron_Friso", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N6", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.ClassifyNode{Node: "N5", Concept: "C-merchant"},
 		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "payments"})
 	base := current(t, rt)
 	at := func(ops ...semantic.Op) error {
@@ -629,6 +632,14 @@ func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
 		if err := at(op); !errors.Is(err, runtime.ErrConflict) {
 			t.Errorf("%s, revised since the base: %v", name, err)
 		}
+	}
+	// N5, a member of C-merchant, classified in the request under C-club,
+	// unchanged since: the relation is judged by C-club, whatever became of
+	// what N5 was under.
+	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-merchant", Name: "merchant", Definition: "who is paid by card", Aliases: []string{"vendor", "seller"},
+		Scope: "card payments", Attributes: []string{"MCC"}, Relations: []string{"RT-about"}, Source: "run-1"})
+	if err := at(semantic.ClassifyNode{Node: "N5", Concept: "C-club"}, semantic.Relate{ID: "R6", Type: "RT-about", From: "N5", To: "N6"}); err != nil {
+		t.Errorf("a relation from N5, classified in the request under C-club: %v", err)
 	}
 	// N2, a member of C-count revised since, classified under another
 	// concept since: a relation from it judged it as it was.
