@@ -160,7 +160,8 @@ func TestARuleKeepsNodesApart(t *testing.T) {
 		semantic.MergeNodes{Into: "N9", Nodes: []string{"N6"}}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("N6, kept apart before it was made, merged into N9 as it is made: %v", err)
 	}
-	if err := try(t, rt, person, semantic.SetRule{ID: "RULE-2", Statement: "x", Apart: []string{"N1", "N9"}}); !errors.Is(err, semantic.ErrState) {
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-2"}}, "apart already one",
+		semantic.SetRule{ID: "RULE-2", Statement: "x", Apart: []string{"N1", "N9"}}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("a rule keeping apart nodes one already: %v", err)
 	}
 	must(t, setRule("one after all", semantic.RevokeRule{ID: "RULE-1", Reason: "they are one after all"}))
@@ -315,5 +316,57 @@ func TestARuleKeepsNodesApartFromItsVersionOn(t *testing.T) {
 	must(t, err)
 	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}); err != nil {
 		t.Errorf("a merge before the rule applies: %v", err)
+	}
+}
+
+// TestARuleIsAPersonsCorrection: a rule is set or revoked only by a rule
+// correction, once in a request, so that each of its versions is in the
+// change log.
+func TestARuleIsAPersonsCorrection(t *testing.T) {
+	rt := layered(t)
+	set := semantic.SetRule{ID: "RULE-1", Statement: "N1 and N2 apart", Apart: []string{"N1", "N2"}}
+	if err := try(t, rt, person, set); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a rule set by no correction: %v", err)
+	}
+	rule := runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}
+	_, err := correct(t, rt, rule, "apart", set)
+	must(t, err)
+	if _, err := correct(t, rt, rule, "twice", semantic.SetRule{ID: "RULE-1", Statement: "N1 and N2 are apart", Apart: []string{"N1", "N2"}},
+		semantic.SetRule{ID: "RULE-1", Statement: "N1 and N2 are not one", Apart: []string{"N1", "N2"}}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a rule revised twice in one request: %v", err)
+	}
+}
+
+// TestACorrectionMadeOnAStaleTargetIsAConflict: a correction whose target
+// changed after the version it was made on is a conflict, though the request
+// changes the target nothing itself.
+func TestACorrectionMadeOnAStaleTargetIsAConflict(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"})
+	_, err := rt.Correct(ctx, person, runtime.Corrected{Type: runtime.CorrectsEvidence, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}},
+		runtime.ChangeRequest{Key: "stale-target", Base: base, Reason: "E2 supports N1 too",
+			Ops: []semantic.Op{semantic.LinkEvidence{ID: "L9", Evidence: "E2", Node: "N1", Stance: semantic.Supports}}})
+	if !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a correction of N1, reclassified since the base: %v", err)
+	}
+}
+
+// TestARuleAppliesToMergesFromItsVersionOn: nodes a later rule keeps apart
+// may be merged before it applies; once it applies, it refuses merges into
+// what they are in, and no others.
+func TestARuleAppliesToMergesFromItsVersionOn(t *testing.T) {
+	rt := layered(t)
+	v := current(t, rt)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-soon"}}, "from soon",
+		semantic.SetRule{ID: "RULE-soon", Statement: "N1 and N2 apart", Scope: semantic.RuleScope{From: int(v) + 3}, Apart: []string{"N1", "N2"}})
+	must(t, err)
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}})
+	apply(t, rt, agents, semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "y", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}})
+	apply(t, rt, agents, semantic.MergeNodes{Into: "N7", Nodes: []string{"N8"}})
+	if err := try(t, rt, agents, semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "z", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.MergeNodes{Into: "N1", Nodes: []string{"N9"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("a merge into N1, which N2 is in against RULE-soon, now applying: %v", err)
 	}
 }

@@ -78,6 +78,39 @@ func (c *Corrected) permit(caller semantic.Caller, op semantic.Op) error {
 	return err
 }
 
+// ruled reports, as an error, whether ops set or revoke a rule other than by
+// a rule correction, c: a rule is a person's correction of later judgment,
+// and on record as one.
+func (c *Corrected) ruled(ops []semantic.Op) error {
+	if c != nil && c.Type == CorrectsRule {
+		return nil
+	}
+	for i, op := range ops {
+		switch op.(type) {
+		case semantic.SetRule, semantic.RevokeRule:
+			return fmt.Errorf("op %d (%s): %w: a rule is set or revoked by a rule correction", i+1, op.Verb(), semantic.ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// since reports, as an error wrapping ErrConflict, whether what c corrects
+// changed after base: the correction was made on what it no longer is.
+func (c *Corrected) since(r Reader, base Version) error {
+	if c == nil {
+		return nil
+	}
+	later, err := r.Changes(ChangeFilter{Since: base, Kind: c.Target.Kind, Object: c.Target.ID})
+	if err != nil {
+		return err
+	}
+	if len(later) > 0 {
+		return fmt.Errorf("%w: %s %s, which the correction corrects, was changed by version %d, after base version %d",
+			ErrConflict, c.Target.Kind, c.Target.ID, later[len(later)-1].Version, base)
+	}
+	return nil
+}
+
 // check reports, as an error, whether a request correcting as c, saying why
 // as reason, may be made by caller with ops: by a person, saying why, of a
 // type, each op of it, ending only what the type corrects; one taking back a
@@ -360,26 +393,39 @@ func setRule(tx Tx, op semantic.SetRule, at semantic.Stamp) error {
 }
 
 // keepsToRules reports, as an error, whether the semantic layer a request
-// leaves, at version v, keeps the nodes the rules applying there keep apart
-// apart: none of them merged into one node. It is checked whenever the
-// request merges nodes or sets a rule, by its ops: a node made and merged in
-// one request changes as made.
+// leaves, at version v, keeps apart the nodes the rules keep apart: a rule
+// the request sets keeps them apart wholly, whatever version it applies
+// from; a rule applying at v refuses a merge into what its nodes are in. A
+// merge it let be before it applied stands, for a person to undo, and holds
+// up no merge of other nodes.
 func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
-	if !slices.ContainsFunc(ops, func(op semantic.Op) bool {
-		switch op.(type) {
-		case semantic.MergeNodes, semantic.SetRule:
-			return true
+	set := map[string]bool{}
+	var merged []string
+	for _, op := range ops {
+		switch o := op.(type) {
+		case semantic.SetRule:
+			set[o.ID] = true
+		case semantic.MergeNodes:
+			merged = append(append(merged, o.Into), o.Nodes...)
 		}
-		return false
-	}) {
+	}
+	if len(set) == 0 && len(merged) == 0 {
 		return nil
+	}
+	touched := map[string]bool{}
+	for _, id := range merged {
+		root, err := canonicalOf(r, id)
+		if err != nil {
+			return err
+		}
+		touched[root] = true
 	}
 	rules, err := r.Rules()
 	if err != nil {
 		return err
 	}
 	for _, rule := range rules {
-		if Version(rule.Scope.From) > v {
+		if !set[rule.ID] && Version(rule.Scope.From) > v {
 			continue // it applies from a later version
 		}
 		canonical := map[string]string{}
@@ -388,7 +434,7 @@ func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
 			if err != nil {
 				return err
 			}
-			if other, ok := canonical[root]; ok {
+			if other, ok := canonical[root]; ok && (set[rule.ID] || touched[root]) {
 				return fmt.Errorf("%w: rule %s keeps %s and %s apart, which are one in node %s: %s",
 					semantic.ErrState, rule.ID, other, id, root, rule.Statement)
 			}

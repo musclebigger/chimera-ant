@@ -333,6 +333,12 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if err := req.Correction.check(tx, caller, req.Reason, req.Ops); err != nil {
 		return nil, err
 	}
+	if err := req.Correction.ruled(req.Ops); err != nil {
+		return nil, err
+	}
+	if err := req.Correction.since(tx, req.Base); err != nil {
+		return nil, err
+	}
 	if err := alone(req.Ops); err != nil {
 		return nil, err
 	}
@@ -340,15 +346,16 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, err
 	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
-	ontology := map[Ref]bool{}
+	once := map[Ref]bool{}
 	for i, op := range req.Ops {
 		// A request goes through no ontology but the one it leaves: each
-		// concept or relation type changes once in it.
-		if ref, ok := ontologyTarget(op); ok {
-			if ontology[ref] {
+		// concept or relation type changes once in it; and each rule, every
+		// version of which is in the log.
+		if ref, ok := changedOnce(op); ok {
+			if once[ref] {
 				return nil, fmt.Errorf("op %d (%s): %w: %s %s is changed once in a request", i+1, op.Verb(), semantic.ErrInvalid, ref.Kind, ref.ID)
 			}
-			ontology[ref] = true
+			once[ref] = true
 		}
 		if err := apply(rec, op, at); err != nil {
 			return nil, fmt.Errorf("op %d (%s): %w", i+1, op.Verb(), err)
