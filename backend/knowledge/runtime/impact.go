@@ -410,7 +410,7 @@ func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
 		return err
 	}
 	from, to := Ref{semantic.KindNode, n.ID}, Ref{semantic.KindNode, canonical}
-	queue := []step{{from, []Ref{to, from}}, {to, []Ref{from, to}}}
+	queue := []step{{from, []Ref{from}}, {to, []Ref{from, to}}}
 	rest, err := walk(tx, queue, map[Ref]bool{from: true, to: true})
 	if err != nil {
 		return err
