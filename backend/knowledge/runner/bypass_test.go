@@ -516,3 +516,59 @@ func TestClosingWhileAnotherLooksFails(t *testing.T) {
 		t.Errorf("closing while another looks: %v", err)
 	}
 }
+
+// TestABypassRunGivenAnIDInUseLetsItsBatchWait: a bypass run given an ID a
+// run starting in the Runner has, not yet kept, organizes nothing under it:
+// its batch waits again and the backlog is held no more, so that run's end
+// is never taken for the batch's.
+func TestABypassRunGivenAnIDInUseLetsItsBatchWait(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	rn := newRunner(&knowledge{}, &space{})
+	if !rn.claim("bypass/1") {
+		t.Fatal("bypass/1 claimed")
+	}
+	defer rn.release("bypass/1")
+	b := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.Wait(ctx)
+	if bl.running != "" || len(bl.pending) != 1 || len(bl.done) != 0 {
+		t.Errorf("held by %q, waiting %v, done %v; want the batch waiting, no hold", bl.running, bl.pending, bl.done)
+	}
+}
+
+// TestClosingWaitsForAnotherBypassClaimOutstanding: a claim another Bypass
+// of the Runner asked for, cut short and made after all, is ended before
+// closing says what waits.
+func TestClosingWaitsForAnotherBypassClaimOutstanding(t *testing.T) {
+	claiming, release, made := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	bl := &backlog{pending: []string{"W1/c1"}}
+	bl.onClaim = func() {
+		close(claiming)
+		<-release
+	}
+	bl.onTaken = func() { close(made) }
+	rn := newRunner(&knowledge{}, &space{})
+	rn.CallTimeout = 20 * time.Millisecond
+	first := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	first.Notify()
+	<-claiming
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first.Wait(ctx) // the claim timed out, and the first stopped looking
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+	}()
+	rn.CallTimeout = 0
+	other := &Bypass{Runner: rn, Backlog: bl}
+	left, err := other.Close(ctx)
+	<-made
+	bl.mu.Lock()
+	running := bl.running
+	bl.mu.Unlock()
+	if err != nil || left.Running != "" || running != "" {
+		t.Errorf("closed: %+v, %v; held by %q after; want no hold", left, err, running)
+	}
+}

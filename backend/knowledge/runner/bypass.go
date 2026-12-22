@@ -85,7 +85,6 @@ type Bypass struct {
 	// Now tells the time; nil means time.Now.
 	Now func() time.Time
 
-	claims  sync.WaitGroup // the claims of the backlog asked for, not yet answered
 	mu      sync.Mutex
 	going   bool // the loop looking at the backlog goes on
 	again   bool // asked to look again while it went on
@@ -166,13 +165,14 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	}
 	b.mu.Unlock()
 	// Whatever the last look ended with, what is kept now is what counts,
-	// once a claim cut short is answered: it may be made all the same.
+	// once every claim cut short, of any Bypass of the Runner, is answered:
+	// it may be made all the same.
 	claimsDone := make(chan struct{})
 	go func() {
 		if going {
 			<-done
 		}
-		b.claims.Wait()
+		b.Runner.claims.Wait()
 		close(claimsDone)
 	}()
 	select {
@@ -248,7 +248,10 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 		return false, false, err
 	}
 	if !b.Runner.claim(id) {
-		return false, false, nil
+		// A run starting in the Runner has the ID, not yet kept: nothing is
+		// organized under it, and its end is never taken for the batch's.
+		_, err := b.settleAs(ctx, id, Scope{}, true)
+		return false, false, err
 	}
 	defer b.Runner.release(id)
 	if scope.empty() {
@@ -326,9 +329,9 @@ func (b *Bypass) claim(ctx context.Context) (string, Scope, error) {
 		id    string
 		scope Scope
 	}
-	b.claims.Add(1)
+	b.Runner.claims.Add(1)
 	c, err := bounded(ctx, b.Runner.callTimeout(), func(ctx context.Context) (claimed, error) {
-		defer b.claims.Done()
+		defer b.Runner.claims.Done()
 		id, scope, err := b.Backlog.Claim(ctx, b.Batch)
 		return claimed{id, scope}, err
 	})

@@ -25,6 +25,9 @@ type Runner struct {
 
 	mu     sync.Mutex
 	active map[string]bool // runs going on in this Runner
+	// claims are the claims of the backlog any Bypass of this Runner asked
+	// for, not yet answered.
+	claims sync.WaitGroup
 }
 
 // DefaultCallTimeout is the CallTimeout of a Runner that sets none.
