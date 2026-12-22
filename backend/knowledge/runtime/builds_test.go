@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +31,11 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 	if !slices.Equal(objects, []string{"W1/c1", "W1/c2", "W2/c1"}) {
 		t.Errorf("the first build organizes %v", objects)
 	}
-	problems, err := rt.Usable(ctx, "build-1", []string{"T1", "T2"})
+	version, problems, err := rt.Usable(ctx, "build-1", []string{"T1", "T2"})
 	must(t, err)
+	if version != "" {
+		t.Errorf("a run that committed nothing left the layer at %q", version)
+	}
 	for _, want := range []string{"committed no version", "no concept", "no index", "c1 of work W2"} {
 		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, want) }) {
 			t.Errorf("an unorganized layer: %v; want %q among them", problems, want)
@@ -43,14 +47,25 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
-		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
 	}})
 	must(t, err)
-	if problems, err := rt.Usable(ctx, "build-1", []string{"T1", "T2"}); err != nil || len(problems) != 1 || !strings.Contains(problems[0], "W2") {
-		t.Errorf("with W2's candidate left out: %v, %v", problems, err)
+	built := current(t, rt)
+	// What another run makes later is not of the layer the build left.
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "later", Key: "later", Base: built, Reason: "an index", Ops: []semantic.Op{
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
+		semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Belles_cookbook_store", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+	}})
+	must(t, err)
+	if version, problems, err := rt.Usable(ctx, "build-1", []string{"T1", "T2"}); err != nil || version != fmt.Sprint(built) || len(problems) != 2 ||
+		!strings.Contains(problems[0], "no index") || !strings.Contains(problems[1], "W2") {
+		t.Errorf("the layer build-1 left, at %q: %v, %v; want it at %d, with no index and W2's candidate left out", version, problems, err, built)
 	}
-	if problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || len(problems) != 0 {
-		t.Errorf("a usable layer: %v, %v", problems, err)
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "build-1", Key: "index", Base: current(t, rt), Reason: "an index of its own", Ops: []semantic.Op{
+		semantic.CreateIndex{ID: "X2", Domain: "D-pay", Scope: "payments"},
+	}})
+	must(t, err)
+	if version, problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || version != fmt.Sprint(current(t, rt)) || len(problems) != 0 {
+		t.Errorf("a usable layer, at %q: %v, %v", version, problems, err)
 	}
 
 	if _, ok, err := rt.LoadBuild(ctx, "E1"); ok || err != nil {
@@ -65,5 +80,19 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 	must(t, rt.SaveBuild(ctx, b))
 	if kept, ok, err := rt.LoadBuild(ctx, "E1"); err != nil || !ok || kept.State != runner.BuildRunning || kept.Revision != 2 {
 		t.Errorf("kept %+v, %v, %v", kept, ok, err)
+	}
+}
+
+// TestACandidateIsNamedApartFromEveryOther: a candidate named as an object
+// of a run's scope is told apart from every other, whatever its work's and
+// its own IDs hold.
+func TestACandidateIsNamedApartFromEveryOther(t *testing.T) {
+	if got := runtime.CandidateObject(semantic.Source{Work: "W1", Candidate: "c1"}); got != "W1/c1" {
+		t.Errorf("W1's c1 named %q", got)
+	}
+	a := runtime.CandidateObject(semantic.Source{Work: "a/b", Candidate: "c"})
+	b := runtime.CandidateObject(semantic.Source{Work: "a", Candidate: "b/c"})
+	if a == b {
+		t.Errorf("a/b's c and a's b/c both named %q", a)
 	}
 }

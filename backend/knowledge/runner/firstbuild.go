@@ -73,9 +73,10 @@ type Builds interface {
 	// FirstScope returns what the first build organizes: the candidates of
 	// the tasks' work.
 	FirstScope(ctx context.Context, tasks []string) (Scope, error)
-	// Usable returns what keeps the semantic layer the run left from being
+	// Usable returns the version the run left the semantic layer at, the
+	// last it committed, and what keeps the layer at that version from being
 	// usable to ask of, of the tasks' work; none, if it is.
-	Usable(ctx context.Context, run string, tasks []string) ([]string, error)
+	Usable(ctx context.Context, run string, tasks []string) (version string, problems []string, err error)
 }
 
 // ErrStaleBuild is wrapped by the error of Builds.SaveBuild given a record
@@ -211,16 +212,27 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 		// It stays building: advancing it again takes it up.
 		return b, err
 	}
-	problems, err := g.Builds.Usable(ctx, b.Run, b.Tasks)
+	// The run kept how it ended, whatever stopped it; so is the build, even
+	// when ctx is done, each call within the Runner's CallTimeout.
+	ctx = context.WithoutCancel(ctx)
+	type judged struct {
+		version  string
+		problems []string
+	}
+	j, err := bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (judged, error) {
+		version, problems, err := g.Builds.Usable(ctx, b.Run, b.Tasks)
+		return judged{version, problems}, err
+	})
 	if err != nil {
 		return b, err
 	}
 	if e := run.Exit(); slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason) {
-		problems = append([]string{fmt.Sprintf("the run was forced to stop, %s: %s", e.Reason, e.Detail)}, problems...)
+		j.problems = append([]string{fmt.Sprintf("the run was forced to stop, %s: %s", e.Reason, e.Detail)}, j.problems...)
 	}
-	b.State, b.Problems = BuildFailed, problems
-	if len(problems) == 0 {
-		b.State, b.Version = BuildReady, run.Exit().Version
+	// Released at the version the layer was judged usable at.
+	b.State, b.Problems = BuildFailed, j.problems
+	if len(j.problems) == 0 {
+		b.State, b.Version = BuildReady, j.version
 	}
 	if err := g.keep(ctx, &b); errors.Is(err, ErrStaleBuild) {
 		// Another took it up meanwhile, and kept how it ended.
@@ -231,11 +243,14 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 	return b, nil
 }
 
-// keep keeps b as its next revision.
+// keep keeps b as its next revision, within the Runner's CallTimeout.
 func (g *Gate) keep(ctx context.Context, b *Build) error {
 	b.Revision++
 	b.Updated = g.now()
-	if err := g.Builds.SaveBuild(ctx, *b); err != nil {
+	kept := *b
+	if _, err := bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, g.Builds.SaveBuild(ctx, kept)
+	}); err != nil {
 		b.Revision--
 		return err
 	}

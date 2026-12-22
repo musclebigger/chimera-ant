@@ -11,23 +11,31 @@ import (
 )
 
 // builds is a scripted Knowledge Runtime for the gate: the tasks whose work
-// is kept, what is wrong with the layer a run left, and the builds kept.
+// is kept, the version a run left the layer at and what is wrong with it, and
+// the builds kept. Like a database, it does nothing for a context done.
 type builds struct {
 	mu       sync.Mutex
 	kept     map[string]Build
 	saves    int
 	work     map[string]bool
+	version  string
 	problems []string
 }
 
-func (s *builds) LoadBuild(_ context.Context, evaluation string) (Build, bool, error) {
+func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return Build{}, false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.kept[evaluation]
 	return b, ok, nil
 }
 
-func (s *builds) SaveBuild(_ context.Context, b Build) error {
+func (s *builds) SaveBuild(ctx context.Context, b Build) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if b.Revision != s.kept[b.Evaluation].Revision+1 {
@@ -55,10 +63,13 @@ func (s *builds) FirstScope(_ context.Context, tasks []string) (Scope, error) {
 	return sc, nil
 }
 
-func (s *builds) Usable(_ context.Context, run string, tasks []string) ([]string, error) {
+func (s *builds) Usable(ctx context.Context, run string, tasks []string) (string, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.problems), nil
+	return s.version, slices.Clone(s.problems), nil
 }
 
 func (s *builds) accept(task string) {
@@ -78,7 +89,7 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 	ctx := context.Background()
 	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
 	s := &space{}
-	bs := &builds{}
+	bs := &builds{version: "v4"}
 	g := &Gate{Runner: newRunner(k, s), Builds: bs}
 	if _, err := g.Dispatched(ctx, "E1", []string{"T3", "T1", "T2", "T1"}); err != nil {
 		t.Fatal(err)
@@ -147,7 +158,7 @@ func TestAFirstBuildThatLeavesNoUsableLayerFails(t *testing.T) {
 	if again, _ := g.Advance(ctx, "E1"); again.State != BuildFailed || len(s.scopes) != 1 {
 		t.Errorf("advancing a failed build: %+v, ran %d times", again, len(s.scopes))
 	}
-	bs.problems = nil
+	bs.version, bs.problems = "v3", nil
 	b, err = g.Retry(ctx, "E1")
 	if err != nil || !b.Released() || b.Attempt != 2 || b.Run != "first-build/E1/2" || b.Version != "v3" {
 		t.Fatalf("tried again: %+v, %v", b, err)
@@ -194,6 +205,44 @@ func TestAFirstBuildIsTakenUpAfterARestart(t *testing.T) {
 	b, err = after.Advance(ctx, "E1")
 	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], string(Abandoned)) || len(s.scopes) != 0 {
 		t.Fatalf("taken up after a restart: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+}
+
+// TestAFirstBuildReleasesTheVersionItWasJudgedAt: the second round is
+// released at the version the layer was judged usable at, not one the run
+// says it ended at.
+func TestAFirstBuildReleasesTheVersionItWasJudgedAt(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	bs := &builds{work: map[string]bool{"T1": true}, version: "v3"}
+	g := &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := g.Advance(ctx, "E1"); err != nil || !b.Released() || b.Version != "v3" {
+		t.Errorf("released %+v, %v; want at v3, the version judged usable", b, err)
+	}
+}
+
+// TestACancelledFirstBuildIsKeptFailed: a build whose run is cancelled by
+// the caller is kept failed, saying so, to be tried again; not left building.
+func TestACancelledFirstBuildIsKeptFailed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &space{work: func(ctx context.Context, _ int) error {
+		cancel()
+		return ctx.Err()
+	}}
+	bs := &builds{work: map[string]bool{"T1": true}}
+	g := &Gate{Runner: newRunner(&knowledge{}, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := g.Advance(ctx, "E1"); err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], string(Cancelled)) {
+		t.Errorf("cancelled: %+v, %v", b, err)
+	}
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
+		t.Errorf("kept %+v: want it failed, to be tried again", kept)
 	}
 }
 

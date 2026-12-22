@@ -29,8 +29,6 @@ type Reader interface {
 	Work(id string) (*production.Work, error)
 	// WorksFor returns the work written for the task, in order.
 	WorksFor(task string) ([]*production.Work, error)
-	// Organized reports whether a node was made of the candidate.
-	Organized(candidate semantic.Source) (bool, error)
 	Domain(id string) (*semantic.Domain, error)
 	Concept(id string) (*semantic.Concept, error)
 	RelationType(id string) (*semantic.RelationType, error)

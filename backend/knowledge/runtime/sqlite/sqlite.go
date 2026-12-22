@@ -813,13 +813,6 @@ func (t *txn) WorksFor(task string) ([]*production.Work, error) {
 	return each(t, t.Work, "SELECT id FROM works WHERE task = ?", task)
 }
 
-// Organized implements runtime.Reader.
-func (t *txn) Organized(candidate semantic.Source) (bool, error) {
-	var n int
-	err := t.q.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM node_sources WHERE work = ? AND candidate = ?", candidate.Work, candidate.Candidate).Scan(&n)
-	return n > 0, err
-}
-
 // NextGeneration implements runtime.Tx.
 func (t *txn) NextGeneration(run string) (int64, error) {
 	var generation int64
