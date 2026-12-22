@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -66,6 +67,38 @@ var ErrBacklogHeld = errors.New("runner: another run holds the backlog")
 // backlog: claiming, running and taking up a run left are one Bypass's at a
 // time, so none takes another's claim, as it is made, for a hold left.
 const backlogClaim = "the backlog"
+
+// claimAsked counts a claim of the backlog asked for, and claimAnswered its
+// answer.
+func (rn *Runner) claimAsked() {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if rn.asked == 0 {
+		rn.answered = make(chan struct{})
+	}
+	rn.asked++
+}
+
+func (rn *Runner) claimAnswered() {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if rn.asked--; rn.asked == 0 {
+		close(rn.answered)
+	}
+}
+
+// claimsAnswered returns a channel closed once every claim of the backlog
+// asked for is answered.
+func (rn *Runner) claimsAnswered() <-chan struct{} {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if rn.asked == 0 {
+		none := make(chan struct{})
+		close(none)
+		return none
+	}
+	return rn.answered
+}
 
 // Bypass organizes what waits in the backlog beside the main line.
 type Bypass struct {
@@ -179,15 +212,12 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 		return Backlogged{}, fmt.Errorf("runner: closing while another Bypass of the Runner looks at the backlog: %w", ErrBacklogHeld)
 	}
 	defer b.Runner.release(backlogClaim)
-	answered := make(chan struct{})
-	go func() {
-		b.Runner.claims.Wait()
-		close(answered)
-	}()
 	select {
-	case <-answered:
+	case <-b.Runner.claimsAnswered():
 	case <-ctx.Done():
 		return Backlogged{}, ctx.Err()
+	case <-time.After(b.Runner.callTimeout()):
+		return Backlogged{}, fmt.Errorf("runner: a claim of the backlog is not answered: %w", ErrRuntimeTimeout)
 	}
 	w, err := b.waiting(ctx)
 	if err != nil || w.Running == "" {
@@ -319,7 +349,31 @@ func (b *Bypass) recover(ctx context.Context, id string, took Scope, reason Reas
 	if err != nil {
 		return false, err
 	}
+	if !ofBatch(run, took) {
+		// Kept under the ID, but over another scope: another run took the
+		// ID before the batch's ran, and its end is not the batch's.
+		_, err := b.settleAs(ctx, id, Scope{}, true)
+		return false, err
+	}
 	return b.settle(ctx, run)
+}
+
+// ofBatch reports whether run was given the batch first: the same whole,
+// and the same tasks, whatever their causes.
+func ofBatch(run *Run, batch Scope) bool {
+	layers := run.Layers()
+	if len(layers) == 0 {
+		return false
+	}
+	first := layers[0].Scope
+	tasks := func(s Scope) map[task]bool {
+		out := map[task]bool{}
+		for _, it := range s.Items {
+			out[taskOf(it)] = true
+		}
+		return out
+	}
+	return first.Whole == batch.Whole && maps.Equal(tasks(first), tasks(batch))
 }
 
 // settle ends run's hold on the backlog as run ended, and reports whether
@@ -343,9 +397,9 @@ func (b *Bypass) claim(ctx context.Context) (string, Scope, error) {
 		id    string
 		scope Scope
 	}
-	b.Runner.claims.Add(1)
+	b.Runner.claimAsked()
 	c, err := bounded(ctx, b.Runner.callTimeout(), func(ctx context.Context) (claimed, error) {
-		defer b.Runner.claims.Done()
+		defer b.Runner.claimAnswered()
 		id, scope, err := b.Backlog.Claim(ctx, b.Batch)
 		return claimed{id, scope}, err
 	})

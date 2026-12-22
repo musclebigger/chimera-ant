@@ -601,7 +601,7 @@ func TestABypassRunGivenAnIDARunTookLetsItsBatchWait(t *testing.T) {
 func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
 	bl := &backlog{pending: []string{"W1/c1"}}
 	rn := newRunner(&knowledge{}, &space{})
-	rn.claims.Add(1) // a claim outstanding
+	rn.claimAsked() // a claim outstanding
 	closing := &Bypass{Runner: rn, Backlog: bl}
 	closed := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -625,8 +625,46 @@ func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
 	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
 	other.Notify()
 	waitFor(t, other)
-	rn.claims.Done()
+	rn.claimAnswered()
 	if err := <-closed; err != nil || bl.runs != 0 {
 		t.Errorf("closed: %v; %d runs claimed meanwhile, want none", err, bl.runs)
+	}
+}
+
+// TestARunTakenUpOverAnotherBatchIsNotItsEnd: a run left holding the
+// backlog whose record is of another batch, its ID taken by another run
+// before it was taken up, is not taken for the batch's end: the batch waits
+// again.
+func TestARunTakenUpOverAnotherBatchIsNotItsEnd(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{}
+	bl := &backlog{pending: []string{"W1/c1"}}
+	if _, _, err := bl.Claim(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newRunner(k, &space{}).Start(ctx, "bypass/1", scope(item("X/1", "new"))); err != nil {
+		t.Fatal(err)
+	}
+	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl}
+	b.Notify()
+	waitFor(t, b)
+	if bl.running != "" || len(bl.pending) != 1 || len(bl.done) != 0 {
+		t.Errorf("held by %q, waiting %v, done %v; want the batch waiting", bl.running, bl.pending, bl.done)
+	}
+}
+
+// TestClosingWaitsForAClaimOnlySoLong: a claim outstanding that is never
+// answered fails closing within the Runner's CallTimeout, rather than hold
+// it for good.
+func TestClosingWaitsForAClaimOnlySoLong(t *testing.T) {
+	rn := newRunner(&knowledge{}, &space{})
+	rn.CallTimeout = 20 * time.Millisecond
+	rn.claimAsked()
+	defer rn.claimAnswered()
+	b := &Bypass{Runner: rn, Backlog: &backlog{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := b.Close(ctx); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Errorf("closing with a claim never answered: %v", err)
 	}
 }
