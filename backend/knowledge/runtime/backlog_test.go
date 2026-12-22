@@ -28,12 +28,12 @@ func TestTheBacklogTellsWhatWaits(t *testing.T) {
 	if err != nil || w.New != 3 || w.Changes != 0 || w.Running != "" {
 		t.Fatalf("waiting %+v, %v", w, err)
 	}
-	scope, err := rt.Claim(ctx, "bypass/1", 2)
+	run, scope, err := rt.Claim(ctx, 2)
 	must(t, err)
-	if got := objects(scope); !slices.Equal(got, []string{"W1/c1", "W1/c2"}) {
-		t.Errorf("bypass/1 took %v", got)
+	if got := objects(scope); run != "bypass/1" || !slices.Equal(got, []string{"W1/c1", "W1/c2"}) {
+		t.Errorf("%s took %v; want bypass/1", run, got)
 	}
-	if _, err := rt.Claim(ctx, "bypass/2", 0); !errors.Is(err, runner.ErrBacklogHeld) {
+	if _, _, err := rt.Claim(ctx, 0); !errors.Is(err, runner.ErrBacklogHeld) {
 		t.Errorf("claiming a held backlog: %v", err)
 	}
 	if err := rt.Settle(ctx, "bypass/2", runner.Scope{}, false); !errors.Is(err, semantic.ErrState) {
@@ -48,10 +48,10 @@ func TestTheBacklogTellsWhatWaits(t *testing.T) {
 	}
 	apply(t, rt, agents, semantic.CreateDomain{ID: "D-geo", Name: "geography"},
 		semantic.AddNode{ID: "N3", Domain: "D-geo", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
-	scope, err = rt.Claim(ctx, "bypass/2", 0)
+	run, scope, err = rt.Claim(ctx, 0)
 	must(t, err)
-	if got := objects(scope); !slices.Equal(got, []string{"W1/c2"}) {
-		t.Errorf("bypass/2 took %v; W2/c1 was made a node of", got)
+	if got := objects(scope); run != "bypass/2" || !slices.Equal(got, []string{"W1/c2"}) {
+		t.Errorf("%s took %v; want bypass/2, W2/c1 made a node of", run, got)
 	}
 	must(t, rt.Settle(ctx, "bypass/2", runner.Scope{}, true))
 	if w, _ := rt.Waiting(ctx); w.New != 1 {
@@ -70,7 +70,7 @@ func TestChangesWaitUntilARunTookThemUp(t *testing.T) {
 		t.Fatalf("waiting after a source changed %+v, %v", w, err)
 	}
 	changes := w.Changes
-	scope, err := rt.Claim(ctx, "bypass/1", 0)
+	run, scope, err := rt.Claim(ctx, 0)
 	must(t, err)
 	verify := 0
 	for _, it := range scope.Items {
@@ -81,12 +81,12 @@ func TestChangesWaitUntilARunTookThemUp(t *testing.T) {
 	if verify != changes {
 		t.Errorf("bypass/1 took %+v; want %d to verify", scope.Items, changes)
 	}
-	must(t, rt.Settle(ctx, "bypass/1", runner.Scope{}, false))
+	must(t, rt.Settle(ctx, run, runner.Scope{}, false))
 	if w, _ := rt.Waiting(ctx); w.Changes != 0 {
 		t.Errorf("after bypass/1 took them up %+v", w)
 	}
 	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:ef56", Historical: true, Change: semantic.Restructured, Fields: []string{"merchant"}})
-	again, err := rt.Claim(ctx, "bypass/2", 0)
+	_, again, err := rt.Claim(ctx, 0)
 	must(t, err)
 	if !slices.ContainsFunc(again.Items, func(it runner.Item) bool { return it.Object == "N2" && slices.Contains(it.Causes, "recheck:node:N2") }) {
 		t.Errorf("after the source changed again, bypass/2 took %+v; want N2's recheck again", again.Items)
@@ -106,15 +106,42 @@ func TestTheBacklogNamesCandidatesApart(t *testing.T) {
 	}, accepted("worker-1", "T4")))
 	ab := string(runtime.CandidateObject(semantic.Source{Work: "a/b", Candidate: "c"}))
 	a := string(runtime.CandidateObject(semantic.Source{Work: "a", Candidate: "b/c"}))
-	scope, err := rt.Claim(ctx, "bypass/1", 0)
+	run, scope, err := rt.Claim(ctx, 0)
 	must(t, err)
 	if got := objects(scope); !slices.Contains(got, ab) || !slices.Contains(got, a) || len(got) != 5 {
 		t.Errorf("bypass/1 took %v; want %s and %s among five", got, ab, a)
 	}
-	must(t, rt.Settle(ctx, "bypass/1", runner.Scope{Items: []runner.Item{{Object: runner.ObjectID(a)}}}, false))
-	scope, err = rt.Claim(ctx, "bypass/2", 0)
+	must(t, rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{{Object: runner.ObjectID(a)}}}, false))
+	_, scope, err = rt.Claim(ctx, 0)
 	must(t, err)
 	if got := objects(scope); !slices.Equal(got, []string{a}) {
 		t.Errorf("bypass/2 took %v; want only %s, left", got, a)
+	}
+}
+
+// TestWhatARunLeftWaits: each run is given an ID of its own as it claims
+// the backlog; what a run left that it did not take, a task it found to do
+// on the way, waits, and the next run takes it up.
+func TestWhatARunLeftWaits(t *testing.T) {
+	rt := fixture(t)
+	run, _, err := rt.Claim(ctx, 1)
+	must(t, err)
+	classify := runner.Item{Object: "N1", Task: "classify", Causes: []string{"c1"}}
+	must(t, rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{classify}}, false))
+	if w, _ := rt.Waiting(ctx); w.New != 2 || w.Changes != 1 {
+		t.Errorf("after %s left N1 to classify %+v", run, w)
+	}
+	next, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if next == run || !slices.ContainsFunc(scope.Items, func(it runner.Item) bool { return it.Object == "N1" && it.Task == "classify" }) {
+		t.Errorf("%s took %+v; want an ID of its own, and N1 to classify", next, scope.Items)
+	}
+	held, err := rt.Held(ctx, next)
+	if err != nil || len(held.Items) != len(scope.Items) {
+		t.Errorf("%s holds %+v, %v; want what it took, %+v", next, held.Items, err, scope.Items)
+	}
+	must(t, rt.Settle(ctx, next, runner.Scope{}, false))
+	if w, _ := rt.Waiting(ctx); w.New != 0 || w.Changes != 0 {
+		t.Errorf("after %s took all up %+v", next, w)
 	}
 }

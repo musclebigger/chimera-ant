@@ -887,3 +887,27 @@ func TestAPathIsAPath(t *testing.T) {
 		t.Errorf("no database at %s: %v", path, err)
 	}
 }
+
+// TestWhatWaitsIsFoundByIndex: whether a node was made of a candidate is
+// found by an index on the candidate, not by reading every node's sources.
+func TestWhatWaitsIsFoundByIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var id, parent, unused int
+	var plan string
+	if err := db.QueryRow(`EXPLAIN QUERY PLAN SELECT 1 FROM node_sources WHERE work = 'W1' AND candidate = 'c1'`).Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "node_sources_by_candidate") {
+		t.Errorf("found by %q; want the index on the candidate", plan)
+	}
+}

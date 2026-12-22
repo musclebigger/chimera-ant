@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 CREATE TABLE IF NOT EXISTS node_sources (
 	node TEXT NOT NULL REFERENCES nodes(id), work TEXT NOT NULL, candidate TEXT NOT NULL,
 	PRIMARY KEY (node, work, candidate), FOREIGN KEY (work, candidate) REFERENCES candidates(work, id));
+CREATE INDEX IF NOT EXISTS node_sources_by_candidate ON node_sources (work, candidate);
 CREATE TABLE IF NOT EXISTS node_derivations (
 	node TEXT NOT NULL REFERENCES nodes(id), source TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (node, source));
 CREATE TABLE IF NOT EXISTS relations (
@@ -868,7 +869,20 @@ func (t *txn) BacklogEntry(kind, ref string) (runtime.BacklogEntry, bool, error)
 
 // Claimed implements runtime.Reader.
 func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
-	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, state, run, at FROM backlog WHERE run = ? AND state = 'processing' ORDER BY kind, ref", run)
+	return t.backlog("WHERE run = ? AND state = 'processing' ORDER BY rowid", run)
+}
+
+// WaitingLeft implements runtime.Reader.
+func (t *txn) WaitingLeft(limit int) ([]runtime.BacklogEntry, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	return t.backlog("WHERE kind = 'left' AND state = 'waiting' ORDER BY rowid LIMIT ?", limit)
+}
+
+// backlog returns the entries of the backlog where says.
+func (t *txn) backlog(where string, args ...any) ([]runtime.BacklogEntry, error) {
+	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, state, run, at FROM backlog "+where, args...)
 	if err != nil {
 		return nil, err
 	}

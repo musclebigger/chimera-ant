@@ -29,8 +29,9 @@ type knowledge struct {
 	cancel     context.CancelFunc
 	late       *RunRecord
 	// onLoad, if set, is called as a record is read, with the reader's
-	// context, before the read heeds it.
-	onLoad func()
+	// context, before the read heeds it; failLoad fails the read.
+	onLoad   func()
+	failLoad error
 }
 
 func (k *knowledge) Begin(_ context.Context, run string) (int64, error) {
@@ -93,6 +94,9 @@ func (k *knowledge) LoadRun(ctx context.Context, id string) (RunRecord, bool, er
 		if err := ctx.Err(); err != nil {
 			return RunRecord{}, false, err
 		}
+	}
+	if k.failLoad != nil {
+		return RunRecord{}, false, k.failLoad
 	}
 	r, ok := k.records[id]
 	return r, ok, nil

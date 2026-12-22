@@ -42,12 +42,13 @@ func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
 	return Backlogged{New: len(b.pending) - changes, Changes: changes, Running: b.running, Runs: b.runs, Last: b.last, Version: "v9"}, nil
 }
 
-func (b *backlog) Claim(_ context.Context, run string, limit int) (Scope, error) {
+func (b *backlog) Claim(_ context.Context, limit int) (string, Scope, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.running != "" {
-		return Scope{}, ErrBacklogHeld
+		return "", Scope{}, ErrBacklogHeld
 	}
+	run := fmt.Sprintf("bypass/%d", b.runs+1)
 	n := len(b.pending)
 	if limit > 0 {
 		n = min(n, limit)
@@ -59,11 +60,21 @@ func (b *backlog) Claim(_ context.Context, run string, limit int) (Scope, error)
 		b.took = map[string][]string{}
 	}
 	b.took[run] = took
+	return run, b.scopeOf(run), nil
+}
+
+func (b *backlog) scopeOf(run string) Scope {
 	var sc Scope
-	for _, id := range took {
+	for _, id := range b.took[run] {
 		sc.Items = append(sc.Items, item(id, "new"))
 	}
-	return sc, nil
+	return sc
+}
+
+func (b *backlog) Held(_ context.Context, run string) (Scope, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.scopeOf(run), nil
 }
 
 func (b *backlog) Settle(_ context.Context, run string, left Scope, failed bool) error {
@@ -190,7 +201,7 @@ func TestBypassPutsBackWhatAFailedRunTook(t *testing.T) {
 
 	k := &knowledge{}
 	bl = &backlog{pending: []string{"W1/c1"}}
-	if _, err := bl.Claim(ctx, "bypass/1", 0); err != nil {
+	if _, _, err := bl.Claim(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	gen, _ := k.Begin(ctx, "bypass/1")
@@ -249,5 +260,45 @@ func TestBypassWaitsForKnowledgeRuntimeOnlySoLong(t *testing.T) {
 	defer cancel()
 	if err := b.Wait(ctx); !errors.Is(err, ErrRuntimeTimeout) {
 		t.Errorf("a stalled read: %v", err)
+	}
+}
+
+// TestABypassRunThatGetsNothingDoneIsNotRunAgainAtOnce: a run that ran out
+// of its budget with nothing of its batch done is not followed by another at
+// once, due as one still is: the next waits for a notice.
+func TestABypassRunThatGetsNothingDoneIsNotRunAgainAtOnce(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1", "W1/c2"}}
+	s := &space{work: func(context.Context, int) error { return ErrRoundsExhausted }}
+	b := &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if bl.runs != 1 || len(bl.pending) != 2 {
+		t.Errorf("%d runs, waiting %v; want one run, its batch put back", bl.runs, bl.pending)
+	}
+}
+
+// TestAHoldIsKeptUntilItsRunIsTold: a run left holding the backlog whose
+// record cannot be read keeps its hold, to be taken up at the next notice,
+// rather than leave a record running that nothing takes up.
+func TestAHoldIsKeptUntilItsRunIsTold(t *testing.T) {
+	ctx := context.Background()
+	bl := &backlog{pending: []string{"W1/c1"}}
+	if _, _, err := bl.Claim(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	k := &knowledge{failLoad: errors.New("the database is gone")}
+	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl}
+	b.Notify()
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := b.Wait(wctx); err == nil || bl.running != "bypass/1" {
+		t.Errorf("the record unreadable: %v; held by %q, want bypass/1 still", err, bl.running)
+	}
+	k.mu.Lock()
+	k.failLoad = nil
+	k.mu.Unlock()
+	b.Notify()
+	if err := b.Wait(wctx); err != nil || bl.running != "" || len(bl.pending) != 1 {
+		t.Errorf("at the next notice: %v; held by %q, waiting %v", err, bl.running, bl.pending)
 	}
 }

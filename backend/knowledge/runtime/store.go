@@ -108,6 +108,9 @@ type Reader interface {
 	// BacklogEntry returns what was kept of something of the backlog a
 	// bypass run took up, and whether anything was.
 	BacklogEntry(kind, ref string) (BacklogEntry, bool, error)
+	// WaitingLeft returns up to limit, 0 for all, of the tasks runs left
+	// that wait, in the order they were left.
+	WaitingLeft(limit int) ([]BacklogEntry, error)
 	// Claimed returns what the run took up and holds.
 	Claimed(run string) ([]BacklogEntry, error)
 	// Bypassing returns who holds the backlog.
