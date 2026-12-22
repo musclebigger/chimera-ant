@@ -799,3 +799,25 @@ func TestANoticeToAnotherBypassIsLookedAt(t *testing.T) {
 		t.Errorf("%d runs, done %v; want the work due for the other run", bl.runs, bl.done)
 	}
 }
+
+// TestAClaimMadeLateIsTakenUpAtOnce: a claim cut short that is made after
+// all, as the next look claims, is taken up then, not left holding the
+// backlog until a notice.
+func TestAClaimMadeLateIsTakenUpAtOnce(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	bl.onClaim = func() {
+		bl.onClaim = nil
+		// The claim an earlier look cut short is made now.
+		if _, _, err := bl.claim(0); err != nil {
+			t.Error(err)
+		}
+	}
+	b := &Bypass{Runner: newRunner(&knowledge{}, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.Wait(ctx)
+	if bl.running != "" || len(bl.pending) != 1 {
+		t.Errorf("held by %q, waiting %v; want the late claim ended, its batch waiting", bl.running, bl.pending)
+	}
+}

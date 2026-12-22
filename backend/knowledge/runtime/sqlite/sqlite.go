@@ -893,6 +893,15 @@ func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
 	return t.backlog("WHERE run = ? AND state = 'processing' ORDER BY rowid", run)
 }
 
+// BacklogEntry implements runtime.Reader.
+func (t *txn) BacklogEntry(kind, ref string) (runtime.BacklogEntry, bool, error) {
+	found, err := t.backlog("WHERE kind = ? AND ref = ?", kind, ref)
+	if err != nil || len(found) == 0 {
+		return runtime.BacklogEntry{}, false, err
+	}
+	return found[0], true, nil
+}
+
 // WaitingLeft implements runtime.Reader.
 func (t *txn) WaitingLeft(limit int) ([]runtime.BacklogEntry, error) {
 	if limit <= 0 {

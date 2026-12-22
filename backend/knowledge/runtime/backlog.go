@@ -278,7 +278,16 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			if taken(it) {
 				continue
 			}
-			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), Causes: leftTasks[task{it.Object, it.Task}], State: BacklogWaiting, At: v}); err != nil {
+			// One waiting already, not taken by the run, is to be done for
+			// the causes it waited for too.
+			e := BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), Causes: leftTasks[task{it.Object, it.Task}], State: BacklogWaiting, At: v}
+			switch kept, ok, err := tx.BacklogEntry(e.Kind, e.Ref); {
+			case err != nil:
+				return err
+			case ok && kept.State == BacklogWaiting:
+				e.Causes = union(kept.Causes, e.Causes)
+			}
+			if err := tx.KeepBacklog(e); err != nil {
 				return err
 			}
 		}

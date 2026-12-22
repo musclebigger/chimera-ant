@@ -274,3 +274,26 @@ func TestARecheckAFailedRunTookWaitsWhateverItResolved(t *testing.T) {
 		t.Errorf("after %s failed, took %+v; want N2 to verify again", run, again.Items)
 	}
 }
+
+// TestATaskLeftWhileItWaitsKeepsItsCauses: a task a run finds and leaves as
+// it already waits, not taken by the run, is to be done for the causes it
+// waited for and those it is left with now.
+func TestATaskLeftWhileItWaitsKeepsItsCauses(t *testing.T) {
+	rt := fixture(t)
+	run, _, err := rt.Claim(ctx, 1)
+	must(t, err)
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{{Object: "N1", Task: "classify", Causes: []string{"signal:unclassified"}}}}, false)))
+	run, scope, err := rt.Claim(ctx, 1) // a candidate, not N1
+	must(t, err)
+	if slices.ContainsFunc(scope.Items, func(it runner.Item) bool { return it.Object == "N1" }) {
+		t.Fatalf("%s took %+v; want N1 left waiting", run, scope.Items)
+	}
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{{Object: "N1", Task: "classify", Causes: []string{"signal:cross-domain"}}}}, false)))
+	_, scope, err = rt.Claim(ctx, 0)
+	must(t, err)
+	if !slices.ContainsFunc(scope.Items, func(it runner.Item) bool {
+		return it.Object == "N1" && slices.Equal(it.Causes, []string{"signal:unclassified", "signal:cross-domain"})
+	}) {
+		t.Errorf("took %+v; want N1 to classify for both causes", scope.Items)
+	}
+}

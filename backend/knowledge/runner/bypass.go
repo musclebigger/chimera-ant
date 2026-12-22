@@ -320,7 +320,14 @@ func (b *Bypass) lookAt(ctx context.Context) (ran, done bool, err error) {
 	}
 	id, scope, err := b.claim(ctx)
 	if errors.Is(err, ErrBacklogHeld) {
-		return false, false, nil
+		// Free as it was read, it is held now: by a claim cut short, made
+		// after all; it is taken up at once.
+		w, err := b.waiting(ctx)
+		if err != nil || w.Running == "" {
+			return false, false, err
+		}
+		done, err := b.takeUp(ctx, w.Running)
+		return true, done, err
 	} else if err != nil {
 		return false, false, err
 	}

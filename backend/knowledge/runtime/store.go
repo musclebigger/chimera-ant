@@ -112,6 +112,9 @@ type Reader interface {
 	// and put back, whatever came of them, each at the version it last
 	// changed at.
 	WaitingRechecks(limit int) ([]BacklogEntry, error)
+	// BacklogEntry returns what is kept of something of the backlog, and
+	// whether anything is.
+	BacklogEntry(kind, ref string) (BacklogEntry, bool, error)
 	// WaitingLeft returns up to limit, 0 for all, of what runs left that
 	// waits, tasks and the whole layer, in the order they were left.
 	WaitingLeft(limit int) ([]BacklogEntry, error)
