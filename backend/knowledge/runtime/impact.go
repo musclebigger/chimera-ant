@@ -376,12 +376,26 @@ func retire(tx Tx, ref Ref, at semantic.Stamp) error {
 	return tx.Save(r)
 }
 
-// unmerge takes a node back out of the node it was merged into: that node,
-// and the node and what rests on it, are rechecked.
+// unmerge takes a node back out of the node it was merged into, under the
+// domain and the concept it was in, which must be in effect still: the node
+// and what rests on it, and the node it was merged into, which lost what the
+// node brought it, and what rests on that, are rechecked.
 func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
 	n, err := tx.Node(op.Node)
 	if err != nil {
 		return err
+	}
+	for _, ref := range []Ref{{semantic.KindDomain, n.Domain}, {semantic.KindConcept, n.Concept}} {
+		if ref.ID == "" {
+			continue
+		}
+		in, err := inEffect(tx, ref)
+		if err != nil {
+			return err
+		}
+		if !in {
+			return fmt.Errorf("%w: node %s cannot be taken back under %s %s, which is no longer in effect", semantic.ErrState, n.ID, ref.Kind, ref.ID)
+		}
 	}
 	canonical := n.MergedInto
 	if err := n.Unmerge(at); err != nil {
@@ -391,7 +405,8 @@ func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
 		return err
 	}
 	from, to := Ref{semantic.KindNode, n.ID}, Ref{semantic.KindNode, canonical}
-	rest, err := walk(tx, []step{{from, []Ref{from}}}, map[Ref]bool{from: true, to: true})
+	queue := []step{{from, []Ref{from}}, {to, []Ref{from, to}}}
+	rest, err := walk(tx, queue, map[Ref]bool{from: true, to: true})
 	if err != nil {
 		return err
 	}

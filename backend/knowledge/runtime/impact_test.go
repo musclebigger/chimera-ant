@@ -883,3 +883,33 @@ func TestAMergeMadeInErrorIsUndone(t *testing.T) {
 		return err
 	})
 }
+
+// TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode: taking a node back
+// out of the node it was merged into takes away what that one rested on:
+// what rests on it, and on the node it is merged into in turn, is rechecked.
+// A node whose concept was invalidated while it was merged is not taken back
+// under it.
+func TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna, one merchant", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "N9", Nodes: []string{"N1"}},
+		semantic.AddNode{ID: "S9", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the merchant is busy", DerivedFrom: []string{"N9", "N2"}},
+		semantic.AddNode{ID: "N10", Domain: "D-pay", Kind: semantic.Entity, Statement: "the merchant", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "S10", Domain: "D-pay", Kind: semantic.Synthesis, Statement: "the merchant is a gym", DerivedFrom: []string{"N10", "N2"}},
+		semantic.MergeNodes{Into: "N10", Nodes: []string{"N9"}})
+	apply(t, rt, person, semantic.UnmergeNode{Node: "N1"})
+	open := rechecks(t, rt)
+	for _, id := range []string{"node:N10", "node:S10"} {
+		if open[id] == nil {
+			t.Errorf("rechecks %v: want %s, resting on what N1 was taken out of", sortedKeys(open), id)
+		}
+	}
+
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a gym"},
+		semantic.ClassifyNode{Node: "N1", Concept: "C-gym"}, semantic.MergeNodes{Into: "N10", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "no such concept"})
+	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 taken back under C-gym, invalidated: %v", err)
+	}
+}
