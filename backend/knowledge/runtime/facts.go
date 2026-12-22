@@ -24,19 +24,23 @@ import (
 // FactFilter selects the facts of a window of semantic versions, after From
 // up to To, a committed version or Latest, and of a Semantic Run; an empty
 // Run selects all, those of no run included. A request belongs to the window
-// if it was made while a version from From on and before To was current; up
-// to Latest, while To is.
+// if it was made while a version from From on and before To was current; or
+// To, while it is current: the window is open, and those requests are of the
+// window from To once a later version is committed. Windows one after the
+// other take in each request once.
 type FactFilter struct {
 	Run      string
 	From, To Version
 }
 
 // Facts are the objective facts of a window: the versions it is from and to,
-// To resolved when Latest; the operations asked for, and what came of them;
+// To resolved when Latest, and whether it is open, To current and its
+// requests still coming; the operations asked for, and what came of them;
 // the changes that took effect; and people's corrections.
 type Facts struct {
 	Run         string `json:",omitempty"`
 	From, To    Version
+	Open        bool
 	Requests    []RequestFacts
 	Changes     []ChangeFacts
 	Corrections []CorrectionFacts
@@ -88,6 +92,7 @@ func (rt *Runtime) Facts(ctx context.Context, f FactFilter) (Facts, error) {
 		if out.From < InitialVersion || out.From > out.To || out.To > current {
 			return fmt.Errorf("%w: no window of versions from %d to %d, with %d current", semantic.ErrInvalid, out.From, out.To, current)
 		}
+		out.Open = out.To == current
 		all, err := r.Requests(RequestFilter{Run: f.Run})
 		if err != nil {
 			return err
@@ -102,7 +107,7 @@ func (rt *Runtime) Facts(ctx context.Context, f FactFilter) (Facts, error) {
 			if q.Status == Committed {
 				made--
 			}
-			if made >= out.From && (made < out.To || f.To == Latest && made == out.To) {
+			if made >= out.From && (made < out.To || out.Open && made == out.To) {
 				requests = append(requests, q)
 			}
 		}
