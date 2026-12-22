@@ -187,7 +187,7 @@ func raise(tx Tx, op semantic.RaiseUnresolved, at semantic.Stamp) error {
 	}
 	for _, s := range op.Subjects {
 		if !slices.Contains(subjectKinds, s.Kind) {
-			return fmt.Errorf("%w: an open item is about concepts, nodes, relations, evidence or indexes, not %q", semantic.ErrInvalid, s.Kind)
+			return fmt.Errorf("%w: an open item is about concepts, nodes, relations, evidence, indexes or rules, not %q", semantic.ErrInvalid, s.Kind)
 		}
 		in, err := inEffect(tx, Ref{s.Kind, s.ID})
 		if err != nil {
@@ -220,7 +220,7 @@ func inEffect(r Reader, ref Ref) (bool, error) {
 }
 
 // subjectKinds are the kinds of objects an open item may be about.
-var subjectKinds = []semantic.ObjectKind{semantic.KindConcept, semantic.KindNode, semantic.KindRelation, semantic.KindEvidence, semantic.KindIndex}
+var subjectKinds = []semantic.ObjectKind{semantic.KindConcept, semantic.KindNode, semantic.KindRelation, semantic.KindEvidence, semantic.KindIndex, semantic.KindRule}
 
 // conceptsOf returns the concepts with ids.
 func conceptsOf(r Reader, ids []string) ([]*semantic.Concept, error) {

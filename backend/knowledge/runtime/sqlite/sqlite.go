@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -35,7 +36,9 @@ var _ runtime.Store = (*Store)(nil)
 
 // Open opens the database at path, creating it and its tables if need be.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// The path as a file URI: a # or a % in it is part of the path.
+	dsn := (&url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path),
+		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -99,6 +102,7 @@ CREATE TABLE IF NOT EXISTS index_nodes (
 	idx TEXT NOT NULL REFERENCES indexes(id), node TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (idx, node));
 CREATE TABLE IF NOT EXISTS index_concepts (
 	idx TEXT NOT NULL REFERENCES indexes(id), concept TEXT NOT NULL REFERENCES concepts(id), PRIMARY KEY (idx, concept));
+CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unresolved (
 	id TEXT PRIMARY KEY, idx TEXT NOT NULL REFERENCES indexes(id), state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS change_requests (
@@ -120,7 +124,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -436,6 +440,14 @@ func (t *txn) Unresolved(id string) (*semantic.Unresolved, error) {
 	return get[semantic.Unresolved](t, "unresolved", "open item", id)
 }
 
+func (t *txn) Rule(id string) (*semantic.Rule, error) {
+	return get[semantic.Rule](t, "rules", "rule", id)
+}
+
+func (t *txn) Rules() ([]*semantic.Rule, error) {
+	return each(t, t.Rule, "SELECT id FROM rules WHERE state = 'active'")
+}
+
 func (t *txn) UnresolvedOf(index string) ([]*semantic.Unresolved, error) {
 	return each(t, t.Unresolved, "SELECT id FROM unresolved WHERE idx = ?", index)
 }
@@ -619,6 +631,11 @@ func (t *txn) Insert(obj any) error {
 			return err
 		}
 		return t.exec("INSERT INTO unresolved (id, idx, state, body) VALUES (?, ?, ?, ?)", o.ID, o.Index, o.State, body)
+	case *semantic.Rule:
+		if err := exists("rules", "rule", o.ID); err != nil {
+			return err
+		}
+		return t.exec("INSERT INTO rules (id, state, body) VALUES (?, ?, ?)", o.ID, o.State, body)
 	}
 	return fmt.Errorf("sqlite: cannot insert a %T", obj)
 }
@@ -662,6 +679,8 @@ func (t *txn) Save(obj any) error {
 		return t.indexRows(o)
 	case *semantic.Unresolved:
 		return t.update("UPDATE unresolved SET idx = ?, state = ?, body = ? WHERE id = ?", "open item", o.ID, o.Index, o.State, body, o.ID)
+	case *semantic.Rule:
+		return t.update("UPDATE rules SET state = ?, body = ? WHERE id = ?", "rule", o.ID, o.State, body, o.ID)
 	}
 	return fmt.Errorf("sqlite: cannot save a %T", obj)
 }
@@ -747,6 +766,9 @@ func (t *txn) RequestByKey(key string) (*runtime.Request, error) {
 func (t *txn) Requests(f runtime.RequestFilter) ([]*runtime.Request, error) {
 	var where []string
 	var args []any
+	if f.ID != "" {
+		where, args = append(where, "id = ?"), append(args, f.ID)
+	}
 	if f.Run != "" {
 		where, args = append(where, "run = ?"), append(args, f.Run)
 	}

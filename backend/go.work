@@ -11,6 +11,7 @@ use (
 	./components/workspace
 	./host
 	./knowledge
+	./oversight
 )
 
 // The modules require each other at v0.0.0. Once an outside module is in the
@@ -20,6 +21,7 @@ replace (
 	factory v0.0.0 => ./components/factory
 	harness v0.0.0 => ./components/harness
 	knowledge v0.0.0 => ./knowledge
+	oversight v0.0.0 => ./oversight
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
 	runner v0.0.0 => ./agents/runner

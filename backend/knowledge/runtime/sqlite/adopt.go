@@ -27,6 +27,7 @@ var tables = []struct {
 	{semantic.KindRecheck, "rechecks"},
 	{semantic.KindIndex, "indexes"},
 	{semantic.KindUnresolved, "unresolved"},
+	{semantic.KindRule, "rules"},
 }
 
 // adopt records, as a baseline version, the objects of the semantic layer

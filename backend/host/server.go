@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"oversight/trace"
+	tracesql "oversight/trace/sqlite"
 )
 
 // server is the backend service: it stores assemblies and prompt fragments,
@@ -21,6 +25,12 @@ type server struct {
 	assemblies *assemblies
 	fragments  *fragments
 	runs       *testRuns
+	traceStore trace.Store
+	trace      *trace.Recorder
+	// traceDown says why the trace's store could not be opened, if it
+	// could not: the service runs on, the trace keeping nothing.
+	traceDown  error
+	traceClose func() error
 }
 
 func newServer(data string, kinds map[string]kind) (*server, error) {
@@ -40,13 +50,25 @@ func newServer(data string, kinds map[string]kind) (*server, error) {
 		return nil, err
 	}
 	s.runs = runs
+	if store, err := tracesql.Open(filepath.Join(data, "trace.db")); err != nil {
+		s.traceDown = err
+		s.traceStore = trace.Unavailable(fmt.Errorf("%w: %v", errTraceUnavailable, err))
+		log.Printf("the behavior trace is unavailable, the service runs on without it: %v", err)
+	} else {
+		s.traceStore, s.traceClose = store, store.Close
+	}
+	s.trace = trace.NewRecorder(s.traceStore, traceCapacity)
 	return s, nil
 }
 
 // shutdown cancels every test run still going and waits until each has wound
-// down, or ctx is done.
+// down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	return s.runs.shutdown(ctx)
+	err := errors.Join(s.runs.shutdown(ctx), s.trace.Close(ctx))
+	if s.traceClose != nil {
+		err = errors.Join(err, s.traceClose())
+	}
+	return err
 }
 
 func (s *server) credentialsPath() string { return filepath.Join(s.data, "credentials.json") }
@@ -82,6 +104,10 @@ func (s *server) routes() http.Handler {
 	handle("POST /api/test-runs/{id}/cancel", s.cancelTest)
 	handle("DELETE /api/test-runs/{id}", s.deleteTest)
 	handle("GET /api/test-runs/{id}/events", s.testEvents)
+
+	handle("POST /api/trace/events", s.recordEvent)
+	handle("GET /api/trace/events", s.listEvents)
+	handle("GET /api/trace/health", s.traceHealth)
 	return mux
 }
 
@@ -343,6 +369,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, errTraceUnavailable):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning):
 		status = http.StatusConflict
 	}

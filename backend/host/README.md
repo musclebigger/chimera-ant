@@ -21,7 +21,8 @@ data/
 ├── credentials.json       凭证，只在服务器上手工维护
 ├── prompts/               prompt 片段，roles/reviewer.md 就是片段 "roles/reviewer"
 ├── assemblies/<id>.json   每个组装一个文件
-└── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
+├── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
+└── trace.db               人类行为事件，见下文"人类行为记录"
 ```
 
 `credentials.json` 的格式如下。每次使用时都会重新读取，修改后不需要重启：
@@ -135,6 +136,9 @@ data/
 | POST | `/api/test-runs/{id}/cancel` | 取消测试运行 |
 | DELETE | `/api/test-runs/{id}` | 删除已结束的测试运行，连同它的目录 |
 | GET | `/api/test-runs/{id}/events` | 实时事件（SSE） |
+| POST | `/api/trace/events` | 记录一个人类行为事件，立即返回 202，见下文"人类行为记录" |
+| GET | `/api/trace/events` | 记下的事件，可按 `actor`、`run`、`plane`、`kind`、`target`、`result` 筛选 |
+| GET | `/api/trace/health` | 记录情况：已保存、重复、丢弃、失败的数目和最近的丢失 |
 
 列表类接口在没有数据时返回 `[]`，不会返回 `null`。
 
@@ -181,13 +185,27 @@ test-runs/<id>/
 
 `task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id，`agent` 是跑这一轮的 agent：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`tool` 是 agent 调用的工具，`tool.result` 是工具返回的结果（`data` 的格式见 harness），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
 
+### 人类行为记录
+
+人在 Agent 行为追踪和 Knowledge Control Plane 上的观察、调查与干预，由前端作为事件发到 `/api/trace/events`，事件契约见 [oversight](../oversight/)：
+
+```json
+{ "id": "ev-1", "actor": "person-1", "run": "run-1", "plane": "kcp", "kind": "corrected",
+  "target": { "kind": "node", "id": "N2", "version": 7 },
+  "context": [{ "kind": "diff", "id": "CR-5" }, { "kind": "evidence", "id": "E2" }],
+  "reason": { "stated": true, "text": "两家同名企业" },
+  "result": { "kind": "correction", "id": "CR-9" }, "at": "2026-12-22T01:00:00Z" }
+```
+
+记录是异步的：不符合契约的事件返回 400，其余一律 202，不等保存。同一个 `id` 重复发送只记一次。保存不了的事件（排队满了、存储出错、服务正在停止）不会让发送方失败，而是计入 `/api/trace/health`；用正式纠正记录对账可以找出漏记的纠正。服务停止时先把排队的事件存完。`trace.db` 打不开时（损坏、无权限等）服务照常启动，只是探针什么都不存：事件仍返回 202 并计为丢失，`/api/trace/health` 的 `unavailable` 写明原因，读事件返回 503。
+
 ### 错误
 
 错误统一返回 `{"error": "..."}`：
 
 | 状态码 | 含义 |
 |---|---|
-| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
+| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、人类行为事件不符合契约、workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
 | 404 | 找不到 |
 | 409 | 修改或重复发布已发布的组装；删除有测试运行正在进行的组装；取消已结束的测试运行；删除还在运行的测试运行 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |

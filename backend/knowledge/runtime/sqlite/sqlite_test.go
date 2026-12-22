@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -866,5 +867,23 @@ func TestADatabaseFromBeforeTheLogIsMoved(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAPathIsAPath: a database at a path that reads as URI syntax, a # or a
+// %, or that is not ASCII, is opened there.
+func TestAPathIsAPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "工具 a#b %41")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("no database at %s: %v", path, err)
 	}
 }

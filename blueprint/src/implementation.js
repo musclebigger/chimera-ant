@@ -4,8 +4,8 @@ import { connections, groups, modules, regions, requiredParams } from './map'
 // architecture in map.js. Every object has its own items of progress, grouped; a domain's progress is its
 // objects'. Every object and relation of the blueprint must have an entry here, or the page refuses to load.
 
-export const asOf = '2026-12-21'
-export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7-ontology-versions 分支上的 Ontology 起草与版本化生效'
+export const asOf = '2026-12-22'
+export const basis = 'main（def84d9：#8、#3、#18、#11、#5、#14、#4 已合并），加上 issue-7 分支上的 Ontology 起草与版本化生效、issue-6 分支上的组织任务契约、issue-13-15 分支上的人工纠正与人类行为探针'
 
 export const statuses = {
   done: { label: '已实现', color: '#7bd88f', weight: 1 },
@@ -204,7 +204,7 @@ const objectProgress = {
     ['对外', [
       ['供 Task Agents 读取问数', 'todo', ''],
       ['回流给 Semantic Agents', 'todo', ''],
-      ['上报知识观测、接收纠正', 'todo', ''],
+      ['上报知识观测、接收纠正', 'partial', '接收纠正的契约已有（#13，Runtime.Correct、Runtime.Corrections）；KCP 的纠正入口和观测在 #12、#17'],
     ]],
   ],
   42: [
@@ -234,6 +234,13 @@ const objectProgress = {
       ['每个已提交的版本都能按原样一致读取，不复制知识库；同一版本上多次读取结果相同', 'done', '#11，Runtime.At，由变更日志还原'],
       ['每个语义版本绑定本体版本；来源版本记在证据上', 'done', '#11、#3'],
       ['纠正产生新版本，历史版本不变', 'done', '#18、#11'],
+    ]],
+    ['人工纠正与规则', [
+      ['统一的纠正契约：四类组织结果、Ontology、证据、验证状态和规则，按类型校验操作，只有人能纠正', 'done', '#13，Runtime.Correct'],
+      ['纠正同步生效：权限、引用完整性、基础版本冲突校验后原子提交，受影响的对象列为待复核，不等修复', 'done', '#13，复核沿用 #14'],
+      ['正式纠正记录：操作者、类型、对象、基础与结果版本、理由、依据、变更前后、状态（生效、冲突、被拒、已撤销等）', 'done', '#13，Runtime.Corrections，由变更日志得出'],
+      ['规则与结果纠正分开：规则写明适用范围，只有人能设立、修订、撤销，保留版本历史；按范围读取适用规则', 'done', '#13，semantic.Rule、Runtime.Rules'],
+      ['确定性规则在提交时校验：规则要求分开的节点不会被归并为一', 'done', '#13，同一请求里新建再归并的也拦下'],
       ['长期保留与压缩、历史版本浏览', 'todo', '#11 的 P1'],
     ]],
   ],
@@ -258,18 +265,19 @@ const objectProgress = {
       ['每条语义显示对应的产出层字段（evidence）', 'todo', ''],
     ]],
     ['纠正', [
-      ['驳回错误归并、补充规则', 'todo', ''],
-      ['只管语义，不管任务', 'todo', ''],
+      ['驳回错误归并、补充规则', 'partial', 'Knowledge Runtime 一侧的纠正契约、规则和纠正记录已有（#13）；KCP 的纠正交互在 #12、#17'],
+      ['只管语义，不管任务', 'partial', '纠正契约只含语义层的操作（#13）；界面在 #12、#17'],
     ]],
   ],
   57: [
     ['探针', [
-      ['记录人在 Agent 行为追踪上的观察与纠正', 'todo', ''],
-      ['记录人在 Knowledge Control Plane 上的观察与纠正', 'todo', ''],
-      ['不干扰被记录的观测和纠正', 'todo', ''],
+      ['两个控制平面统一的事件契约：观察、调查、结果纠正、补充规则、撤销；对象带版本，上下文和正式结果只引用 ID，理由没说就记未知', 'done', '#15，backend/oversight/trace'],
+      ['记录人在 Agent 行为追踪上的观察与纠正', 'partial', '事件入口已有（#15，backend/host 的 /api/trace/events）；前端还没有发送事件'],
+      ['记录人在 Knowledge Control Plane 上的观察与纠正', 'partial', '事件入口已有（#15）；KCP 界面在 #12、#17'],
+      ['不干扰被记录的观测和纠正：异步记录、幂等去重，丢失计数可观测，可用纠正记录对账', 'done', '#15，Recorder、Health、Unrecorded；纠正生效不依赖探针（#13）'],
     ]],
     ['交付', [
-      ['交给 Producer', 'todo', ''],
+      ['交给 Producer', 'todo', '事件可按运行、类型、正式结果读取（#15）；Producer 在 #16'],
     ]],
   ],
   49: [
@@ -299,7 +307,7 @@ objectProgress[62] = [
   ['外层调度', [
     ['首次构建触发：首轮验收完成、Work 已持久化后触发', 'todo', '#9'],
     ['旁路整理：定时或达量触发，合并重复触发', 'todo', '#10'],
-    ['人工纠正：语义 Agent 运行中随最新版本嵌入；非运行时作为触发事件', 'todo', '和产品讨论已定，issue 里还没有写（#8、#10、#13 待补）。'],
+    ['人工纠正：语义 Agent 运行中随最新版本嵌入；非运行时作为触发事件', 'partial', '运行中的纠正随最新版本被读到（#8、#13）；非运行时作为触发事件在 #10'],
   ]],
   ['内层递归', [
     ['按层运行：层内由 Semantic Agents 接力，总线安静时由 Runner 决定下一层', 'done', '#8，backend/knowledge/runner（Run、Runner），语义空间一侧 backend/agents/semanticagents'],
@@ -312,7 +320,7 @@ objectProgress[62] = [
   ]],
   ['组织任务', [
     ['四类组织任务的派发与生命周期', 'done', '#6：任务契约、按契约派发与结果校验；归并可撤销（UnmergeNode）'],
-    ['纠正后调度修复任务、创建重新验证任务', 'partial', '来源变化影响到的对象由 Runtime 列为待复核，Runner 作为 verify 任务交给语义空间（#14）；人工纠正后的修复在 #13'],
+    ['纠正后调度修复任务、创建重新验证任务', 'partial', '来源变化和人工纠正影响到的对象由 Runtime 列为待复核（#14、#13），Runner 作为 verify 任务交给语义空间；非运行时由纠正触发整理在 #10'],
   ]],
   ['运行事实', [
     ['稳定的 Run ID 与运行状态', 'partial', '#8 的运行记录（RunRecord）已有；#15、#16、#19 要的观测接口还没有'],
@@ -325,7 +333,7 @@ objectProgress[63] = [
     ['记录 Semantic Agent 提交的变更请求：操作、理由、依据、Run、基础版本，以及结果（生效、无变化、被拒、失败）', 'done', '#18，backend/knowledge/runtime（Submit、Request）'],
     ['记录原子提交前后比对出的实际 Diff，与语义层改动、新版本在同一事务里', 'done', '#18（Change：Before、After、变化类型）；数据库保证 Diff 只挂在生效请求的版本上，日志不能删改'],
     ['幂等键、基础版本冲突、失败后用同一个键重试', 'done', '#18'],
-    ['记录人工纠正', 'partial', '人的请求走同一机制，记为纠正，产生新版本、不覆盖历史（#18）；KCP 的纠正入口在 #13'],
+    ['记录人工纠正', 'done', '纠正走同一机制，变更请求带上纠正类型和对象，产生新版本、不覆盖历史（#18）；正式纠正记录由日志得出（#13，Runtime.Corrections）'],
   ]],
   ['被消费', [
     ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；testbed 的替身已用它给 Knowledge Runner 提供每层的变更，Semantic Agents 正式消费还没有'],
@@ -393,6 +401,7 @@ const sclResumeRun = '2026-12-21 #18 功能测试（PR 复审修正后，被打�
 const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版本，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-005503 与 TestE2EKnowledgeRunnerResume/20261221-010033'
 const evRun = '2026-12-21 #5 功能测试：成员记证据、标支持或反驳、验证节点，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-135411 与 TestE2EKnowledgeRunnerResume/20261221-140310'
 const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据所在的数据源，再跑一轮复核，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-183424'
+const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -418,6 +427,7 @@ export const sediment = {
       ['把证据和验证分开后，成员能区分「有证据」和「成立」：两次运行成员共记了 8 条证据，用一条按金额算欺诈率的证据反驳了按笔数算的 N-03，把 N-03 标为被反驳、N-04 标为成立；有证据支持的说法仍要成员自己判断后才标为成立。', evRun],
       ['成员会把一个候选节点的几条证据行拼成一条提交：证据要原样抄录其中一条，拒绝原因列出可选的证据行之后，才看得出该抄哪一条。给 agent 的选择最好可枚举，拒绝时列出可选项。', evRun],
       ['复核交给成员后，成员会回到数据重新计算，而不是因为来源变了就作废：一次来源变化列出 9 个待复核对象，归并成员逐一复算并写明理由（如笔数 NL 2955 > BE 2493 仍成立），9 个都记为仍成立——测试里来源只换了版本号、数据没变，这个判断是对的。受影响不等于错误，这一点提示词里讲清楚就能做到。', impRun],
+      ['人工规则按范围交给成员，成员会读、会守，也会转告：运行前设下「N-05 是商户档案、N-06 是交易统计，统计不并进商户实体，用关系连到它」（只限归并任务），四种任务的成员各按自己的任务读了 15 次 semantic_rules，归并成员没有提交归并，把规则转告给关联成员，关联成员新定义关系类型 RT-stat-about，建了 N-06 → N-05。65 个请求全部生效，没有一次撞规则。范围限定的是谁要遵守，不妨碍成员在协作里互相转告。', ruleRun],
       ['成员如实记下做不了的事，而不是硬下结论：MCC 7993 实际是 Video Amusement Game Supplies（商号里的 Golfclub 不能作业务依据），两个数据源的收单国对不上，capture_delay 为 2 不在手册列出的取值里。这 3 条未解决事项让运行以「等待」结束，正是 #8 里暂停等待的正当来源。', krRun],
     ],
   },
@@ -496,6 +506,8 @@ export const sediment = {
       ['带入的本体包被当作起草依据，而不是原样照搬：第二次运行拿到上一次导出的 7 个概念，成员逐个重新定义，source 都写明来自 dabstep-run-1@v14，名称、别名、定义保持一致；同一数据集上全部采用是合理的。复用（reuse）这次没有用到：同一份数据里没有出现新叫法。', '2026-12-21 #7 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerInheritsOntology/20261221-234746 与 20261221-235322'],
       ['同一种语义 Agent 按事件写明的任务契约做事，跑下来没有越界：5 个成员共用一份提示词（协议加全部任务契约），一次运行 55 个变更请求，没有一个因为不在任务契约里被拒；被拒的 2 个都是 Runtime 的确定性校验。角色写死在提示词里不是让成员守本分的必要条件，契约和结果校验就够了。', '2026-12-22 #6 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261222-001147'],
       ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
+      ['按请求最终的 Diff 判断要不要做某项检查时，要想到同一请求里新建又改掉的对象：规则「这些节点不得归并为一」的检查第一版只在 Diff 里出现「归并」时触发，可同一请求里新建再归并的节点，Diff 记的是「新建」，检查被绕了过去。testbed 让成员一批提交「建节点、归并」时才暴露出来。触发条件改为按请求的操作判断。', '2026-12-22 #13 testbed 单元测试 TestKnowledgeKeepsToPeoplesRules'],
+      ['由日志派生的关系要在整个日志上算，不能只在筛选后的子集上算：纠正记录按运行筛选时，第一版只在这个运行的请求里找「谁撤销了它」，别的运行（比如另一次 KCP 会话）撤销的纠正仍显示为生效，同一个纠正还能被撤销第二次。', '2026-12-22 #13 提交前自查'],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
   },
@@ -535,7 +547,7 @@ const relationProgress = {
   18: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
   46: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
   30: ['todo', '', '语义知识上报给知识控制平面。'],
-  33: ['todo', '', '知识控制平面发回纠正。'],
+  33: ['partial', 'Knowledge Runtime 接收纠正的契约已有（#13）。', '知识控制平面的纠正交互（#12、#17）。'],
   43: ['partial', '组织结果作为变更请求经 Runtime.Submit 校验后原子生效，记入 Semantic Change Log（#3、#18）；testbed 的语义空间已经这样提交。', 'Semantic Agents 正式组装，提交时带上读到的版本；更新 Index。'],
   47: ['todo', '', '从 Task Agents 空间派发到 Worker 运行组空间：一个 Worker 一题，不超过空闲 Worker 数。'],
   72: ['todo', '', 'Worker 运行组向 Task Agents 空间汇报工作总结，逐份验收、退回补做。'],
@@ -544,8 +556,8 @@ const relationProgress = {
   54: ['todo', '', 'Semantic Agents 读取 Ontology、Index、Taxonomy。'],
   55: ['partial', 'Knowledge Runtime 提供按版本一致读取（#11）：一次问数的多次读取用同一个版本。', 'Task Agents 接入，问数时记下所用版本、在合适的地方切换并记录。'],
   56: ['todo', '', 'Producer 提交 Skills，人决定是否产出可移植包。'],
-  59: ['todo', '', '探针记录行为追踪上的人工观察与纠正。'],
-  61: ['todo', '', '探针记录知识控制平面上的人工观察与纠正。'],
+  59: ['partial', '探针的事件契约和入口已有（#15）。', '行为追踪界面发送事件。'],
+  61: ['partial', '探针的事件契约和入口已有（#15）。', 'KCP 界面发送事件（#12、#17）。'],
   68: ['todo', '', '首轮完成后触发首次构建，之后定时或达量触发旁路整理。'],
   70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Knowledge 接口的正式实现：Runtime 已给出 Index 的状态和开着的未解决事项（#4），testbed 替身把它们作为信号交给 Runner。'],
   64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],

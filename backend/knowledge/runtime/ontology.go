@@ -388,6 +388,18 @@ func carriedTo(tx Tx, ref Ref, affected []Affected) ([]Affected, error) {
 	return append(all, rest...), err
 }
 
+// changedOnce returns what op changes that a request changes once: a
+// concept, a relation type, a rule.
+func changedOnce(op semantic.Op) (Ref, bool) {
+	switch o := op.(type) {
+	case semantic.SetRule:
+		return Ref{semantic.KindRule, o.ID}, true
+	case semantic.RevokeRule:
+		return Ref{semantic.KindRule, o.ID}, true
+	}
+	return ontologyTarget(op)
+}
+
 // ontologyTarget returns the concept or the relation type op changes, if any.
 func ontologyTarget(op semantic.Op) (Ref, bool) {
 	switch o := op.(type) {
