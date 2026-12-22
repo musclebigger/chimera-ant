@@ -572,3 +572,61 @@ func TestClosingWaitsForAnotherBypassClaimOutstanding(t *testing.T) {
 		t.Errorf("closed: %+v, %v; held by %q after; want no hold", left, err, running)
 	}
 }
+
+// TestABypassRunGivenAnIDARunTookLetsItsBatchWait: a bypass run given an
+// ID that another run took and kept meanwhile organizes nothing under it: its
+// batch waits again, rather than be taken for done by that run's end.
+func TestABypassRunGivenAnIDARunTookLetsItsBatchWait(t *testing.T) {
+	k := &knowledge{}
+	bl := &backlog{pending: []string{"W1/c1"}}
+	bl.onTaken = func() {
+		bl.onTaken = nil
+		if _, err := newRunner(k, &space{}).Start(context.Background(), "bypass/1", scope(item("X/1", "new"))); err != nil {
+			t.Error(err)
+		}
+	}
+	b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.Wait(ctx)
+	if bl.running != "" || len(bl.pending) != 1 || len(bl.done) != 0 {
+		t.Errorf("held by %q, waiting %v, done %v; want the batch waiting", bl.running, bl.pending, bl.done)
+	}
+}
+
+// TestClosingHoldsTheBacklogAsItWaits: closing holds the backlog as it
+// waits for claims outstanding, so no other Bypass of the Runner claims it
+// meanwhile.
+func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	rn := newRunner(&knowledge{}, &space{})
+	rn.claims.Add(1) // a claim outstanding
+	closing := &Bypass{Runner: rn, Backlog: bl}
+	closed := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		_, err := closing.Close(ctx)
+		closed <- err
+	}()
+	for {
+		// Closing holds the backlog once it waits.
+		if !rn.claim(backlogClaim) {
+			break
+		}
+		rn.release(backlogClaim)
+		select {
+		case err := <-closed:
+			t.Fatalf("closed before the claim outstanding was answered: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	other.Notify()
+	waitFor(t, other)
+	rn.claims.Done()
+	if err := <-closed; err != nil || bl.runs != 0 {
+		t.Errorf("closed: %v; %d runs claimed meanwhile, want none", err, bl.runs)
+	}
+}

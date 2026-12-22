@@ -164,26 +164,31 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 		b.cancel()
 	}
 	b.mu.Unlock()
-	// Whatever the last look ended with, what is kept now is what counts,
-	// once every claim cut short, of any Bypass of the Runner, is answered:
-	// it may be made all the same.
-	claimsDone := make(chan struct{})
-	go func() {
-		if going {
-			<-done
+	if going {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return Backlogged{}, ctx.Err()
 		}
-		b.Runner.claims.Wait()
-		close(claimsDone)
-	}()
-	select {
-	case <-claimsDone:
-	case <-ctx.Done():
-		return Backlogged{}, ctx.Err()
 	}
+	// Whatever the last look ended with, what is kept now is what counts:
+	// held, so that no Bypass of the Runner claims the backlog any more,
+	// once every claim cut short is answered, as it may be made all the
+	// same.
 	if !b.Runner.claim(backlogClaim) {
 		return Backlogged{}, fmt.Errorf("runner: closing while another Bypass of the Runner looks at the backlog: %w", ErrBacklogHeld)
 	}
 	defer b.Runner.release(backlogClaim)
+	answered := make(chan struct{})
+	go func() {
+		b.Runner.claims.Wait()
+		close(answered)
+	}()
+	select {
+	case <-answered:
+	case <-ctx.Done():
+		return Backlogged{}, ctx.Err()
+	}
 	w, err := b.waiting(ctx)
 	if err != nil || w.Running == "" {
 		return w, err
@@ -254,6 +259,15 @@ func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 		return false, false, err
 	}
 	defer b.Runner.release(id)
+	// Claimed, no run starts under the ID in the Runner; one kept under it
+	// already is another's, taken meanwhile, and its end is not the batch's.
+	if _, kept, err := b.Runner.load(ctx, id); err != nil {
+		_, serr := b.settleAs(ctx, id, Scope{}, true)
+		return false, false, errors.Join(err, serr)
+	} else if kept {
+		_, err := b.settleAs(ctx, id, Scope{}, true)
+		return false, false, err
+	}
 	if scope.empty() {
 		// What waited was taken up meanwhile.
 		_, err := b.settleAs(ctx, id, scope, false)
