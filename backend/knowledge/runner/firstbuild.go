@@ -199,9 +199,8 @@ func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
 // or taken up, until how it ended is kept: an attempt being made or going on
 // here is left to whoever makes it, and only it runs and ends it.
 
-// next makes b's next attempt and builds it. Kept though its keeping failed
-// for ctx done, as the answer to a write made may be lost, it is ended as an
-// attempt cancelled.
+// next makes b's next attempt and builds it. One whose keeping failed for
+// ctx done is ended as cancelled before its run began.
 func (g *Gate) next(ctx context.Context, b Build) (Build, error) {
 	run := attemptRun(b.Evaluation, b.Attempt+1)
 	if !g.Runner.claim(run) {
@@ -209,17 +208,39 @@ func (g *Gate) next(ctx context.Context, b Build) (Build, error) {
 	}
 	defer g.Runner.release(run)
 	at := b
-	err := g.attempt(ctx, &at)
-	if err != nil && !errors.Is(err, ErrStaleBuild) && ctx.Err() != nil {
-		kept, loadErr := g.load(context.WithoutCancel(ctx), b.Evaluation)
-		if loadErr == nil && kept.Run == run && kept.State == BuildRunning {
-			at, err = kept, nil
-		}
-	}
-	if err != nil {
+	switch err := g.attempt(ctx, &at); {
+	case err != nil && !errors.Is(err, ErrStaleBuild) && ctx.Err() != nil:
+		return g.cancelled(ctx, at)
+	case err != nil:
 		return b, err
 	}
 	return g.build(ctx, at)
+}
+
+// cancelled ends b's attempt, whose keeping answered cancelled, as cancelled
+// before its run began: the write of it may be made, its answer lost, or be
+// yet to be made. Ended at the attempt's own revision, a write of it made
+// late is stale; one made already is ended on top of.
+func (g *Gate) cancelled(ctx context.Context, b Build) (Build, error) {
+	ctx = context.WithoutCancel(ctx)
+	for {
+		ended := b
+		ended.State, ended.Problems = BuildFailed, []string{"the run was cancelled before it began"}
+		switch err := g.keep(ctx, &ended); {
+		case err == nil:
+			return ended, nil
+		case !errors.Is(err, ErrStaleBuild):
+			return b, err
+		}
+		kept, err := g.load(ctx, b.Evaluation)
+		if err != nil {
+			return b, err
+		}
+		if kept.Run != b.Run || kept.State != BuildRunning {
+			return kept, nil
+		}
+		b = kept
+	}
 }
 
 // takeUp takes up b's attempt, found building with no run going on, as left
@@ -274,11 +295,18 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 			return g.finish(ctx, b, judged{problems: []string{"the run was cancelled before it began"}})
 		}
 	}
+	// A run forced to stop fails the build, whatever its layer is; the
+	// layer's problems say more, if it can be judged.
+	e := run.Exit()
+	forced := slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason)
 	j, err := g.usable(ctx, b)
-	if err != nil {
+	switch {
+	case err != nil && !forced:
 		return b, err
+	case err != nil:
+		j = judged{problems: []string{"whether the layer is usable is unknown: " + err.Error()}}
 	}
-	if e := run.Exit(); slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason) {
+	if forced {
 		j.problems = append([]string{fmt.Sprintf("the run was forced to stop, %s: %s", e.Reason, e.Detail)}, j.problems...)
 	}
 	return g.finish(ctx, b, j)

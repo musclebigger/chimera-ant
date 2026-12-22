@@ -27,6 +27,11 @@ type builds struct {
 	// answering the save, as when the answer is lost.
 	onScope, onUsable func()
 	onSaved           func(Build) error
+	// onSave, if set, is called before a build is kept; its error answers
+	// the save, which keeps nothing, as when the write is yet to be made.
+	onSave func(Build) error
+	// usableErr fails the judging of the layer.
+	usableErr error
 }
 
 func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
@@ -42,6 +47,11 @@ func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool,
 func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.onSave != nil {
+		if err := s.onSave(b); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,6 +108,9 @@ func (s *builds) Usable(ctx context.Context, run string, tasks []string) (string
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
+	}
+	if s.usableErr != nil {
+		return "", nil, s.usableErr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -409,6 +422,56 @@ func TestABuildCancelledAsItsAttemptIsKeptIsKeptFailed(t *testing.T) {
 	}
 	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
 		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestACancelledAttemptKeptLateIsStale: an attempt whose keeping answered
+// cancelled before the write was made is ended as cancelled at its own
+// revision, so the write, made late, is stale and keeps nothing.
+func TestACancelledAttemptKeptLateIsStale(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bs := &builds{work: map[string]bool{"T1": true}}
+	var late *Build
+	bs.onSave = func(b Build) error {
+		if b.State != BuildRunning || late != nil {
+			return nil
+		}
+		late = &b
+		cancel()
+		return context.Canceled
+	}
+	g := &Gate{Runner: newRunner(&knowledge{}, &space{}), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := g.Advance(ctx, "E1"); err != nil || b.State != BuildFailed {
+		t.Errorf("cancelled as its attempt was to be kept: %+v, %v", b, err)
+	}
+	if late == nil {
+		t.Fatal("the attempt was never kept")
+	}
+	if err := bs.SaveBuild(context.Background(), *late); !errors.Is(err, ErrStaleBuild) {
+		t.Errorf("the attempt kept late: %v", err)
+	}
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
+		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestABuildWhoseRunWasForcedToStopFailsWhateverItsLayer: a build whose run
+// was forced to stop is kept failed even when its layer cannot be judged.
+func TestABuildWhoseRunWasForcedToStopFailsWhateverItsLayer(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{failOut: errors.New("the database is gone")}
+	bs := &builds{work: map[string]bool{"T1": true}, usableErr: errors.New("the database is gone")}
+	g := &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], string(Failed)) {
+		t.Errorf("a build whose run failed, its layer not judged: %+v, %v", b, err)
 	}
 }
 
