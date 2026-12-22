@@ -195,3 +195,18 @@ func TestAnEventIsKeptAsRecorded(t *testing.T) {
 		t.Errorf("kept %+v", kept)
 	}
 }
+
+// TestAResultIsFoundAgainAtItsVersion: a formal record at a version no event
+// names as made is unrecorded, though one names it at another.
+func TestAResultIsFoundAgainAtItsVersion(t *testing.T) {
+	m := &memory{}
+	e := corrected("ev-1")
+	e.Result = &trace.Ref{Kind: "rule", ID: "RULE-1", Version: 1}
+	if _, err := m.Add(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := trace.Unrecorded(context.Background(), m, []trace.Ref{{Kind: "rule", ID: "RULE-1", Version: 1}, {Kind: "rule", ID: "RULE-1", Version: 2}})
+	if err != nil || len(missing) != 1 || missing[0].Version != 2 {
+		t.Errorf("unrecorded %v, %v: want RULE-1 at version 2", missing, err)
+	}
+}

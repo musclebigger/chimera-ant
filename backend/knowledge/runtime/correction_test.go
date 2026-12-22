@@ -485,3 +485,28 @@ func TestARuleSaidAgainIsAsItWas(t *testing.T) {
 		t.Error("RULE-1 said again as it was has another digest")
 	}
 }
+
+// TestARevocationChangesBackWhatTheCorrectionChanged: a revocation changes
+// back something the correction changed: reclassifying a node refuted takes
+// back no refutation; a link of evidence a correction made is taken back by
+// invalidating the link, which names not the evidence it corrected.
+func TestARevocationChangesBackWhatTheCorrectionChanged(t *testing.T) {
+	rt := layered(t)
+	n1 := runtime.Ref{Kind: semantic.KindNode, ID: "N1"}
+	refuted, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1}, "N1 refuted",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsClassification, Target: n1, Revokes: refuted.Request.ID}, "classified instead",
+		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a classification taking back N1's refutation: %v", err)
+	}
+
+	e2 := runtime.Ref{Kind: semantic.KindEvidence, ID: "E2"}
+	linked, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsEvidence, Target: e2}, "E2 supports N3",
+		semantic.LinkEvidence{ID: "L9", Evidence: "E2", Node: "N3", Stance: semantic.Supports})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsEvidence, Target: e2, Revokes: linked.Request.ID}, "E2 does not support N3",
+		semantic.Invalidate{Kind: semantic.KindEvidenceLink, ID: "L9", Reason: "not about N3"}); err != nil {
+		t.Errorf("L9, made by the correction of E2, invalidated to take it back: %v", err)
+	}
+}

@@ -33,7 +33,7 @@ type Filter struct {
 }
 
 // Unrecorded returns the formal records, of results, that no event kept in s
-// names as what it made: what the probe missed, found against the records it
+// names as what it made, at its version if it has one: what the probe missed, found against the records it
 // cannot replace.
 func Unrecorded(ctx context.Context, s Store, results []Ref) ([]Ref, error) {
 	var missing []Ref
@@ -42,7 +42,9 @@ func Unrecorded(ctx context.Context, s Store, results []Ref) ([]Ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(found, func(e Event) bool { return e.Result.Kind == r.Kind }) {
+		if !slices.ContainsFunc(found, func(e Event) bool {
+			return e.Result.Kind == r.Kind && (r.Version == 0 || e.Result.Version == r.Version)
+		}) {
 			missing = append(missing, r)
 		}
 	}

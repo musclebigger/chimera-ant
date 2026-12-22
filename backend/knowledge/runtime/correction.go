@@ -132,6 +132,18 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops [
 	case reason == "":
 		return fmt.Errorf("%w: a correction says why", semantic.ErrInvalid)
 	}
+	// What an op may name: the target; taking back a correction, what that
+	// one changed too.
+	about := []Ref{c.Target}
+	if c.Revokes != "" {
+		taken, err := c.takenBack(r)
+		if err != nil {
+			return err
+		}
+		for _, ch := range taken {
+			about = append(about, Ref{ch.Kind, ch.Object})
+		}
+	}
 	for i, op := range ops {
 		if !slices.Contains(allowed, op.Verb()) {
 			return fmt.Errorf("op %d: %w: a %s correction does not %s", i+1, semantic.ErrInvalid, c.Type, op.Verb())
@@ -139,31 +151,41 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops [
 		if inv, ok := op.(semantic.Invalidate); ok && !slices.Contains(correctionKinds[c.Type], inv.Kind) {
 			return fmt.Errorf("op %d: %w: a %s correction does not invalidate a %s", i+1, semantic.ErrInvalid, c.Type, inv.Kind)
 		}
-		if !slices.Contains(named(op), c.Target) {
+		if !slices.ContainsFunc(named(op), func(ref Ref) bool { return slices.Contains(about, ref) }) {
 			return fmt.Errorf("op %d (%s): %w: it names nothing of %s %s, which the correction corrects", i+1, op.Verb(), semantic.ErrInvalid, c.Target.Kind, c.Target.ID)
 		}
 	}
-	if c.Revokes == "" {
-		return nil
-	}
+	return nil
+}
+
+// takenBack returns what the correction c takes back changed, its own
+// changes and its target's recheck, not what it reopened downstream; and
+// reports, as an error, whether it may be taken back: a correction in
+// effect, of the same target, not taken back already.
+func (c *Corrected) takenBack(r Reader) ([]Change, error) {
 	revoked, err := r.Requests(RequestFilter{ID: c.Revokes})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(revoked) == 0 || revoked[0].Correction == nil || revoked[0].Status != Committed {
-		return fmt.Errorf("%w: %s is no correction in effect, to take back", semantic.ErrInvalid, c.Revokes)
+		return nil, fmt.Errorf("%w: %s is no correction in effect, to take back", semantic.ErrInvalid, c.Revokes)
 	}
 	if was := revoked[0].Correction.Target; was != c.Target {
-		return fmt.Errorf("%w: correction %s corrected %s %s, not %s %s", semantic.ErrInvalid, c.Revokes, was.Kind, was.ID, c.Target.Kind, c.Target.ID)
+		return nil, fmt.Errorf("%w: correction %s corrected %s %s, not %s %s", semantic.ErrInvalid, c.Revokes, was.Kind, was.ID, c.Target.Kind, c.Target.ID)
 	}
 	by, err := revocations(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if by[c.Revokes] != "" {
-		return fmt.Errorf("%w: correction %s was taken back by %s already", semantic.ErrInvalid, c.Revokes, by[c.Revokes])
+		return nil, fmt.Errorf("%w: correction %s was taken back by %s already", semantic.ErrInvalid, c.Revokes, by[c.Revokes])
 	}
-	return nil
+	changes, err := r.Changes(ChangeFilter{Request: c.Revokes})
+	if err != nil {
+		return nil, err
+	}
+	recheck := semantic.RecheckID(c.Target.Kind, c.Target.ID)
+	return slices.DeleteFunc(changes, func(ch Change) bool { return ch.Kind == semantic.KindRecheck && ch.Object != recheck }), nil
 }
 
 // revocations returns the corrections taken back, each with the correction
@@ -199,24 +221,23 @@ func (c *Corrected) reached(r Reader) error {
 }
 
 // undoes reports, as an error, whether a request taking back a correction
-// leaves what the correction changed of its target (the object itself, or
-// its recheck) as the correction left it: one that does takes nothing back.
-// What another request undid already is taken back.
+// leaves everything that correction changed as it left it: taking it back
+// changes back at least something it changed, a field of an object it
+// changed. What another request undid already is taken back.
 func (c *Corrected) undoes(r Reader) error {
 	if c == nil || c.Revokes == "" {
 		return nil
 	}
-	left, err := r.Changes(ChangeFilter{Request: c.Revokes})
+	changes, err := r.Changes(ChangeFilter{Request: c.Revokes})
 	if err != nil {
 		return err
 	}
-	recheck := Ref{semantic.KindRecheck, semantic.RecheckID(c.Target.Kind, c.Target.ID)}
-	for _, ch := range left {
-		ref := Ref{ch.Kind, ch.Object}
-		if ref != c.Target && ref != recheck {
-			continue
+	recheck := semantic.RecheckID(c.Target.Kind, c.Target.ID)
+	for _, ch := range changes {
+		if ch.Kind == semantic.KindRecheck && ch.Object != recheck {
+			continue // reopened downstream, not what it changed
 		}
-		now, err := load(r, ref)
+		now, err := load(r, Ref{ch.Kind, ch.Object})
 		if err != nil {
 			return err
 		}
@@ -224,11 +245,22 @@ func (c *Corrected) undoes(r Reader) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(content(ch.Kind, data), content(ch.Kind, ch.After)) {
-			return nil
+		var before, after, current map[string]json.RawMessage
+		if ch.Before != nil {
+			if err := json.Unmarshal(content(ch.Kind, ch.Before), &before); err != nil {
+				return err
+			}
+		}
+		if err := errors.Join(json.Unmarshal(content(ch.Kind, ch.After), &after), json.Unmarshal(content(ch.Kind, data), &current)); err != nil {
+			return err
+		}
+		for field, value := range after {
+			if !bytes.Equal(before[field], value) && !bytes.Equal(current[field], value) {
+				return nil
+			}
 		}
 	}
-	return fmt.Errorf("%w: correction %s left %s %s as it is: taking it back changes it back", semantic.ErrInvalid, c.Revokes, c.Target.Kind, c.Target.ID)
+	return fmt.Errorf("%w: correction %s is left as it made it: taking it back changes back something it changed", semantic.ErrInvalid, c.Revokes)
 }
 
 // named returns the objects op names: what it changes, and what it changes
