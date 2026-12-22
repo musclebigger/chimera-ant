@@ -542,6 +542,27 @@ func TestARuleOfAConceptKeepsItsMembersApartAnywhere(t *testing.T) {
 	}
 }
 
+// TestARuleKeepsNodesApartDownTheirMerges: a rule applying to a node one of
+// them is merged into refuses their merge into a node it does not apply to,
+// made for it.
+func TestARuleKeepsNodesApartDownTheirMerges(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.AddNode{ID: "K", Domain: "D-pay", Kind: semantic.Entity, Statement: "k", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.ClassifyNode{Node: "K", Concept: "C-merchant"},
+		semantic.MergeNodes{Into: "K", Nodes: []string{"N1"}})
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-k"}}, "two merchants",
+		semantic.SetRule{ID: "RULE-k", Statement: "N1 and N2 are two merchants", Scope: semantic.RuleScope{Concept: "C-merchant"}, Apart: []string{"N1", "N2"}})
+	must(t, err)
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "K", Nodes: []string{"N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N2 merged into K, a merchant: %v", err)
+	}
+	if err := try(t, rt, agents, semantic.AddNode{ID: "L", Domain: "D-pay", Kind: semantic.Entity, Statement: "l", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.MergeNodes{Into: "L", Nodes: []string{"K", "N2"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("K and N2 merged into L, of no concept: %v", err)
+	}
+}
+
 // TestARevocationIsNotARecheckReopened: a correction that only reopened the
 // recheck of what another corrected, linking more evidence, takes nothing
 // back.

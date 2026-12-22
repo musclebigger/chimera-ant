@@ -579,36 +579,42 @@ func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
 	}
 	touched := map[string]bool{}
 	for _, id := range merged {
-		root, err := canonicalOf(r, id)
+		chain, err := chainOf(r, id)
 		if err != nil {
 			return err
 		}
-		touched[root] = true
+		touched[chain[len(chain)-1]] = true
 	}
 	rules, err := r.Rules()
 	if err != nil {
 		return err
 	}
 	for _, rule := range rules {
-		canonical := map[string]string{}
+		type kept struct {
+			id    string
+			chain []string
+		}
+		canonical := map[string]kept{}
 		for _, id := range rule.Apart {
-			root, err := canonicalOf(r, id)
+			chain, err := chainOf(r, id)
 			if err != nil {
 				return err
 			}
-			other, ok := canonical[root]
-			canonical[root] = id
+			root := chain[len(chain)-1]
+			first, ok := canonical[root]
+			canonical[root] = kept{id, chain}
 			if !ok || !set[rule.ID] && !touched[root] {
 				continue
 			}
+			other := first.id
 			// Merging is the consolidation task: the rule keeps them apart
 			// where it applies to consolidating what they are one in; one the
 			// request sets, whatever version it applies from.
-			// It applies where it applies to the node they are one in, or
-			// to either of them: a node made to merge them into may be of
-			// no concept.
+			// It applies where it applies to any node down either one's
+			// merges, to the node they are one in: a node made to merge them
+			// into may be of no concept, and so may one merged into it.
 			applies := false
-			for _, n := range []string{root, other, id} {
+			for _, n := range slices.Concat(first.chain, chain) {
 				if applies, err = appliesTo(r, rule, n, v, set[rule.ID]); err != nil {
 					return err
 				} else if applies {
@@ -638,22 +644,24 @@ func appliesTo(r Reader, rule *semantic.Rule, node string, v Version, set bool) 
 	return rule.Applies(semantic.RuleScope{Domain: n.Domain, Concept: n.Concept, Task: "consolidate", From: at}), nil
 }
 
-// canonicalOf returns the node a node is merged into, down the chain, or the
-// node itself.
-func canonicalOf(r Reader, id string) (string, error) {
+// chainOf returns the nodes down a node's merges: the node, each it is
+// merged into, and last the one it is one in.
+func chainOf(r Reader, id string) ([]string, error) {
+	var chain []string
 	for seen := map[string]bool{}; !seen[id]; {
 		seen[id] = true
+		chain = append(chain, id)
 		n, err := r.Node(id)
 		if errors.Is(err, semantic.ErrNotFound) {
-			return id, nil
+			return chain, nil
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if n.MergedInto == "" {
-			return id, nil
+			return chain, nil
 		}
 		id = n.MergedInto
 	}
-	return id, nil
+	return chain, nil
 }
