@@ -137,7 +137,7 @@ func requestFacts(requests []*Request) []RequestFacts {
 				c.NoOp++
 			case Rejected:
 				c.Rejected++
-				if q.Conflicted {
+				if q.conflicting() {
 					c.Conflicted++
 				}
 			case Failed:
