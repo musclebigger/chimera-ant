@@ -23,8 +23,10 @@ type builds struct {
 	problems []string
 	stall    bool // the database stalls: reads wait until ctx is done
 	// onScope and onUsable, if set, are called as the scope is read and as
-	// the layer is judged.
+	// the layer is judged; onSaved, once a build is kept, its error
+	// answering the save, as when the answer is lost.
 	onScope, onUsable func()
+	onSaved           func(Build) error
 }
 
 func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
@@ -60,6 +62,9 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	}
 	s.kept[b.Evaluation] = b
 	s.saves++
+	if s.onSaved != nil {
+		return s.onSaved(b)
+	}
 	return nil
 }
 
@@ -376,6 +381,58 @@ func TestAnAttemptIsKeptOnlyByWhoeverRunsIt(t *testing.T) {
 	}
 	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); !kept.Released() {
 		t.Errorf("kept %+v: want it released", kept)
+	}
+}
+
+// TestABuildCancelledAsItsAttemptIsKeptIsKeptFailed: an attempt kept as
+// its caller cancels, the answer lost, is ended as cancelled before its run
+// began, not left building for a later advance to run.
+func TestABuildCancelledAsItsAttemptIsKeptIsKeptFailed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &space{}
+	bs := &builds{work: map[string]bool{"T1": true}}
+	bs.onSaved = func(b Build) error {
+		if b.State != BuildRunning {
+			return nil
+		}
+		cancel()
+		return context.Canceled
+	}
+	g := &Gate{Runner: newRunner(&knowledge{}, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], "before it began") || len(s.scopes) != 0 {
+		t.Errorf("cancelled as its attempt was kept: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
+		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestAnAttemptEndedMeanwhileIsNotTakenUp: an advance that found the build
+// building, then the attempt ended by another before it took it up, leaves
+// it as it ended, and runs nothing.
+func TestAnAttemptEndedMeanwhileIsNotTakenUp(t *testing.T) {
+	ctx := context.Background()
+	s := &space{}
+	bs := &builds{work: map[string]bool{"T1": true}}
+	g := &Gate{Runner: newRunner(&knowledge{}, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _, _ := bs.LoadBuild(ctx, "E1")
+	must(t, g.attempt(ctx, &b))
+	found := b // building, as an advance found it
+	ended := b
+	ended.State, ended.Problems = BuildFailed, []string{"the run was cancelled before it began"}
+	must(t, g.keep(ctx, &ended))
+
+	got, err := g.takeUp(ctx, found)
+	if err != nil || got.State != BuildFailed || len(s.scopes) != 0 {
+		t.Errorf("taking up an attempt ended meanwhile: %+v, %v; the space was given %v", got, err, s.scopes)
 	}
 }
 

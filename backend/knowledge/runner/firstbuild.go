@@ -153,7 +153,7 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 		}
 		switch b.State {
 		case BuildRunning:
-			return g.build(ctx, b)
+			return g.takeUp(ctx, b)
 		case BuildWaiting:
 			unkept, err := g.unkept(ctx, b.Tasks)
 			if err != nil {
@@ -166,12 +166,9 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 				}
 				return b, nil
 			}
-			if err := g.attempt(ctx, &b); errors.Is(err, ErrStaleBuild) {
-				continue
-			} else if err != nil {
-				return b, err
+			if built, err := g.next(ctx, b); !errors.Is(err, ErrStaleBuild) {
+				return built, err
 			}
-			return g.build(ctx, b)
 		default:
 			return b, nil
 		}
@@ -187,10 +184,7 @@ func (g *Gate) Retry(ctx context.Context, evaluation string) (Build, error) {
 	if b.State != BuildFailed {
 		return b, fmt.Errorf("runner: the first build of %s is %s, not failed", evaluation, b.State)
 	}
-	if err := g.attempt(ctx, &b); err != nil {
-		return b, err
-	}
-	return g.build(ctx, b)
+	return g.next(ctx, b)
 }
 
 func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
@@ -201,21 +195,65 @@ func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
 	return b, err
 }
 
-// attempt makes b the next attempt at the build, and keeps it.
-func (g *Gate) attempt(ctx context.Context, b *Build) error {
-	b.State, b.Attempt, b.Problems = BuildRunning, b.Attempt+1, nil
-	b.Run = fmt.Sprintf("first-build/%s/%d", b.Evaluation, b.Attempt)
-	return g.keep(ctx, b)
+// An attempt's run is claimed in the Runner from before the attempt is kept,
+// or taken up, until how it ended is kept: an attempt being made or going on
+// here is left to whoever makes it, and only it runs and ends it.
+
+// next makes b's next attempt and builds it. Kept though its keeping failed
+// for ctx done, as the answer to a write made may be lost, it is ended as an
+// attempt cancelled.
+func (g *Gate) next(ctx context.Context, b Build) (Build, error) {
+	run := attemptRun(b.Evaluation, b.Attempt+1)
+	if !g.Runner.claim(run) {
+		return b, nil
+	}
+	defer g.Runner.release(run)
+	at := b
+	err := g.attempt(ctx, &at)
+	if err != nil && !errors.Is(err, ErrStaleBuild) && ctx.Err() != nil {
+		kept, loadErr := g.load(context.WithoutCancel(ctx), b.Evaluation)
+		if loadErr == nil && kept.Run == run && kept.State == BuildRunning {
+			at, err = kept, nil
+		}
+	}
+	if err != nil {
+		return b, err
+	}
+	return g.build(ctx, at)
 }
 
-// build runs b's attempt, or takes it up, and keeps how it ended. The
-// attempt's run is claimed in the Runner from first to last: an attempt going
-// on here is left to whoever runs it, and only it keeps how it ended.
-func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
+// takeUp takes up b's attempt, found building with no run going on, as left
+// by a restart: if it is still as kept, not ended meanwhile.
+func (g *Gate) takeUp(ctx context.Context, b Build) (Build, error) {
 	if !g.Runner.claim(b.Run) {
 		return b, nil
 	}
 	defer g.Runner.release(b.Run)
+	kept, err := g.load(context.WithoutCancel(ctx), b.Evaluation)
+	if err != nil {
+		return b, err
+	}
+	if kept.Revision != b.Revision {
+		return kept, nil
+	}
+	return g.build(ctx, b)
+}
+
+// attempt makes b the next attempt at the build, and keeps it.
+func (g *Gate) attempt(ctx context.Context, b *Build) error {
+	b.State, b.Attempt, b.Problems = BuildRunning, b.Attempt+1, nil
+	b.Run = attemptRun(b.Evaluation, b.Attempt)
+	return g.keep(ctx, b)
+}
+
+// attemptRun names the Semantic Run of an attempt at an Evaluation's first
+// build.
+func attemptRun(evaluation string, attempt int) string {
+	return fmt.Sprintf("first-build/%s/%d", evaluation, attempt)
+}
+
+// build runs b's attempt, claimed, and keeps how it ended.
+func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 	run, err := g.run(ctx, b)
 	if err != nil && ctx.Err() == nil {
 		// It stays building: advancing it again takes it up.
