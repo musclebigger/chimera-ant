@@ -333,6 +333,12 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if err := req.Correction.check(tx, caller, req.Ops); err != nil {
 		return nil, err
 	}
+	if err := alone(req.Ops); err != nil {
+		return nil, err
+	}
+	if err := judgedSince(tx, req.Base, req.Ops); err != nil {
+		return nil, err
+	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
 	ontology := map[Ref]bool{}
 	for i, op := range req.Ops {
