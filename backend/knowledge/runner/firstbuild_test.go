@@ -343,23 +343,34 @@ func TestABuildCancelledAsItsRunIsKeptIsKeptFailed(t *testing.T) {
 }
 
 // TestABuildCancelledAsItsScopeIsReadIsKeptFailed: a build whose caller
-// cancels as the first round's candidates are read never ran, and is kept
-// failed, to be tried again.
+// cancels as the first round's candidates are read is kept failed, to be
+// tried again, its run ended as cancelled at a generation of its own: what an
+// earlier start of it may yet write, late, is stale.
 func TestABuildCancelledAsItsScopeIsReadIsKeptFailed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &space{}
+	k := &knowledge{}
 	bs := &builds{work: map[string]bool{"T1": true}, onScope: cancel}
-	g := &Gate{Runner: newRunner(&knowledge{}, s), Builds: bs}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
 	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
 		t.Fatal(err)
 	}
+	// An earlier start of the attempt's run began it, and its first save
+	// is yet to be written.
+	gen, err := k.Begin(ctx, "first-build/E1/1")
+	must(t, err)
+	late := RunRecord{ID: "first-build/E1/1", Generation: gen, Revision: 1, Budget: budget, Started: t0, State: Running,
+		Layers: []Layer{{Number: 1, Scope: scope(item("T1/c1", "new"))}}}
 	b, err := g.Advance(ctx, "E1")
 	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], "before it began") || len(s.scopes) != 0 {
 		t.Errorf("cancelled as its scope was read: %+v, %v; the space was given %v", b, err, s.scopes)
 	}
 	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
 		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+	if err := k.SaveRun(context.Background(), late); !errors.Is(err, ErrStaleRecord) {
+		t.Errorf("the earlier start's record written late: %v", err)
 	}
 }
 

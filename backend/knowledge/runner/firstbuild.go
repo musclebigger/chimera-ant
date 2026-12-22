@@ -294,19 +294,19 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 		// Cancelled: the run is as it is kept. One left running is ended
 		// as abandoned, as after a restart, not run again; one never kept
 		// never ran.
-		const never = "the run was cancelled before it began"
 		var kept bool
 		if run, kept, err = g.Runner.takeUp(ctx, b.Run); err != nil {
 			return b, err
 		}
-		switch {
-		case !kept && scope.empty():
-			// Cancelled before it was given anything, it was never kept.
-			return g.finish(ctx, b, judged{problems: []string{never}})
-		case !kept:
-			// Its start may yet keep it, late: ended at a generation of
-			// its own, that is stale.
-			if run, err = g.Runner.fenceOff(ctx, b.Run, scope, never); err != nil {
+		if !kept {
+			// A start of it, this one or one before, may yet keep it, late:
+			// ended at a generation of its own, that is stale.
+			if scope.empty() {
+				if scope, err = g.firstScope(ctx, b.Tasks); err != nil {
+					return b, err
+				}
+			}
+			if run, err = g.Runner.fenceOff(ctx, b.Run, scope, "the run was cancelled before it began"); err != nil {
 				return b, err
 			}
 		}
