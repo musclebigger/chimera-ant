@@ -624,9 +624,16 @@ func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
 		"an index coming to cover C-count":                  semantic.ScopeIndex{Index: "X1", Scope: "payments", Concepts: []string{"C-count"}},
 		"a concept saying its members take part in RT-paid": semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "x", Relations: []string{"RT-paid"}},
 		"a relation of RT-old, deprecated since":            semantic.Relate{ID: "R4", Type: "RT-old", From: "N4", To: "N3"},
+		"a reuse of C-count":                                semantic.ReuseConcept{Concept: "C-count", Term: "payment count"},
 	} {
 		if err := at(op); !errors.Is(err, runtime.ErrConflict) {
 			t.Errorf("%s, revised since the base: %v", name, err)
 		}
+	}
+	// N2, a member of C-count revised since, classified under another
+	// concept since: a relation from it judged it as it was.
+	apply(t, rt, agents, semantic.ClassifyNode{Node: "N2", Concept: "C-club"})
+	if err := at(semantic.Relate{ID: "R5", Type: "RT-about", From: "N2", To: "N4"}); !errors.Is(err, runtime.ErrConflict) {
+		t.Errorf("a relation from N2, classified otherwise since the base: %v", err)
 	}
 }

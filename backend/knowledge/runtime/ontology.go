@@ -447,8 +447,9 @@ func alone(ops []semantic.Op) error {
 
 // judgedSince reports, as an error wrapping ErrConflict, whether a concept
 // or a relation type ops judge by changed what it means after base: the
-// concept a node is classified under; a relation's type, and the concepts of
-// its ends, whose members take part in the relations they allow; the concepts
+// concept a node is classified under; a concept reused; a relation's type,
+// and the concepts of its ends, whose members take part in the relations they
+// allow, and under which the ends were when it was judged; the concepts
 // an index covers; the relation types a concept says its members take part
 // in; what replaces one deprecated. The judgment was made on what it no
 // longer is, and is told so before anything else it now trips; one made,
@@ -472,12 +473,17 @@ func judgedSince(r Reader, base Version, ops []semantic.Op) error {
 				n, err := r.Node(end)
 				switch {
 				case IsNotFound(err):
+					continue
 				case err != nil:
 					return err
-				default:
-					add(semantic.KindConcept, n.Concept)
+				}
+				add(semantic.KindConcept, n.Concept)
+				if err := classifiedSince(r, base, end); err != nil {
+					return err
 				}
 			}
+		case semantic.ReuseConcept:
+			add(semantic.KindConcept, o.Concept)
 		case semantic.CreateIndex:
 			add(semantic.KindConcept, o.Concepts...)
 		case semantic.ScopeIndex:
@@ -500,6 +506,32 @@ func judgedSince(r Reader, base Version, ops []semantic.Op) error {
 		if i := slices.IndexFunc(later, changed); i >= 0 {
 			return fmt.Errorf("%w: %s %s, which the request judges by, changed what it means by version %d, after base version %d",
 				ErrConflict, ref.Kind, ref.ID, later[i].Version, base)
+		}
+	}
+	return nil
+}
+
+// classifiedSince reports, as an error wrapping ErrConflict, whether the
+// node came under another concept after base: what is judged of it as a
+// member of the concept it was under no longer holds of it.
+func classifiedSince(r Reader, base Version, node string) error {
+	later, err := r.Changes(ChangeFilter{Since: base, Kind: semantic.KindNode, Object: node})
+	if err != nil {
+		return err
+	}
+	for _, c := range later {
+		var before, after struct{ Concept string }
+		if c.Before != nil {
+			if err := json.Unmarshal(c.Before, &before); err != nil {
+				return err
+			}
+		}
+		if err := json.Unmarshal(c.After, &after); err != nil {
+			return err
+		}
+		if c.Type != Created && before.Concept != after.Concept {
+			return fmt.Errorf("%w: node %s, which the request judges by, came under concept %q by version %d, after base version %d",
+				ErrConflict, node, after.Concept, c.Version, base)
 		}
 	}
 	return nil
