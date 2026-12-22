@@ -64,4 +64,7 @@ func TestEveryOperationDecodesAsLogged(t *testing.T) {
 	if _, err := semantic.Decode("merge nodes", []byte(`{"Nodes": "N1"}`)); !errors.Is(err, semantic.ErrInvalid) {
 		t.Errorf("fields of another shape: %v", err)
 	}
+	if _, err := semantic.Decode("merge nodes", []byte(`{"Unrelated": true}`)); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a field of no operation: %v", err)
+	}
 }

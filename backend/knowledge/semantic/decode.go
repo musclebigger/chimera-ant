@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -40,13 +41,15 @@ var decoders = map[string]func(json.RawMessage) (Op, error){
 
 func decode[T Op](data json.RawMessage) (Op, error) {
 	var op T
-	err := json.Unmarshal(data, &op)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&op)
 	return op, err
 }
 
 // Decode returns the operation verb names, of the fields data holds, as an
 // operation is logged; it fails with an error wrapping ErrInvalid for a verb
-// no operation has, or fields that are not its.
+// no operation has, or fields that are not its, of another shape or of none.
 func Decode(verb string, data json.RawMessage) (Op, error) {
 	d, ok := decoders[verb]
 	if !ok {

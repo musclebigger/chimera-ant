@@ -572,3 +572,26 @@ func TestARevocationIsJudgedByWhatTheCorrectionItselfChanged(t *testing.T) {
 		t.Errorf("a relation taking back the merge of N1 into N2, which stands: %v", err)
 	}
 }
+
+// TestACorrectionIsRecordedOnceAtItsVersion: a correction changing nothing
+// is recorded at the version it was taken at; one invalidating a relation
+// that carried a change rechecks what it carried once.
+func TestACorrectionIsRecordedOnceAtItsVersion(t *testing.T) {
+	rt := layered(t)
+	n1 := runtime.Ref{Kind: semantic.KindNode, ID: "N1"}
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1}, "already unverified",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := rt.Corrections(ctx, runtime.CorrectionFilter{Status: runtime.CorrectionUnchanged})
+	must(t, err)
+	if len(records) != 1 || records[0].Result != current(t, rt) {
+		t.Errorf("an unchanged correction %+v: want it at version %d", records, current(t, rt))
+	}
+	_, err = correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRelationship, Target: runtime.Ref{Kind: semantic.KindRelation, ID: "R2"}}, "N5 defines nothing of N2",
+		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R2", Reason: "not so"})
+	must(t, err)
+	if n2 := rechecks(t, rt)["node:N2"]; n2 == nil || n2.Impacts != 1 || len(n2.Causes) != 1 {
+		t.Errorf("N2's recheck %+v: want it opened once, by the correction", n2)
+	}
+}

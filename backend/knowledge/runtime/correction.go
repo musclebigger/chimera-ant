@@ -385,6 +385,13 @@ func correctionImpact(tx Tx, c *Corrected, ops []semantic.Op, changes []Change, 
 		return err
 	}
 	all = append(unnamed, all...)
+	// What the correction's operations rechecked already, as invalidating a
+	// relation that carried a change does, is rechecked once.
+	all = slices.DeleteFunc(all, func(a Affected) bool {
+		return slices.ContainsFunc(changes, func(ch Change) bool {
+			return ch.Kind == semantic.KindRecheck && ch.Object == semantic.RecheckID(a.Ref.Kind, a.Ref.ID)
+		})
+	})
 	return reopen(tx, all, fmt.Sprintf("a %s correction of %s %s", c.Type, c.Target.Kind, c.Target.ID), at)
 }
 
@@ -466,12 +473,15 @@ func (rt *Runtime) Corrections(ctx context.Context, f CorrectionFilter) ([]Corre
 			if c := q.Correction; c != nil {
 				rec.Type, rec.Target, rec.Revokes = c.Type, c.Target, c.Revokes
 			}
-			if q.Status == Committed {
+			switch q.Status {
+			case Committed:
 				rec.Result = q.Version
 				if rec.Changes, err = r.Changes(ChangeFilter{Request: q.ID}); err != nil {
 					return err
 				}
-			} else {
+			case NoOp:
+				rec.Result = q.Version // taken, at the version then current
+			default:
 				rec.Detail = q.Result
 			}
 			if f.Status == "" || f.Status == rec.Status {
