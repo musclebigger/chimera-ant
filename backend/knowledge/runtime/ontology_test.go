@@ -360,25 +360,35 @@ func TestARelationBreakingItsConceptsIsNotFoundToHold(t *testing.T) {
 		semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.Invalid})
 }
 
-// TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused: a node
-// is not left classified under a concept the same request deprecated.
-func TestAClassificationUnderAConceptDeprecatedInTheRequestIsRefused(t *testing.T) {
+// TestAClassificationUnderADeprecatedConceptIsRefused: a node is not
+// classified under a deprecated concept, nor in the request deprecating it,
+// which takes nothing but the ontology.
+func TestAClassificationUnderADeprecatedConceptIsRefused(t *testing.T) {
 	rt := drafted(t)
 	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
-	if err := try(t, rt, person, semantic.ClassifyNode{Node: "N3", Concept: "C-count"},
-		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
-		t.Errorf("N3 classified under C-count, deprecated in the same request: %v", err)
+	deprecated := semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}
+	if err := try(t, rt, person, semantic.ClassifyNode{Node: "N3", Concept: "C-count"}, deprecated); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("N3 classified under C-count in the request deprecating it: %v", err)
+	}
+	apply(t, rt, person, deprecated)
+	if err := try(t, rt, person, semantic.ClassifyNode{Node: "N3", Concept: "C-count"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N3 classified under C-count, deprecated: %v", err)
 	}
 }
 
-// TestAnIndexNewlyCoveringAConceptDeprecatedInTheRequestIsRefused: an index
-// does not come to cover a concept the same request deprecated; one it
-// covered before stays covered.
-func TestAnIndexNewlyCoveringAConceptDeprecatedInTheRequestIsRefused(t *testing.T) {
+// TestAnIndexNewlyCoveringADeprecatedConceptIsRefused: an index does not
+// come to cover a deprecated concept, nor in the request deprecating it; one
+// it covered before stays covered.
+func TestAnIndexNewlyCoveringADeprecatedConceptIsRefused(t *testing.T) {
 	rt := drafted(t)
 	if err := try(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants", Concepts: []string{"C-merchant"}},
-		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
-		t.Errorf("X1 covering C-merchant, deprecated in the same request: %v", err)
+		semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("X1 covering C-merchant in the request deprecating it: %v", err)
+	}
+	apply(t, rt, agents, semantic.CreateIndex{ID: "X2", Domain: "D-pay", Scope: "counts"})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"})
+	if err := try(t, rt, agents, semantic.ScopeIndex{Index: "X2", Scope: "counts", Concepts: []string{"C-count"}}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("X2 coming to cover C-count, deprecated: %v", err)
 	}
 	apply(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants", Concepts: []string{"C-merchant"}})
 	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-merchant", Reason: "x"})
@@ -415,11 +425,11 @@ func TestAnOntologyObjectChangesOnceARequest(t *testing.T) {
 
 // TestAnOntologyChangeOfMeaningGoesAlone: a request that changes what the
 // ontology means, a concept or a relation type revised, deprecated or
-// invalidated, takes no source notice and no recheck resolution, which would
-// be judged, in order, against an ontology the request does not leave: a
-// resolution undone by the revision's impact, a source change carried, or
-// not, by a relation type as it was before or after. They go in the requests
-// before or after it.
+// invalidated, takes nothing but the ontology: anything else would be
+// judged, in order, against an ontology the request does not leave, as a
+// resolution undone by the revision's impact, or a source change carried,
+// or not, by a relation type as it was before or after. It goes in the
+// requests before or after.
 func TestAnOntologyChangeOfMeaningGoesAlone(t *testing.T) {
 	rt := drafted(t)
 	notice := semantic.UpdateSource{Source: "payments", Version: "v9"}
@@ -427,10 +437,11 @@ func TestAnOntologyChangeOfMeaningGoesAlone(t *testing.T) {
 	stopped := semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"}
 	revised := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, by day"}
 	for name, ops := range map[string][]semantic.Op{
-		"a notice, then a relation type revised": {notice, stopped},
-		"a relation type revised, then a notice": {stopped, notice},
-		"a concept revised, then a resolution":   {revised, resolved},
-		"a concept deprecated, with a notice":    {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}, notice},
+		"a notice, then a relation type revised":   {notice, stopped},
+		"a relation type revised, then a notice":   {stopped, notice},
+		"a concept revised, then a resolution":     {revised, resolved},
+		"a concept deprecated, with a notice":      {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}, notice},
+		"a concept revised, with a classification": {revised, semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"}},
 	} {
 		if err := try(t, rt, person, ops...); !errors.Is(err, semantic.ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
@@ -470,7 +481,7 @@ func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := try(t, rt, agents, semantic.Relate{ID: "R4", Type: "RT-new", From: "N4", To: "N3"},
-		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrState) {
+		semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-new", Reason: "x"}); !errors.Is(err, semantic.ErrInvalid) {
 		t.Errorf("a relation of a type deprecated within the request: %v", err)
 	}
 }
@@ -543,47 +554,34 @@ func TestAnOntologyObjectRevisedIsNotInvalidatedInTheSameRequest(t *testing.T) {
 	}
 }
 
-// TestARelationInvalidatedAsItsTypeStopsPropagatingRechecksWhatItCarried:
-// what a relation carried a change to before its type stopped propagating
-// is rechecked though the same request invalidated the relation.
-func TestARelationInvalidatedAsItsTypeStopsPropagatingRechecksWhatItCarried(t *testing.T) {
-	rt := drafted(t)
-	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
-	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
-		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
-	apply(t, rt, person, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"},
-		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
-	if open := rechecks(t, rt); open["node:N1"] == nil {
-		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
-	}
-}
-
-// TestARelationInvalidatedAsItsPropagatingTypeIsRevisedRechecksWhatItCarried:
-// what a relation of a propagating type carried a change to is rechecked
-// when the type is revised and the relation invalidated in one request.
-func TestARelationInvalidatedAsItsPropagatingTypeIsRevisedRechecksWhatItCarried(t *testing.T) {
-	rt := drafted(t)
-	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
-	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
-		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
-	apply(t, rt, person, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact stated about an entity", Propagates: true},
-		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
-	if open := rechecks(t, rt); open["node:N1"] == nil {
-		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
-	}
-}
-
 // TestARelationInvalidatedRechecksWhatItCarriedAChangeTo: invalidating a
 // relation of a type that propagates takes away what its To rested on: the
-// To, and what rests on it, are rechecked, whatever else the request did.
+// To, and what rests on it, are rechecked; a type that stops propagating
+// rechecks what its relations carried. A request does not do both, as the
+// order of the two would decide what is rechecked.
 func TestARelationInvalidatedRechecksWhatItCarriedAChangeTo(t *testing.T) {
 	rt := drafted(t)
 	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
-	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
-		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds})
-	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, counted"},
-		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"})
+	held := []semantic.Op{semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds},
+		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N1", Outcome: semantic.StillHolds}}
+	apply(t, rt, agents, held...)
+	stopped := semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"}
+	invalidated := semantic.Invalidate{Kind: semantic.KindRelation, ID: "R1", Reason: "not about it"}
+	for name, ops := range map[string][]semantic.Op{"stopped, then invalidated": {stopped, invalidated}, "invalidated, then stopped": {invalidated, stopped}} {
+		if err := try(t, rt, person, ops...); !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("%s in one request: %v", name, err)
+		}
+	}
+	apply(t, rt, person, invalidated)
 	if open := rechecks(t, rt); open["node:N1"] == nil {
 		t.Errorf("rechecks %v: want N1, which R1 carried a change to", sortedKeys(open))
+	}
+
+	rt = drafted(t)
+	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity", Propagates: true})
+	apply(t, rt, agents, held...)
+	apply(t, rt, person, stopped)
+	if open := rechecks(t, rt); open["node:N1"] == nil {
+		t.Errorf("rechecks %v: want N1, which R1 carried a change to while RT-about propagated", sortedKeys(open))
 	}
 }

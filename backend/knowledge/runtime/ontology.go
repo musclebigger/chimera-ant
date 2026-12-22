@@ -286,8 +286,8 @@ func reviseRelationType(tx Tx, op semantic.ReviseRelationType, at semantic.Stamp
 // ontologyImpact rechecks what the ontology changes a request committed
 // affect, as they are once it settled: what rests on a concept or a relation
 // type revised or deprecated, a relation type's relations, and, of one that
-// propagated, what its relations carried a change to, those the request
-// invalidated too. An alias added changes no meaning, and affects nothing.
+// propagated, what its relations carried a change to. An alias added changes
+// no meaning, and affects nothing.
 func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 	for _, c := range changes {
 		if c.Type == Created || (c.Kind != semantic.KindConcept && c.Kind != semantic.KindRelationType) || !meaningChanged(c) {
@@ -307,7 +307,7 @@ func ontologyImpact(tx Tx, changes []Change, at semantic.Stamp) error {
 			return err
 		}
 		if c.Kind == semantic.KindRelationType && before.Propagates {
-			carried, err := carriedTo(tx, ref, all, changes)
+			carried, err := carriedTo(tx, ref, all)
 			if err != nil {
 				return err
 			}
@@ -354,9 +354,9 @@ func meaningChanged(c Change) bool {
 
 // carriedTo returns what the relations of the relation type ref carried a
 // change to while it propagated, but for what affected holds already: their
-// To nodes, and what rests on them. Its relations are those in effect, and
-// those the request, its changes, invalidated.
-func carriedTo(tx Tx, ref Ref, affected []Affected, changes []Change) ([]Affected, error) {
+// To nodes, and what rests on them. A request changing the type invalidates
+// none of them (alone), so they are the relations in effect.
+func carriedTo(tx Tx, ref Ref, affected []Affected) ([]Affected, error) {
 	seen := map[Ref]bool{ref: true}
 	for _, a := range affected {
 		seen[a.Ref] = true
@@ -364,12 +364,6 @@ func carriedTo(tx Tx, ref Ref, affected []Affected, changes []Change) ([]Affecte
 	refs, err := tx.Referrers(ref.Kind, ref.ID)
 	if err != nil {
 		return nil, err
-	}
-	for _, c := range changes {
-		var rel struct{ Type string }
-		if c.Kind == semantic.KindRelation && c.Type == Invalidated && json.Unmarshal(c.After, &rel) == nil && rel.Type == ref.ID {
-			refs = append(refs, Ref{semantic.KindRelation, c.Object})
-		}
 	}
 	var queue []step
 	for _, x := range refs {
@@ -419,28 +413,34 @@ func ontologyTarget(op semantic.Op) (Ref, bool) {
 
 // alone reports, as an error, whether ops change what the ontology means, a
 // concept or a relation type revised, deprecated or invalidated, along with
-// a source notice or a recheck resolution: what those do depends on the
-// ontology at the point they are applied, and what the change affects is
-// rechecked only once the request settled, so in one request they would be
-// judged against an ontology the request does not leave. They go in the
-// requests before or after it.
+// anything but the ontology. What every other operation does may depend on
+// the ontology at the point it is applied (a relation type propagating or
+// not, when a dependency is walked; a concept's constraints), while what the
+// change affects is rechecked only once the request settled: in one request
+// they would be judged against an ontology the request does not leave. They
+// go in the requests before or after it.
 func alone(ops []semantic.Op) error {
-	meaning, judged := -1, -1
+	meaning, other := -1, -1
 	for i, op := range ops {
 		switch o := op.(type) {
 		case semantic.ReviseConcept, semantic.Deprecate, semantic.ReviseRelationType:
 			meaning = i
+			continue
 		case semantic.Invalidate:
 			if o.Kind == semantic.KindConcept || o.Kind == semantic.KindRelationType {
 				meaning = i
+				continue
 			}
-		case semantic.UpdateSource, semantic.ResolveRecheck:
-			judged = i
+		case semantic.CreateDomain:
+			continue
+		}
+		if _, ok := ontologyTarget(op); !ok {
+			other = i
 		}
 	}
-	if meaning >= 0 && judged >= 0 {
-		return fmt.Errorf("op %d (%s): %w: a request that changes what the ontology means, as op %d (%s) does, takes no source notice or recheck resolution: send it in a request of its own",
-			judged+1, ops[judged].Verb(), semantic.ErrInvalid, meaning+1, ops[meaning].Verb())
+	if meaning >= 0 && other >= 0 {
+		return fmt.Errorf("op %d (%s): %w: a request that changes what the ontology means, as op %d (%s) does, takes nothing but the ontology: send it in a request of its own",
+			other+1, ops[other].Verb(), semantic.ErrInvalid, meaning+1, ops[meaning].Verb())
 	}
 	return nil
 }
