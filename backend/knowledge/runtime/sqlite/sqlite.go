@@ -798,6 +798,17 @@ func (t *txn) Build(evaluation string) (*runner.Build, error) {
 	return b, nil
 }
 
+// BuildFor implements runtime.Reader.
+func (t *txn) BuildFor(task string) (string, error) {
+	var evaluation string
+	err := t.q.QueryRowContext(t.ctx, `SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Tasks')
+		WHERE json_each.value = ?`, task).Scan(&evaluation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: first build waiting for task %s", semantic.ErrNotFound, task)
+	}
+	return evaluation, err
+}
+
 // KeepBuild implements runtime.Tx.
 func (t *txn) KeepBuild(b runner.Build) error {
 	body, err := json.Marshal(b)

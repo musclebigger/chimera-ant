@@ -96,6 +96,8 @@ type Reader interface {
 	Runs(state runner.State) ([]*runner.RunRecord, error)
 	// Build returns the first build kept for the Evaluation.
 	Build(evaluation string) (*runner.Build, error)
+	// BuildFor returns the Evaluation whose first build waits for the task.
+	BuildFor(task string) (string, error)
 }
 
 // Tx reads and writes the objects in a transaction.

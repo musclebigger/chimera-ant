@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // builds is a scripted Knowledge Runtime for the gate: the tasks whose work
@@ -20,6 +21,7 @@ type builds struct {
 	work     map[string]bool
 	version  string
 	problems []string
+	stall    bool // the database stalls: reads wait until ctx is done
 }
 
 func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
@@ -49,7 +51,11 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	return nil
 }
 
-func (s *builds) Unkept(_ context.Context, tasks []string) ([]string, error) {
+func (s *builds) Unkept(ctx context.Context, tasks []string) ([]string, error) {
+	if s.stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(tasks), func(task string) bool { return s.work[task] }), nil
@@ -243,6 +249,24 @@ func TestACancelledFirstBuildIsKeptFailed(t *testing.T) {
 	}
 	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
 		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestTheGateWaitsForKnowledgeRuntimeOnlySoLong: a stalled read of
+// Knowledge Runtime fails the advance within the Runner's CallTimeout,
+// rather than hold it for good.
+func TestTheGateWaitsForKnowledgeRuntimeOnlySoLong(t *testing.T) {
+	ctx := context.Background()
+	bs := &builds{}
+	rn := newRunner(&knowledge{}, &space{})
+	rn.CallTimeout = 20 * time.Millisecond
+	g := &Gate{Runner: rn, Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	bs.stall = true
+	if _, err := g.Advance(ctx, "E1"); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Errorf("a stalled read: %v", err)
 	}
 }
 

@@ -66,7 +66,8 @@ type Builds interface {
 	LoadBuild(ctx context.Context, evaluation string) (Build, bool, error)
 	// SaveBuild keeps b if it is the next revision of the build kept, or
 	// the first of one never kept; otherwise it fails with an error that
-	// wraps ErrStaleBuild.
+	// wraps ErrStaleBuild. The first of one never kept naming a task of
+	// another Evaluation's build fails with an error that wraps ErrTaskTaken.
 	SaveBuild(ctx context.Context, b Build) error
 	// Unkept returns those of the tasks no accepted work of which is kept.
 	Unkept(ctx context.Context, tasks []string) ([]string, error)
@@ -87,6 +88,11 @@ var ErrStaleBuild = errors.New("runner: the build was changed meanwhile")
 // confirmed already, other tasks.
 var ErrOtherTasks = errors.New("runner: the first round was confirmed with other tasks")
 
+// ErrTaskTaken is wrapped by the error of confirming, for a first round,
+// a task another Evaluation's first round dispatched: work is kept by task,
+// so a task is of one Evaluation.
+var ErrTaskTaken = errors.New("runner: the task is of another Evaluation's first round")
+
 // Gate holds an Evaluation's second round until its first build is done.
 type Gate struct {
 	Runner *Runner
@@ -105,14 +111,16 @@ func (g *Gate) now() time.Time {
 // Dispatched records the tasks the first round of the Evaluation actually
 // dispatched, as Task Agents confirm them: the build waits for these, no
 // others; a task's rework is the task. Confirming the same again changes
-// nothing; other tasks are refused with an error that wraps ErrOtherTasks.
+// nothing; other tasks are refused with an error that wraps ErrOtherTasks,
+// and a task another Evaluation's first round dispatched with one that wraps
+// ErrTaskTaken.
 func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string) (Build, error) {
 	tasks = slices.Compact(slices.Sorted(slices.Values(tasks)))
 	if evaluation == "" || len(tasks) == 0 || tasks[0] == "" {
 		return Build{}, errors.New("runner: a first round names its Evaluation and the tasks it dispatched")
 	}
 	for {
-		b, ok, err := g.Builds.LoadBuild(ctx, evaluation)
+		b, ok, err := g.loadBuild(ctx, evaluation)
 		switch {
 		case err != nil:
 			return Build{}, err
@@ -145,7 +153,7 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 		case BuildRunning:
 			return g.build(ctx, b)
 		case BuildWaiting:
-			unkept, err := g.Builds.Unkept(ctx, b.Tasks)
+			unkept, err := g.unkept(ctx, b.Tasks)
 			if err != nil {
 				return b, err
 			}
@@ -184,7 +192,7 @@ func (g *Gate) Retry(ctx context.Context, evaluation string) (Build, error) {
 }
 
 func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
-	b, ok, err := g.Builds.LoadBuild(ctx, evaluation)
+	b, ok, err := g.loadBuild(ctx, evaluation)
 	if err == nil && !ok {
 		err = fmt.Errorf("runner: no first round of %s was dispatched", evaluation)
 	}
@@ -200,7 +208,7 @@ func (g *Gate) attempt(ctx context.Context, b *Build) error {
 
 // build runs b's attempt, or takes it up, and keeps how it ended.
 func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
-	scope, err := g.Builds.FirstScope(ctx, b.Tasks)
+	scope, err := g.firstScope(ctx, b.Tasks)
 	if err != nil {
 		return b, err
 	}
@@ -215,14 +223,7 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 	// The run kept how it ended, whatever stopped it; so is the build, even
 	// when ctx is done, each call within the Runner's CallTimeout.
 	ctx = context.WithoutCancel(ctx)
-	type judged struct {
-		version  string
-		problems []string
-	}
-	j, err := bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (judged, error) {
-		version, problems, err := g.Builds.Usable(ctx, b.Run, b.Tasks)
-		return judged{version, problems}, err
-	})
+	j, err := g.usable(ctx, b)
 	if err != nil {
 		return b, err
 	}
@@ -243,7 +244,47 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 	return b, nil
 }
 
-// keep keeps b as its next revision, within the Runner's CallTimeout.
+// The calls to Knowledge Runtime, each within the Runner's CallTimeout.
+
+func (g *Gate) loadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
+	type found struct {
+		b  Build
+		ok bool
+	}
+	f, err := bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (found, error) {
+		b, ok, err := g.Builds.LoadBuild(ctx, evaluation)
+		return found{b, ok}, err
+	})
+	return f.b, f.ok, err
+}
+
+func (g *Gate) unkept(ctx context.Context, tasks []string) ([]string, error) {
+	return bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) ([]string, error) {
+		return g.Builds.Unkept(ctx, tasks)
+	})
+}
+
+func (g *Gate) firstScope(ctx context.Context, tasks []string) (Scope, error) {
+	return bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (Scope, error) {
+		return g.Builds.FirstScope(ctx, tasks)
+	})
+}
+
+// judged is the version the layer a run left was judged at, and what keeps
+// it from being usable.
+type judged struct {
+	version  string
+	problems []string
+}
+
+func (g *Gate) usable(ctx context.Context, b Build) (judged, error) {
+	return bounded(ctx, g.Runner.callTimeout(), func(ctx context.Context) (judged, error) {
+		version, problems, err := g.Builds.Usable(ctx, b.Run, b.Tasks)
+		return judged{version, problems}, err
+	})
+}
+
+// keep keeps b as its next revision.
 func (g *Gate) keep(ctx context.Context, b *Build) error {
 	b.Revision++
 	b.Updated = g.now()

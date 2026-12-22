@@ -68,6 +68,24 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 		t.Errorf("a usable layer, at %q: %v, %v", version, problems, err)
 	}
 
+	// A candidate is organized while a node made of it stands, itself or
+	// the node it is merged into.
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "build-1", Key: "invalidate", Base: current(t, rt), Reason: "not so", Ops: []semantic.Op{
+		semantic.Invalidate{Kind: semantic.KindNode, ID: "N2", Reason: "not so"},
+	}})
+	must(t, err)
+	if _, problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || len(problems) != 1 || !strings.Contains(problems[0], "c2 of work W1") {
+		t.Errorf("with the node made of W1's c2 invalidated: %v, %v", problems, err)
+	}
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "build-1", Key: "merge", Base: current(t, rt), Reason: "one merchant", Ops: []semantic.Op{
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.MergeNodes{Into: "N1", Nodes: []string{"N4"}},
+	}})
+	must(t, err)
+	if _, problems, err := rt.Usable(ctx, "build-1", []string{"T1"}); err != nil || len(problems) != 0 {
+		t.Errorf("with W1's c2 made a node merged into N1: %v, %v", problems, err)
+	}
+
 	if _, ok, err := rt.LoadBuild(ctx, "E1"); ok || err != nil {
 		t.Fatalf("a build never kept: %v, %v", ok, err)
 	}
@@ -95,4 +113,17 @@ func TestACandidateIsNamedApartFromEveryOther(t *testing.T) {
 	if a == b {
 		t.Errorf("a/b's c and a's b/c both named %q", a)
 	}
+}
+
+// TestATaskIsOfOneFirstRound: a task the first round of one Evaluation
+// dispatched is of no other's: work is kept by task, so another's build would
+// take it for its own.
+func TestATaskIsOfOneFirstRound(t *testing.T) {
+	rt := fixture(t)
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildWaiting, Revision: 1}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T2", "T3"}, State: runner.BuildWaiting, Revision: 1}); !errors.Is(err, runner.ErrTaskTaken) {
+		t.Errorf("E2 dispatching T2, E1's: %v", err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T3"}, State: runner.BuildWaiting, Revision: 1}))
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildRunning, Revision: 2}))
 }

@@ -37,7 +37,9 @@ func (rt *Runtime) LoadBuild(ctx context.Context, evaluation string) (runner.Bui
 
 // SaveBuild keeps b if it is the next revision of the build kept, or the
 // first of one never kept; otherwise it fails with an error that wraps
-// runner.ErrStaleBuild.
+// runner.ErrStaleBuild. The first naming a task of another Evaluation's build
+// fails with an error that wraps runner.ErrTaskTaken: work is kept by task,
+// so the other's work would be taken for its own.
 func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 	if b.Evaluation == "" {
 		return fmt.Errorf("%w: a build names its Evaluation", semantic.ErrInvalid)
@@ -54,8 +56,27 @@ func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 		if b.Revision != kept+1 {
 			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, kept, runner.ErrStaleBuild)
 		}
+		if kept == 0 {
+			if err := ownTasks(tx, b); err != nil {
+				return err
+			}
+		}
 		return tx.KeepBuild(b)
 	})
+}
+
+// ownTasks fails if a task of b is one another Evaluation's build waits for.
+func ownTasks(r Reader, b runner.Build) error {
+	for _, task := range b.Tasks {
+		switch other, err := r.BuildFor(task); {
+		case IsNotFound(err):
+		case err != nil:
+			return err
+		case other != b.Evaluation:
+			return fmt.Errorf("runtime: task %s of %s: dispatched in %s: %w", task, b.Evaluation, other, runner.ErrTaskTaken)
+		}
+	}
+	return nil
 }
 
 // Unkept returns those of the tasks no accepted work of which is kept: work
@@ -101,7 +122,7 @@ func (rt *Runtime) FirstScope(ctx context.Context, tasks []string) (runner.Scope
 // committed, "" if none, and what keeps the layer at that version from being
 // usable to ask of: a version the run committed, with its Diff; a concept in
 // effect; an index organizing the layer; and every candidate of the tasks'
-// work made a node of. What is referred to holds, as every commit checks it.
+// work made a node of that stands, live or merged into one live. What is referred to holds, as every commit checks it.
 // A run that committed nothing is judged on the latest version.
 func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) (string, []string, error) {
 	var problems []string
@@ -148,6 +169,11 @@ func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) (stri
 			if err != nil {
 				return err
 			}
+			if stands, err := stands(snap, n); err != nil {
+				return err
+			} else if !stands {
+				continue
+			}
 			for _, s := range n.Sources {
 				made[s] = true
 			}
@@ -163,6 +189,20 @@ func (rt *Runtime) Usable(ctx context.Context, run string, tasks []string) (stri
 		return "", problems, err
 	}
 	return strconv.FormatInt(int64(at), 10), problems, nil
+}
+
+// stands reports whether the node stands at the snapshot: it is live, or
+// merged into a node that stands, down the chain.
+func stands(snap Snapshot, n *semantic.Node) (bool, error) {
+	for seen := map[string]bool{}; n.MergedInto != "" && !seen[n.ID]; {
+		seen[n.ID] = true
+		next, err := snap.Node(n.MergedInto)
+		if err != nil {
+			return false, err
+		}
+		n = next
+	}
+	return n.Live(), nil
 }
 
 // live reports whether some object of the kind at the snapshot, got by get,
