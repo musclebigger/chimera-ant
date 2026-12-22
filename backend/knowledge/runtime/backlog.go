@@ -36,8 +36,10 @@ var _ runner.Backlog = (*Runtime)(nil)
 type BacklogEntry struct {
 	Kind string
 	Ref  string
-	// Candidate is the candidate a candidate's entry is of.
+	// Candidate is the candidate a candidate's entry is of; Causes, why a
+	// task left is to be done, as the run left it.
 	Candidate semantic.Source
+	Causes    []string
 	State     BacklogState
 	Run       string
 	At        Version
@@ -268,7 +270,7 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			if taken(it) {
 				continue
 			}
-			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), State: BacklogWaiting, At: v}); err != nil {
+			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), Causes: it.Causes, State: BacklogWaiting, At: v}); err != nil {
 				return err
 			}
 		}
@@ -310,7 +312,7 @@ func itemOf(r Reader, e BacklogEntry) (runner.Item, error) {
 		if err := json.Unmarshal([]byte(e.Ref), &it); err != nil {
 			return runner.Item{}, fmt.Errorf("runtime: left %s: %w", e.Ref, err)
 		}
-		return runner.Item{Object: runner.ObjectID(it[0]), Task: it[1], Causes: []string{"left"}}, nil
+		return runner.Item{Object: runner.ObjectID(it[0]), Task: it[1], Causes: e.Causes}, nil
 	}
 	return runner.Item{}, fmt.Errorf("runtime: no %q is taken up from the backlog", e.Kind)
 }

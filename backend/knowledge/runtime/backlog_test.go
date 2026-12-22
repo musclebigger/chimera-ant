@@ -134,15 +134,17 @@ func TestWhatARunLeftWaits(t *testing.T) {
 	rt := fixture(t)
 	run, _, err := rt.Claim(ctx, 1)
 	must(t, err)
-	classify := runner.Item{Object: "N1", Task: "classify", Causes: []string{"c1"}}
+	classify := runner.Item{Object: "N1", Task: "classify", Causes: []string{"signal:unclassified"}}
 	must(t, settled(rt.Settle(ctx, run, runner.Scope{Items: []runner.Item{classify}}, false)))
 	if w, _ := rt.Waiting(ctx); w.New != 2 || w.Changes != 1 {
 		t.Errorf("after %s left N1 to classify %+v", run, w)
 	}
 	next, scope, err := rt.Claim(ctx, 0)
 	must(t, err)
-	if next == run || !slices.ContainsFunc(scope.Items, func(it runner.Item) bool { return it.Object == "N1" && it.Task == "classify" }) {
-		t.Errorf("%s took %+v; want an ID of its own, and N1 to classify", next, scope.Items)
+	if next == run || !slices.ContainsFunc(scope.Items, func(it runner.Item) bool {
+		return it.Object == "N1" && it.Task == "classify" && slices.Equal(it.Causes, classify.Causes)
+	}) {
+		t.Errorf("%s took %+v; want an ID of its own, and N1 to classify for the cause it was left with", next, scope.Items)
 	}
 	held, err := rt.Held(ctx, next)
 	if err != nil || len(held.Items) != len(scope.Items) {

@@ -645,10 +645,17 @@ func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
 	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
 	other.Notify()
 	waitFor(t, other)
-	rn.claimAnswered()
-	if err := <-closed; err != nil || bl.runs != 0 {
-		t.Errorf("closed: %v; %d runs claimed meanwhile, want none", err, bl.runs)
+	bl.mu.Lock()
+	runs := bl.runs
+	bl.mu.Unlock()
+	if runs != 0 {
+		t.Errorf("%d runs claimed as closing waited, want none", runs)
 	}
+	rn.claimAnswered()
+	if err := <-closed; err != nil {
+		t.Errorf("closed: %v", err)
+	}
+	waitFor(t, other) // told once closing was through
 }
 
 // TestARunTakenUpOverAnotherBatchIsNotItsEnd: a run left holding the

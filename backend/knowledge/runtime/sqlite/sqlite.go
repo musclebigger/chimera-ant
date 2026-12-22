@@ -107,8 +107,8 @@ CREATE TABLE IF NOT EXISTS index_concepts (
 CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_generations (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS backlog (
-	kind TEXT NOT NULL, ref TEXT NOT NULL, work TEXT NOT NULL, candidate TEXT NOT NULL, state TEXT NOT NULL, run TEXT NOT NULL,
-	at INTEGER NOT NULL, PRIMARY KEY (kind, ref));
+	kind TEXT NOT NULL, ref TEXT NOT NULL, work TEXT NOT NULL, candidate TEXT NOT NULL, causes TEXT NOT NULL, state TEXT NOT NULL,
+	run TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, ref));
 CREATE INDEX IF NOT EXISTS backlog_by_candidate ON backlog (work, candidate);
 CREATE INDEX IF NOT EXISTS backlog_by_run ON backlog (run, state);
 CREATE TABLE IF NOT EXISTS bypassing (
@@ -899,7 +899,7 @@ func (t *txn) WaitingLeft(limit int) ([]runtime.BacklogEntry, error) {
 
 // backlog returns the entries of the backlog where says.
 func (t *txn) backlog(where string, args ...any) ([]runtime.BacklogEntry, error) {
-	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, state, run, at FROM backlog "+where, args...)
+	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, causes, state, run, at FROM backlog "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -907,8 +907,12 @@ func (t *txn) backlog(where string, args ...any) ([]runtime.BacklogEntry, error)
 	var out []runtime.BacklogEntry
 	for rows.Next() {
 		var e runtime.BacklogEntry
-		if err := rows.Scan(&e.Kind, &e.Ref, &e.Candidate.Work, &e.Candidate.Candidate, &e.State, &e.Run, &e.At); err != nil {
+		var causes string
+		if err := rows.Scan(&e.Kind, &e.Ref, &e.Candidate.Work, &e.Candidate.Candidate, &causes, &e.State, &e.Run, &e.At); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal([]byte(causes), &e.Causes); err != nil {
+			return nil, fmt.Errorf("sqlite: backlog %s %s: %w", e.Kind, e.Ref, err)
 		}
 		out = append(out, e)
 	}
@@ -931,9 +935,14 @@ func (t *txn) Bypassing() (runtime.Bypassing, error) {
 
 // KeepBacklog implements runtime.Tx.
 func (t *txn) KeepBacklog(e runtime.BacklogEntry) error {
-	return t.exec(`INSERT INTO backlog (kind, ref, work, candidate, state, run, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (kind, ref) DO UPDATE SET state = excluded.state, run = excluded.run, at = excluded.at`,
-		e.Kind, e.Ref, e.Candidate.Work, e.Candidate.Candidate, e.State, e.Run, e.At)
+	causes, err := json.Marshal(e.Causes)
+	if err != nil {
+		return err
+	}
+	// Left again, a task is to be done for the causes it is left with now.
+	return t.exec(`INSERT INTO backlog (kind, ref, work, candidate, causes, state, run, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (kind, ref) DO UPDATE SET causes = excluded.causes, state = excluded.state, run = excluded.run, at = excluded.at`,
+		e.Kind, e.Ref, e.Candidate.Work, e.Candidate.Candidate, causes, e.State, e.Run, e.At)
 }
 
 // SetBypassing implements runtime.Tx.
