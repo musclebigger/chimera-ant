@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"knowledge/semantic"
@@ -116,6 +117,13 @@ type Request struct {
 	// it was rejected for something it changes was changed after its base.
 	Result     string `json:",omitempty"`
 	Conflicted bool   `json:",omitempty"`
+}
+
+// conflicting reports whether the request was rejected for something it
+// changes was changed after its base: flagged so, or, rejected before
+// rejections were flagged, its result saying so.
+func (r *Request) conflicting() bool {
+	return r.Status == Rejected && (r.Conflicted || strings.HasPrefix(r.Result, ErrConflict.Error()))
 }
 
 // LoggedOp is an operation as the log keeps it: what it does, and its fields.
