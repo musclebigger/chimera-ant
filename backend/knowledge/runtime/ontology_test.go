@@ -587,11 +587,13 @@ func TestARelationInvalidatedRechecksWhatItCarriedAChangeTo(t *testing.T) {
 	}
 }
 
-// TestAJudgmentOnAnOntologyRevisedSinceIsAConflict: a node classified under
-// a concept, a relation made of a type, or a concept an index comes to cover,
-// that changed what it means after the version the request was made on, is a
-// conflict: the judgment was made on what it no longer is. An alias added
-// since changes no meaning, and is none.
+// TestAJudgmentOnAnOntologyRevisedSinceIsAConflict: a request judging by a
+// concept or a relation type that changed what it means after the version
+// it was made on (a node classified under it, a relation of it or from one
+// of its members, an index covering it, a concept saying its members take
+// part in it) is a conflict, told before anything else the request trips:
+// the judgment was made on what it no longer is. One defined, or given an
+// alias, since changed no meaning, and is none.
 func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
 	rt := drafted(t)
 	apply(t, rt, agents, semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Golfclub", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
@@ -607,12 +609,21 @@ func TestAJudgmentOnAnOntologyRevisedSinceIsAConflict(t *testing.T) {
 	if err := at(semantic.ClassifyNode{Node: "N3", Concept: "C-merchant"}); err != nil {
 		t.Errorf("classified under C-merchant, given an alias since: %v", err)
 	}
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-club", Domain: "D-pay", Name: "club", Definition: "a club paid"})
+	if err := at(semantic.ClassifyNode{Node: "N4", Concept: "C-club"}); err != nil {
+		t.Errorf("classified under C-club, defined since: %v", err)
+	}
 	apply(t, rt, person, semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, by day"})
 	apply(t, rt, person, semantic.ReviseRelationType{ID: "RT-paid", Name: "paid", Definition: "one paid the other by card"})
+	apply(t, rt, agents, semantic.DefineRelationType{ID: "RT-old", Name: "old", Definition: "x"})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindRelationType, ID: "RT-old", Reason: "x"})
 	for name, op := range map[string]semantic.Op{
-		"a node classified under C-count":  semantic.ClassifyNode{Node: "N1", Concept: "C-count"},
-		"a relation of RT-paid":            semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N4"},
-		"an index coming to cover C-count": semantic.ScopeIndex{Index: "X1", Scope: "payments", Concepts: []string{"C-count"}},
+		"a node classified under C-count":                   semantic.ClassifyNode{Node: "N1", Concept: "C-count"},
+		"a relation of RT-paid":                             semantic.Relate{ID: "R2", Type: "RT-paid", From: "N2", To: "N4"},
+		"a relation from a member of C-count":               semantic.Relate{ID: "R3", Type: "RT-about", From: "N2", To: "N4"},
+		"an index coming to cover C-count":                  semantic.ScopeIndex{Index: "X1", Scope: "payments", Concepts: []string{"C-count"}},
+		"a concept saying its members take part in RT-paid": semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "x", Relations: []string{"RT-paid"}},
+		"a relation of RT-old, deprecated since":            semantic.Relate{ID: "R4", Type: "RT-old", From: "N4", To: "N3"},
 	} {
 		if err := at(op); !errors.Is(err, runtime.ErrConflict) {
 			t.Errorf("%s, revised since the base: %v", name, err)

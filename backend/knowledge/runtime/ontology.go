@@ -445,48 +445,64 @@ func alone(ops []semantic.Op) error {
 	return nil
 }
 
-// reliedOn returns the concepts and relation types the changes judged by: a
-// node's concept, newly classified under; a relation's type, made of; the
-// concepts an index came to cover.
-func reliedOn(changes []Change) ([]Ref, error) {
-	var out []Ref
-	add := func(kind semantic.ObjectKind, id string) {
-		if ref := (Ref{kind, id}); id != "" && !slices.Contains(out, ref) {
-			out = append(out, ref)
+// judgedSince reports, as an error wrapping ErrConflict, whether a concept
+// or a relation type ops judge by changed what it means after base: the
+// concept a node is classified under; a relation's type, and the concepts of
+// its ends, whose members take part in the relations they allow; the concepts
+// an index covers; the relation types a concept says its members take part
+// in; what replaces one deprecated. The judgment was made on what it no
+// longer is, and is told so before anything else it now trips; one made,
+// or given an alias, since changed no meaning.
+func judgedSince(r Reader, base Version, ops []semantic.Op) error {
+	var refs []Ref
+	add := func(kind semantic.ObjectKind, ids ...string) {
+		for _, id := range ids {
+			if ref := (Ref{kind, id}); id != "" && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
 		}
 	}
-	for _, c := range changes {
-		var before, after struct {
-			Concept  string
-			Type     string
-			Concepts []string
-		}
-		if c.Before != nil {
-			if err := json.Unmarshal(c.Before, &before); err != nil {
-				return nil, err
-			}
-		}
-		if err := json.Unmarshal(c.After, &after); err != nil {
-			return nil, err
-		}
-		switch c.Kind {
-		case semantic.KindNode:
-			if after.Concept != before.Concept {
-				add(semantic.KindConcept, after.Concept)
-			}
-		case semantic.KindRelation:
-			if c.Type == Created {
-				add(semantic.KindRelationType, after.Type)
-			}
-		case semantic.KindIndex:
-			for _, id := range after.Concepts {
-				if !slices.Contains(before.Concepts, id) {
-					add(semantic.KindConcept, id)
+	for _, op := range ops {
+		switch o := op.(type) {
+		case semantic.ClassifyNode:
+			add(semantic.KindConcept, o.Concept)
+		case semantic.Relate:
+			add(semantic.KindRelationType, o.Type)
+			for _, end := range []string{o.From, o.To} {
+				n, err := r.Node(end)
+				switch {
+				case IsNotFound(err):
+				case err != nil:
+					return err
+				default:
+					add(semantic.KindConcept, n.Concept)
 				}
 			}
+		case semantic.CreateIndex:
+			add(semantic.KindConcept, o.Concepts...)
+		case semantic.ScopeIndex:
+			add(semantic.KindConcept, o.Concepts...)
+		case semantic.DefineConcept:
+			add(semantic.KindRelationType, o.Relations...)
+		case semantic.ReviseConcept:
+			add(semantic.KindRelationType, o.Relations...)
+		case semantic.Deprecate:
+			add(o.Kind, o.ReplacedBy)
 		}
 	}
-	return out, nil
+	for _, ref := range refs {
+		later, err := r.Changes(ChangeFilter{Since: base, Kind: ref.Kind, Object: ref.ID})
+		if err != nil {
+			return err
+		}
+		// One made since had no meaning the judgment could have missed.
+		changed := func(c Change) bool { return c.Type != Created && meaningChanged(c) }
+		if i := slices.IndexFunc(later, changed); i >= 0 {
+			return fmt.Errorf("%w: %s %s, which the request judges by, changed what it means by version %d, after base version %d",
+				ErrConflict, ref.Kind, ref.ID, later[i].Version, base)
+		}
+	}
+	return nil
 }
 
 // keepsTo reports, as an error, whether the node's live relations are of the

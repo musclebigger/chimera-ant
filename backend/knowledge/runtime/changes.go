@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"knowledge/semantic"
@@ -327,6 +326,9 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if err := alone(req.Ops); err != nil {
 		return nil, err
 	}
+	if err := judgedSince(tx, req.Base, req.Ops); err != nil {
+		return nil, err
+	}
 	rec := &recorder{Tx: tx, seen: map[Ref]int{}}
 	ontology := map[Ref]bool{}
 	for i, op := range req.Ops {
@@ -365,22 +367,6 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		if len(later) > 0 {
 			return nil, fmt.Errorf("%w: %s %s was changed by version %d, after base version %d",
 				ErrConflict, c.Kind, c.Object, later[len(later)-1].Version, req.Base)
-		}
-	}
-	// What the request judged by, the ontology, has not changed what it
-	// means since either.
-	relied, err := reliedOn(changes)
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range relied {
-		later, err := tx.Changes(ChangeFilter{Since: req.Base, Kind: ref.Kind, Object: ref.ID})
-		if err != nil {
-			return nil, err
-		}
-		if i := slices.IndexFunc(later, meaningChanged); i >= 0 {
-			return nil, fmt.Errorf("%w: %s %s, which the request judges by, changed what it means by version %d, after base version %d",
-				ErrConflict, ref.Kind, ref.ID, later[i].Version, req.Base)
 		}
 	}
 	return changes, nil
