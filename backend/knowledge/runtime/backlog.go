@@ -197,9 +197,34 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 		if err != nil {
 			return err
 		}
-		for _, e := range claimed {
+		// Each entry as the run was given it, to tell it among what the
+		// run left.
+		given := make([]runner.Item, len(claimed))
+		for i, e := range claimed {
+			if e.Kind == BacklogWhole {
+				continue
+			}
+			if given[i], err = itemOf(tx, e); err != nil {
+				return err
+			}
+		}
+		isLeft := func(i int) bool {
+			if claimed[i].Kind == BacklogWhole {
+				return left.Whole
+			}
+			return slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, claimed[i].Kind, given[i]) })
+		}
+		taken := func(it runner.Item) bool {
+			for i, e := range claimed {
+				if e.Kind != BacklogWhole && leaves(it, e.Kind, given[i]) {
+					return true
+				}
+			}
+			return false
+		}
+		for i, e := range claimed {
 			e.State = BacklogProcessed
-			if failed || e.Kind == BacklogWhole && left.Whole || slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, e) }) {
+			if failed || isLeft(i) {
 				e.State, e.Run = BacklogWaiting, ""
 			} else {
 				processed++
@@ -213,7 +238,7 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			return err
 		}
 		for _, it := range left.Items {
-			if slices.ContainsFunc(claimed, func(e BacklogEntry) bool { return leaves(it, e) }) {
+			if taken(it) {
 				continue
 			}
 			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), State: BacklogWaiting, At: v}); err != nil {
@@ -269,15 +294,15 @@ func leftRef(it runner.Item) string {
 	return string(ref)
 }
 
-// leaves reports whether the item left is the entry taken up.
-func leaves(it runner.Item, e BacklogEntry) bool {
-	switch e.Kind {
-	case BacklogCandidate:
-		return string(it.Object) == e.Ref
-	case BacklogRecheck:
-		return slices.Contains(it.Causes, "recheck:"+e.Ref)
+// leaves reports whether the item left is an entry of the kind taken up, as
+// the run was given it: a candidate by its object, whatever was done with
+// it; a recheck or a task left by its object and task, whatever causes it is
+// left with.
+func leaves(it runner.Item, kind string, given runner.Item) bool {
+	if kind == BacklogCandidate {
+		return it.Object == given.Object
 	}
-	return leftRef(it) == e.Ref
+	return it.Object == given.Object && it.Task == given.Task
 }
 
 // waitingRecheck is an open recheck that waits, and the version it last

@@ -26,8 +26,10 @@ type backlog struct {
 	stall    bool // the database stalls: reads wait until ctx is done
 	failWait int  // fail this many reads of what waits
 	// claimed, if set, answers a claim once it is made, as when the answer
-	// is lost.
-	claimed func() error
+	// is lost; onClaim is called before a claim is made, and once it is,
+	// without the lock.
+	claimed          func() error
+	onClaim, onTaken func()
 }
 
 func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
@@ -51,6 +53,17 @@ func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
 }
 
 func (b *backlog) Claim(_ context.Context, limit int) (string, Scope, error) {
+	if b.onClaim != nil {
+		b.onClaim()
+	}
+	run, sc, err := b.claim(limit)
+	if err == nil && b.onTaken != nil {
+		b.onTaken()
+	}
+	return run, sc, err
+}
+
+func (b *backlog) claim(limit int) (string, Scope, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.running != "" {
@@ -435,5 +448,54 @@ func TestARunTakenUpDoneLetsTheRestRun(t *testing.T) {
 	waitFor(t, b)
 	if len(s.scopes) != 1 || len(bl.done) != 2 {
 		t.Errorf("runs %v, done %v; want the rest run after the one taken up", s.scopes, bl.done)
+	}
+}
+
+// TestABypassClaimingIsNotTakenUpByAnother: another Bypass of the same
+// Runner, looking as one claims the backlog, does not take the claim for a
+// hold left by a restart.
+func TestABypassClaimingIsNotTakenUpByAnother(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	rn := newRunner(&knowledge{}, &space{})
+	first := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 1}
+	bl.onTaken = func() {
+		bl.onTaken = nil
+		other.Notify()
+		waitFor(t, other)
+	}
+	first.Notify()
+	waitFor(t, first)
+	if bl.failures != 0 || len(bl.done) != 1 {
+		t.Errorf("%d failed, done %v; want the claim organized by who made it", bl.failures, bl.done)
+	}
+}
+
+// TestClosingWaitsForAClaimOutstanding: a claim the closing cut short that
+// is made after all is ended before closing says what waits.
+func TestClosingWaitsForAClaimOutstanding(t *testing.T) {
+	claiming, release, made := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	bl := &backlog{pending: []string{"W1/c1"}}
+	bl.onClaim = func() {
+		close(claiming)
+		<-release
+	}
+	bl.onTaken = func() { close(made) }
+	b := &Bypass{Runner: newRunner(&knowledge{}, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	<-claiming
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	left, err := b.Close(ctx)
+	<-made
+	bl.mu.Lock()
+	running := bl.running
+	bl.mu.Unlock()
+	if err != nil || left.Running != "" || running != "" {
+		t.Errorf("closed: %+v, %v; held by %q after; want no hold", left, err, running)
 	}
 }

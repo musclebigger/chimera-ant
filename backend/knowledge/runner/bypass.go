@@ -61,6 +61,11 @@ type Backlog interface {
 // holds.
 var ErrBacklogHeld = errors.New("runner: another run holds the backlog")
 
+// backlogClaim is what a Bypass claims in its Runner as it looks at the
+// backlog: claiming, running and taking up a run left are one Bypass's at a
+// time, so none takes another's claim, as it is made, for a hold left.
+const backlogClaim = "the backlog"
+
 // Bypass organizes what waits in the backlog beside the main line.
 type Bypass struct {
 	Runner  *Runner
@@ -79,6 +84,7 @@ type Bypass struct {
 	// Now tells the time; nil means time.Now.
 	Now func() time.Time
 
+	claims  sync.WaitGroup // the claims of the backlog asked for, not yet answered
 	mu      sync.Mutex
 	going   bool // the loop looking at the backlog goes on
 	again   bool // asked to look again while it went on
@@ -158,19 +164,28 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 		b.cancel()
 	}
 	b.mu.Unlock()
-	// Whatever the last look ended with, what is kept now is what counts.
-	if going {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return Backlogged{}, ctx.Err()
+	// Whatever the last look ended with, what is kept now is what counts,
+	// once a claim cut short is answered: it may be made all the same.
+	claimsDone := make(chan struct{})
+	go func() {
+		if going {
+			<-done
 		}
+		b.claims.Wait()
+		close(claimsDone)
+	}()
+	select {
+	case <-claimsDone:
+	case <-ctx.Done():
+		return Backlogged{}, ctx.Err()
 	}
 	w, err := b.waiting(ctx)
-	if err != nil || w.Running == "" {
+	if err != nil || w.Running == "" || !b.Runner.claim(backlogClaim) {
 		return w, err
 	}
-	if _, err := b.takeUp(ctx, w.Running); err != nil {
+	_, err = b.takeUp(ctx, w.Running)
+	b.Runner.release(backlogClaim)
+	if err != nil {
 		return Backlogged{}, err
 	}
 	return b.waiting(ctx)
@@ -207,6 +222,11 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 // and whether it got something of its batch done. A run's hold on the
 // backlog is ended as the run is kept, not as it stands in memory.
 func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
+	if !b.Runner.claim(backlogClaim) {
+		// Another Bypass of the Runner looks at it.
+		return false, false, nil
+	}
+	defer b.Runner.release(backlogClaim)
 	w, err := b.waiting(ctx)
 	if err != nil {
 		return false, false, err
@@ -303,7 +323,9 @@ func (b *Bypass) claim(ctx context.Context) (string, Scope, error) {
 		id    string
 		scope Scope
 	}
+	b.claims.Add(1)
 	c, err := bounded(ctx, b.Runner.callTimeout(), func(ctx context.Context) (claimed, error) {
+		defer b.claims.Done()
 		id, scope, err := b.Backlog.Claim(ctx, b.Batch)
 		return claimed{id, scope}, err
 	})

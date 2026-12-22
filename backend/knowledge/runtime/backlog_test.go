@@ -190,3 +190,24 @@ func TestAWholeLayerLeftWaits(t *testing.T) {
 		t.Errorf("after %s verified the whole layer %+v", next, w)
 	}
 }
+
+// TestARecheckLeftIsToldByWhatItIs: a recheck a run left waits again, told
+// by its object and task, whatever causes the run left it with.
+func TestARecheckLeftIsToldByWhatItIs(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Restructured, Fields: []string{"merchant"}})
+	run, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	var left runner.Scope
+	for _, it := range scope.Items {
+		if it.Task == "verify" {
+			left.Items = append(left.Items, runner.Item{Object: it.Object, Task: it.Task, Causes: []string{"a cause seen later"}})
+		}
+	}
+	if n, err := rt.Settle(ctx, run, left, false); err != nil || n != len(scope.Items)-len(left.Items) {
+		t.Errorf("%s, leaving its rechecks, processed %d, %v; want only the rest", run, n, err)
+	}
+	if w, _ := rt.Waiting(ctx); w.Changes != len(left.Items) {
+		t.Errorf("after %s left its rechecks %+v; want them waiting", run, w)
+	}
+}
