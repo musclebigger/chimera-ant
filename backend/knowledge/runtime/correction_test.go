@@ -510,3 +510,19 @@ func TestARevocationChangesBackWhatTheCorrectionChanged(t *testing.T) {
 		t.Errorf("L9, made by the correction of E2, invalidated to take it back: %v", err)
 	}
 }
+
+// TestARevocationRestoresWhatTheCorrectionRemoved: a correction that made
+// a verified node unverified, leaving its verification out, is taken back by
+// verifying it again.
+func TestARevocationRestoresWhatTheCorrectionRemoved(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents, semantic.VerifyNode{Node: "N1", Verification: semantic.Verified})
+	n1 := runtime.Ref{Kind: semantic.KindNode, ID: "N1"}
+	unverified, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1}, "not verified yet",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: n1, Revokes: unverified.Request.ID}, "verified after all",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}); err != nil {
+		t.Errorf("N1 verified again, taking back its unverification: %v", err)
+	}
+}

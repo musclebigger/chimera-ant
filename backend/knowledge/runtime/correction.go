@@ -254,13 +254,26 @@ func (c *Corrected) undoes(r Reader) error {
 		if err := errors.Join(json.Unmarshal(content(ch.Kind, ch.After), &after), json.Unmarshal(content(ch.Kind, data), &current)); err != nil {
 			return err
 		}
-		for field, value := range after {
-			if !bytes.Equal(before[field], value) && !bytes.Equal(current[field], value) {
+		// A field left out, as one made empty is, counts as one changed too.
+		for field := range joined(before, after) {
+			if !bytes.Equal(before[field], after[field]) && !bytes.Equal(current[field], after[field]) {
 				return nil
 			}
 		}
 	}
 	return fmt.Errorf("%w: correction %s is left as it made it: taking it back changes back something it changed", semantic.ErrInvalid, c.Revokes)
+}
+
+// joined returns the fields of a and b.
+func joined(a, b map[string]json.RawMessage) map[string]bool {
+	out := map[string]bool{}
+	for field := range a {
+		out[field] = true
+	}
+	for field := range b {
+		out[field] = true
+	}
+	return out
 }
 
 // named returns the objects op names: what it changes, and what it changes
