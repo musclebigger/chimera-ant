@@ -245,3 +245,22 @@ func TestAFirstRoundsCandidatesWaitForItsBuild(t *testing.T) {
 		t.Errorf("with E1's first build ready %+v; want all three waiting", w)
 	}
 }
+
+// TestARecheckAFailedRunTookWaitsWhateverItResolved: a recheck a failed
+// run took waits again, though the run resolved it before it failed.
+func TestARecheckAFailedRunTookWaitsWhateverItResolved(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, person, semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Historical: true, Change: semantic.Restructured, Fields: []string{"merchant"}})
+	run, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if !slices.ContainsFunc(scope.Items, func(it runner.Item) bool { return it.Object == "N2" && it.Task == "verify" }) {
+		t.Fatalf("%s took %+v; want N2 to verify", run, scope.Items)
+	}
+	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N2", Outcome: semantic.StillHolds})
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{}, true)))
+	_, again, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if !slices.ContainsFunc(again.Items, func(it runner.Item) bool { return it.Object == "N2" && it.Task == "verify" }) {
+		t.Errorf("after %s failed, took %+v; want N2 to verify again", run, again.Items)
+	}
+}

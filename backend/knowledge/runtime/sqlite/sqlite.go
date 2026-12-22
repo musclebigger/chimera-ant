@@ -863,12 +863,16 @@ func (t *txn) WaitingRechecks(limit int) ([]runtime.BacklogEntry, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := t.q.QueryContext(t.ctx, `WITH open AS (
-		SELECT r.rowid AS n, r.id, COALESCE((SELECT MAX(c.version) FROM changes c WHERE c.kind = 'recheck' AND c.object = r.id), 0) AS at
-		FROM rechecks r WHERE r.state = 'open')
-		SELECT id, at FROM open o WHERE NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = o.id
-			AND (b.state = 'processing' OR b.state = 'processed' AND b.at >= o.at))
-		ORDER BY o.n LIMIT ?`, limit)
+	// A recheck waits if it is open and no run took it up since it last
+	// changed, or if a run took it and put it back, whatever came of it.
+	rows, err := t.q.QueryContext(t.ctx, `WITH put AS (
+		SELECT r.rowid AS n, r.id, r.state, EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = r.id AND b.state = 'waiting') AS back
+		FROM rechecks r), waiting AS (
+		SELECT n, id, state, back, COALESCE((SELECT MAX(c.version) FROM changes c WHERE c.kind = 'recheck' AND c.object = p.id), 0) AS at
+		FROM put p WHERE p.state = 'open' OR p.back)
+		SELECT id, at FROM waiting w WHERE w.back OR NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = w.id
+			AND (b.state = 'processing' OR b.state = 'processed' AND b.at >= w.at))
+		ORDER BY w.n LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

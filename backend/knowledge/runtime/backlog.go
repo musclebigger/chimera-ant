@@ -16,8 +16,9 @@ import (
 // is told from the semantic layer itself, not queued apart: a candidate of
 // the work kept waits until a node is made of it or a bypass run took it up;
 // an open recheck (what a changed source, a correction, a revised concept
-// affects) waits until a bypass run took it up since it last changed; one a
-// run took and put back waits, whatever the run made of it. The candidates
+// affects) waits until a bypass run took it up since it last changed; a
+// candidate or a recheck a run took and put back waits, whatever the run
+// made of it. The candidates
 // of a first round wait only once its first build released the second
 // round: until then they are the build's to organize. Only what a run
 // left of what it found to do on the way, a task no candidate or recheck

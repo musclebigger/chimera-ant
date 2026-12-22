@@ -108,8 +108,9 @@ type Reader interface {
 	// its own to organize.
 	WaitingCandidates(limit int) ([]semantic.Source, error)
 	// WaitingRechecks returns up to limit, 0 for all, of the open rechecks
-	// no bypass run took up since they last changed, each at the version it
-	// last changed at.
+	// no bypass run took up since they last changed, and those a run took
+	// and put back, whatever came of them, each at the version it last
+	// changed at.
 	WaitingRechecks(limit int) ([]BacklogEntry, error)
 	// WaitingLeft returns up to limit, 0 for all, of what runs left that
 	// waits, tasks and the whole layer, in the order they were left.
