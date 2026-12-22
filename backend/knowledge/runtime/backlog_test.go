@@ -145,3 +145,43 @@ func TestWhatARunLeftWaits(t *testing.T) {
 		t.Errorf("after %s took all up %+v", next, w)
 	}
 }
+
+// TestWhatAFailedRunTookWaitsWhateverItMade: a candidate a failed run took
+// waits again, though the run made a node of it before it failed.
+func TestWhatAFailedRunTookWaitsWhateverItMade(t *testing.T) {
+	rt := fixture(t)
+	run, _, err := rt.Claim(ctx, 1)
+	must(t, err)
+	apply(t, rt, agents, semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}})
+	must(t, rt.Settle(ctx, run, runner.Scope{}, true))
+	_, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if got := objects(scope); !slices.Contains(got, "W1/c1") {
+		t.Errorf("after %s failed, took %v; want W1/c1 again", run, got)
+	}
+}
+
+// TestAWholeLayerLeftWaits: a run that left the whole layer to verify
+// leaves it waiting, and the next run is given it.
+func TestAWholeLayerLeftWaits(t *testing.T) {
+	rt := fixture(t)
+	run, _, err := rt.Claim(ctx, 0)
+	must(t, err)
+	must(t, rt.Settle(ctx, run, runner.Scope{Whole: true}, false))
+	if w, _ := rt.Waiting(ctx); w.Changes != 1 {
+		t.Errorf("after %s left the whole layer %+v", run, w)
+	}
+	next, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if !scope.Whole {
+		t.Errorf("%s was given %+v; want the whole layer", next, scope)
+	}
+	if held, err := rt.Held(ctx, next); err != nil || !held.Whole {
+		t.Errorf("%s holds %+v, %v; want the whole layer", next, held, err)
+	}
+	must(t, rt.Settle(ctx, next, runner.Scope{}, false))
+	if w, _ := rt.Waiting(ctx); w.Changes != 0 {
+		t.Errorf("after %s verified the whole layer %+v", next, w)
+	}
+}

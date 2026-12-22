@@ -139,8 +139,10 @@ func (b *Bypass) Wait(ctx context.Context) error {
 
 // Close ends bypass organizing as the Evaluation ends: it takes no more
 // notices, stops the run going on, whose batch waits again, and returns what
-// still waits and the semantic version the delivery is bound to. Task Agents
-// end the Evaluation; Bypass neither lengthens nor ends it.
+// still waits and the semantic version the delivery is bound to. A hold left
+// by the stopping, as by a claim whose answer was lost to it, is ended as its
+// run is kept before. Task Agents end the Evaluation; Bypass neither
+// lengthens nor ends it.
 func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	b.mu.Lock()
 	b.closed = true
@@ -149,6 +151,13 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	}
 	b.mu.Unlock()
 	if err := b.Wait(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		return Backlogged{}, err
+	}
+	w, err := b.waiting(ctx)
+	if err != nil || w.Running == "" {
+		return w, err
+	}
+	if err := b.takeUp(ctx, w.Running); err != nil {
 		return Backlogged{}, err
 	}
 	return b.waiting(ctx)
@@ -167,10 +176,12 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 		b.mu.Lock()
 		b.again = false
 		b.mu.Unlock()
-		ran, err := b.once(ctx)
+		ran, done, err := b.once(ctx)
 		b.mu.Lock()
 		b.lastErr = err
-		if (!ran && !b.again) || err != nil || b.closed {
+		// After a run that got nothing done, only a notice after it looks
+		// again; with none run, any notice meanwhile.
+		if err != nil || b.closed || ran && !done || !ran && !b.again {
 			b.going = false
 			b.mu.Unlock()
 			return
@@ -179,43 +190,44 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 	}
 }
 
-// once runs the backlog once if a run is due, and reports whether one ran
-// and got something of its batch done. A run's hold on the backlog is ended
-// as the run is kept, not as it stands in memory.
-func (b *Bypass) once(ctx context.Context) (bool, error) {
+// once runs the backlog once if a run is due, and reports whether one ran,
+// and whether it got something of its batch done. A run's hold on the
+// backlog is ended as the run is kept, not as it stands in memory.
+func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
 	w, err := b.waiting(ctx)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if w.Running != "" {
-		return false, b.takeUp(ctx, w.Running)
+		return true, false, b.takeUp(ctx, w.Running)
 	}
 	if !b.due(w) {
-		return false, nil
+		return false, false, nil
 	}
 	id, scope, err := b.claim(ctx)
 	if errors.Is(err, ErrBacklogHeld) {
-		return false, nil
+		return false, false, nil
 	} else if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !b.Runner.claim(id) {
-		return false, nil
+		return false, false, nil
 	}
 	defer b.Runner.release(id)
 	if scope.empty() {
 		// What waited was taken up meanwhile.
-		return false, b.settleAs(ctx, id, scope, false)
+		return false, false, b.settleAs(ctx, id, scope, false)
 	}
 	run, err := b.Runner.claimed(ctx, id, "", scope)
 	if err == nil {
-		return b.settle(ctx, run, scope)
+		done, err := b.settle(ctx, run, scope)
+		return true, done, err
 	}
 	reason := Failed
 	if ctx.Err() != nil {
 		reason = Cancelled
 	}
-	return false, errors.Join(err, b.recover(ctx, id, scope, reason, "the run stopped before it was kept: "+err.Error()))
+	return true, false, errors.Join(err, b.recover(ctx, id, scope, reason, "the run stopped before it was kept: "+err.Error()))
 }
 
 // takeUp takes up the run left holding the backlog, as by a restart.

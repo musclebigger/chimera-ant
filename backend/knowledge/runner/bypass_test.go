@@ -24,6 +24,9 @@ type backlog struct {
 	settled  []string
 	failures int
 	stall    bool // the database stalls: reads wait until ctx is done
+	// claimed, if set, answers a claim once it is made, as when the answer
+	// is lost.
+	claimed func() error
 }
 
 func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
@@ -60,6 +63,9 @@ func (b *backlog) Claim(_ context.Context, limit int) (string, Scope, error) {
 		b.took = map[string][]string{}
 	}
 	b.took[run] = took
+	if b.claimed != nil {
+		return "", Scope{}, b.claimed()
+	}
 	return run, b.scopeOf(run), nil
 }
 
@@ -300,5 +306,38 @@ func TestAHoldIsKeptUntilItsRunIsTold(t *testing.T) {
 	b.Notify()
 	if err := b.Wait(wctx); err != nil || bl.running != "" || len(bl.pending) != 1 {
 		t.Errorf("at the next notice: %v; held by %q, waiting %v", err, bl.running, bl.pending)
+	}
+}
+
+// TestClosingEndsAHoldItsClaimLeft: a claim made as Bypass closes, its
+// answer lost to the cancelling, leaves the backlog held; closing ends that
+// hold as its run is kept before it says what still waits.
+func TestClosingEndsAHoldItsClaimLeft(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}, claimed: func() error { return context.Canceled }}
+	b := &Bypass{Runner: newRunner(&knowledge{}, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.Wait(ctx)
+	left, err := b.Close(ctx)
+	if err != nil || left.Running != "" || left.New != 1 {
+		t.Errorf("closed with a hold its claim left: %+v, %v; want it ended, W1/c1 waiting", left, err)
+	}
+}
+
+// TestANoticeDuringAnUnsuccessfulRunDoesNotRunAgain: a notice that came as
+// a run got nothing done does not start another at once; the next does.
+func TestANoticeDuringAnUnsuccessfulRunDoesNotRunAgain(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}}
+	var b *Bypass
+	s := &space{work: func(context.Context, int) error {
+		b.Notify()
+		return ErrRoundsExhausted
+	}}
+	b = &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if bl.runs != 1 {
+		t.Errorf("%d runs; want one, the notice during it not running another", bl.runs)
 	}
 }

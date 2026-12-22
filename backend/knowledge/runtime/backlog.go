@@ -16,9 +16,11 @@ import (
 // is told from the semantic layer itself, not queued apart: a candidate of
 // the work kept waits until a node is made of it or a bypass run took it up;
 // an open recheck (what a changed source, a correction, a revised concept
-// affects) waits until a bypass run took it up since it last changed. Only
-// what a run left of what it found to do on the way, a task no candidate or
-// recheck stands for, is kept apart, and waits as left. A run holds the
+// affects) waits until a bypass run took it up since it last changed; one a
+// run took and put back waits, whatever the run made of it. Only what a run
+// left of what it found to do on the way, a task no candidate or recheck
+// stands for, or the whole layer to verify, is kept apart, and waits as
+// left. A run holds the
 // backlog while it goes on, one at a time; settling, what it left, or all it
 // took if it failed, waits again, and the rest is processed. Waiting, Claim,
 // Held and Settle are those of runner.Backlog.
@@ -26,9 +28,9 @@ import (
 var _ runner.Backlog = (*Runtime)(nil)
 
 // BacklogEntry is what a bypass run did with something of the backlog: a
-// candidate, named as CandidateObject names it; a recheck, by its ID; or a
-// task a run left, by its object and task; the version it was at when taken
-// up.
+// candidate, named as CandidateObject names it; a recheck, by its ID; a
+// task a run left, by its object and task; or the whole layer a run left;
+// the version it was at when taken up.
 type BacklogEntry struct {
 	Kind string
 	Ref  string
@@ -44,6 +46,7 @@ const (
 	BacklogCandidate = "candidate"
 	BacklogRecheck   = "recheck"
 	BacklogLeft      = "left"
+	BacklogWhole     = "whole"
 )
 
 // BacklogState is what came of something a bypass run took up.
@@ -147,11 +150,9 @@ func (rt *Runtime) Claim(ctx context.Context, limit int) (string, runner.Scope, 
 			if err := tx.KeepBacklog(e); err != nil {
 				return err
 			}
-			it, err := itemOf(tx, e)
-			if err != nil {
+			if err := give(tx, &scope, e); err != nil {
 				return err
 			}
-			scope.Items = append(scope.Items, it)
 		}
 		return tx.SetBypassing(Bypassing{Running: run, Runs: b.Runs + 1, Last: b.Last})
 	})
@@ -167,11 +168,9 @@ func (rt *Runtime) Held(ctx context.Context, run string) (runner.Scope, error) {
 			return err
 		}
 		for _, e := range claimed {
-			it, err := itemOf(r, e)
-			if err != nil {
+			if err := give(r, &scope, e); err != nil {
 				return err
 			}
-			scope.Items = append(scope.Items, it)
 		}
 		return nil
 	})
@@ -197,7 +196,7 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 		}
 		for _, e := range claimed {
 			e.State = BacklogProcessed
-			if failed || slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, e) }) {
+			if failed || e.Kind == BacklogWhole && left.Whole || slices.ContainsFunc(left.Items, func(it runner.Item) bool { return leaves(it, e) }) {
 				e.State, e.Run = BacklogWaiting, ""
 			}
 			if err := tx.KeepBacklog(e); err != nil {
@@ -216,8 +215,25 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 				return err
 			}
 		}
+		if left.Whole && !slices.ContainsFunc(claimed, func(e BacklogEntry) bool { return e.Kind == BacklogWhole }) {
+			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogWhole, Ref: BacklogWhole, State: BacklogWaiting, At: v}); err != nil {
+				return err
+			}
+		}
 		return tx.SetBypassing(Bypassing{Runs: b.Runs, Last: at})
 	})
+}
+
+// give gives scope what a run is given for an entry taken up: the whole
+// layer, or an item.
+func give(r Reader, scope *runner.Scope, e BacklogEntry) error {
+	if e.Kind == BacklogWhole {
+		scope.Whole = true
+		return nil
+	}
+	it, err := itemOf(r, e)
+	scope.Items = append(scope.Items, it)
+	return err
 }
 
 // itemOf returns the item a run is given for an entry taken up.

@@ -840,6 +840,7 @@ func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
 	rows, err := t.q.QueryContext(t.ctx, `SELECT c.work, c.id FROM candidates c
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources s WHERE s.work = c.work AND s.candidate = c.id)
 		AND NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state != 'waiting')
+		OR EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state = 'waiting')
 		ORDER BY c.rowid LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -877,7 +878,7 @@ func (t *txn) WaitingLeft(limit int) ([]runtime.BacklogEntry, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	return t.backlog("WHERE kind = 'left' AND state = 'waiting' ORDER BY rowid LIMIT ?", limit)
+	return t.backlog("WHERE kind IN ('left', 'whole') AND state = 'waiting' ORDER BY rowid LIMIT ?", limit)
 }
 
 // backlog returns the entries of the backlog where says.
