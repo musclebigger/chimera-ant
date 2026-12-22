@@ -150,6 +150,16 @@ func TestWhatARunLeftWaits(t *testing.T) {
 	if err != nil || len(held.Items) != len(scope.Items) {
 		t.Errorf("%s holds %+v, %v; want what it took, %+v", next, held.Items, err, scope.Items)
 	}
+	// Left again for another cause, it is to be done for both.
+	again := runner.Item{Object: "N1", Task: "classify", Causes: []string{"signal:cross-domain"}}
+	must(t, settled(rt.Settle(ctx, next, runner.Scope{Items: []runner.Item{again}}, false)))
+	next, scope, err = rt.Claim(ctx, 0)
+	must(t, err)
+	if !slices.ContainsFunc(scope.Items, func(it runner.Item) bool {
+		return it.Object == "N1" && slices.Equal(it.Causes, []string{"signal:unclassified", "signal:cross-domain"})
+	}) {
+		t.Errorf("%s took %+v; want N1 to classify for both causes it was left with", next, scope.Items)
+	}
 	must(t, settled(rt.Settle(ctx, next, runner.Scope{}, false)))
 	if w, _ := rt.Waiting(ctx); w.New != 0 || w.Changes != 0 {
 		t.Errorf("after %s took all up %+v", next, w)

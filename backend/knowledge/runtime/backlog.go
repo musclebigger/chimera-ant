@@ -226,9 +226,10 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			object runner.ObjectID
 			task   string
 		}
-		leftObjects, leftTasks := map[runner.ObjectID]bool{}, map[task]bool{}
+		leftObjects, leftTasks := map[runner.ObjectID]bool{}, map[task][]string{}
 		for _, it := range left.Items {
-			leftObjects[it.Object], leftTasks[task{it.Object, it.Task}] = true, true
+			k := task{it.Object, it.Task}
+			leftObjects[it.Object], leftTasks[k] = true, union(leftTasks[k], it.Causes)
 		}
 		takenCandidates, takenTasks := map[runner.ObjectID]bool{}, map[task]bool{}
 		for i, e := range claimed {
@@ -247,7 +248,8 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			case BacklogCandidate:
 				return leftObjects[given[i].Object]
 			}
-			return leftTasks[task{given[i].Object, given[i].Task}]
+			_, ok := leftTasks[task{given[i].Object, given[i].Task}]
+			return ok
 		}
 		taken := func(it runner.Item) bool {
 			return takenCandidates[it.Object] || takenTasks[task{it.Object, it.Task}]
@@ -256,6 +258,11 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			e.State = BacklogProcessed
 			if failed || isLeft(i) {
 				e.State, e.Run = BacklogWaiting, ""
+				if e.Kind == BacklogLeft {
+					// Left again, it is to be done for the causes it was
+					// left with before and those it is left with now.
+					e.Causes = union(e.Causes, leftTasks[task{given[i].Object, given[i].Task}])
+				}
 			} else {
 				processed++
 			}
@@ -271,7 +278,7 @@ func (rt *Runtime) Settle(ctx context.Context, run string, left runner.Scope, fa
 			if taken(it) {
 				continue
 			}
-			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), Causes: it.Causes, State: BacklogWaiting, At: v}); err != nil {
+			if err := tx.KeepBacklog(BacklogEntry{Kind: BacklogLeft, Ref: leftRef(it), Causes: leftTasks[task{it.Object, it.Task}], State: BacklogWaiting, At: v}); err != nil {
 				return err
 			}
 		}
@@ -316,6 +323,17 @@ func itemOf(r Reader, e BacklogEntry) (runner.Item, error) {
 		return runner.Item{Object: runner.ObjectID(it[0]), Task: it[1], Causes: e.Causes}, nil
 	}
 	return runner.Item{}, fmt.Errorf("runtime: no %q is taken up from the backlog", e.Kind)
+}
+
+// union returns a and those of b not in a, in order.
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, s := range b {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // leftRef names a task a run left by its object and task.
