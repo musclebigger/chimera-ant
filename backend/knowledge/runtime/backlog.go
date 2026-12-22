@@ -320,4 +320,3 @@ func leftRef(it runner.Item) string {
 	ref, _ := json.Marshal([2]string{string(it.Object), it.Task})
 	return string(ref)
 }
-
