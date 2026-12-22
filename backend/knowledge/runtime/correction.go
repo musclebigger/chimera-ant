@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"knowledge/semantic"
 )
@@ -503,7 +504,9 @@ func correctionStatus(q *Request, revokedBy string) CorrectionStatus {
 		return CorrectionUnchanged
 	case q.Status == Failed:
 		return CorrectionFailed
-	case q.Conflicted:
+	case q.Conflicted, strings.HasPrefix(q.Result, ErrConflict.Error()):
+		// A request rejected before rejections were flagged as conflicts
+		// says so in its result.
 		return CorrectionConflicting
 	}
 	return CorrectionRefused

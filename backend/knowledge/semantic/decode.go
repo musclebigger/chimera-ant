@@ -3,7 +3,9 @@ package semantic
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 )
 
 // Decoding operations as they are logged: by verb, and their fields as JSON.
@@ -41,10 +43,18 @@ var decoders = map[string]func(json.RawMessage) (Op, error){
 
 func decode[T Op](data json.RawMessage) (Op, error) {
 	var op T
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("an operation is a JSON object")
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	err := dec.Decode(&op)
-	return op, err
+	if err := dec.Decode(&op); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("more follows the operation")
+	}
+	return op, nil
 }
 
 // Decode returns the operation verb names, of the fields data holds, as an
