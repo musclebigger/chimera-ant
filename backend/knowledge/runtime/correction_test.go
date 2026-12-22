@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"knowledge/runtime"
@@ -46,7 +47,7 @@ func TestEveryKindOfCorrectionGoesByOneContract(t *testing.T) {
 		t.Fatalf("records %d, want 5", len(records))
 	}
 	if r := records[0]; r.Type != runtime.CorrectsClassification || r.Actor != person || r.Status != runtime.CorrectionEffective ||
-		r.Result <= r.Base || len(r.Changes) != 1 || r.Changes[0].Before == nil || r.Reason != "N2 is a merchant" {
+		r.Result <= r.Base || r.Changes[0].Object != "N2" || r.Changes[0].Before == nil || r.Reason != "N2 is a merchant" {
 		t.Errorf("the classification's record %+v", r)
 	}
 	for name, c := range map[string]struct {
@@ -241,5 +242,78 @@ func TestTheRulesThatApplyAreRead(t *testing.T) {
 	}
 	if err := conflict("U-2"); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("an open item about a revoked rule: %v", err)
+	}
+}
+
+// TestACorrectionIsHeldToItsTypeAndTarget: a person may make, by a
+// correction, every operation its type takes, organizers' ones included; a
+// correction says why, through Submit as through Correct; it ends only the
+// kinds of objects its type corrects, changes what it names, and takes back
+// only a correction of what it corrects.
+func TestACorrectionIsHeldToItsTypeAndTarget(t *testing.T) {
+	rt := layered(t)
+	node := func(id string) runtime.Ref { return runtime.Ref{Kind: semantic.KindNode, ID: id} }
+	relation := func(id string) runtime.Ref { return runtime.Ref{Kind: semantic.KindRelation, ID: id} }
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsClassification, Target: node("N8")}, "a fact the Workers found",
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}}); err != nil {
+		t.Errorf("a node added by a classification correction: %v", err)
+	}
+	_, err := rt.Submit(ctx, person, runtime.ChangeRequest{Key: "no-why", Base: current(t, rt),
+		Correction: &runtime.Corrected{Type: runtime.CorrectsVerification, Target: node("N1")},
+		Ops:        []semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}})
+	if !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a correction saying no why, through Submit: %v", err)
+	}
+	for name, c := range map[string]struct {
+		c   runtime.Corrected
+		ops []semantic.Op
+	}{
+		"a relationship correction ending a node": {runtime.Corrected{Type: runtime.CorrectsRelationship, Target: relation("R1")},
+			[]semantic.Op{semantic.Invalidate{Kind: semantic.KindNode, ID: "N8", Reason: "x"}}},
+		"a correction of R1 changing R2": {runtime.Corrected{Type: runtime.CorrectsRelationship, Target: relation("R1")},
+			[]semantic.Op{semantic.Invalidate{Kind: semantic.KindRelation, ID: "R2", Reason: "x"}}},
+	} {
+		if _, err := correct(t, rt, c.c, "wrong: "+name, c.ops...); !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	refuted, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: node("N1")}, "N1 refuted",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: node("N2"), Revokes: refuted.Request.ID}, "N2 verified",
+		semantic.VerifyNode{Node: "N2", Verification: semantic.Verified}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a correction of N2 taking back one of N1: %v", err)
+	}
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: node("N1"), Revokes: refuted.Request.ID}, "N1 refuted too soon",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified}); err != nil {
+		t.Errorf("a correction of N1 taking back one of N1: %v", err)
+	}
+}
+
+// TestACorrectionRechecksWhatRestsOnWhatItChanged: what rests on what a
+// correction changed is rechecked, in the same version, for the Semantic
+// Agents to verify again; the correction waits for none of it.
+func TestACorrectionRechecksWhatRestsOnWhatItChanged(t *testing.T) {
+	rt := layered(t)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "N1 does not hold",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted})
+	must(t, err)
+	open := rechecks(t, rt)
+	for _, id := range []string{"node:S1", "index:X1", "relation:R1"} {
+		if open[id] == nil || !strings.Contains(open[id].Causes[0], "N1") {
+			t.Errorf("rechecks %v: want %s, resting on N1", sortedKeys(open), id)
+		}
+	}
+}
+
+// TestARuleKeepsNodesApartFromItsVersionOn: a rule applying from a later
+// version keeps no nodes apart before it.
+func TestARuleKeepsNodesApartFromItsVersionOn(t *testing.T) {
+	rt := layered(t)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-later"}}, "from v100",
+		semantic.SetRule{ID: "RULE-later", Statement: "N1 and N2 apart, later", Scope: semantic.RuleScope{From: 100}, Apart: []string{"N1", "N2"}})
+	must(t, err)
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}); err != nil {
+		t.Errorf("a merge before the rule applies: %v", err)
 	}
 }

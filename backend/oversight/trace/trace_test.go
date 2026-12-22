@@ -176,3 +176,22 @@ func TestALossIsSeenAndFoundAgain(t *testing.T) {
 		t.Errorf("unrecorded %v, %v; %d dropped", missing, err, h.Dropped)
 	}
 }
+
+// TestAnEventIsKeptAsRecorded: what the one who recorded an event does with
+// its context and result after changes nothing of what is kept.
+func TestAnEventIsKeptAsRecorded(t *testing.T) {
+	m := &memory{}
+	m.gate.Lock()
+	r := trace.NewRecorder(m, 1)
+	e := corrected("ev-1")
+	if err := r.Record(e); err != nil {
+		t.Fatal(err)
+	}
+	e.Context[0].ID, e.Result.ID = "changed", "changed"
+	m.gate.Unlock()
+	closed(t, r)
+	kept, _ := m.Events(context.Background(), trace.Filter{})
+	if len(kept) != 1 || kept[0].Context[0].ID != "CR-5" || kept[0].Result.ID != "CR-9" {
+		t.Errorf("kept %+v", kept)
+	}
+}

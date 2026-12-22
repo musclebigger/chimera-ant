@@ -326,11 +326,11 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 		return nil, fmt.Errorf("%w: base version %d, the current version is %d", semantic.ErrInvalid, req.Base, current)
 	}
 	for i, op := range req.Ops {
-		if err := semantic.Permit(caller, op); err != nil {
+		if err := req.Correction.permit(caller, op); err != nil {
 			return nil, fmt.Errorf("op %d: %w", i+1, err)
 		}
 	}
-	if err := req.Correction.check(tx, caller, req.Ops); err != nil {
+	if err := req.Correction.check(tx, caller, req.Reason, req.Ops); err != nil {
 		return nil, err
 	}
 	if err := alone(req.Ops); err != nil {
@@ -366,13 +366,20 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if changes, err = rec.settle(); err != nil {
 		return nil, err
 	}
+	// What a person's correction changed, what rests on it is rechecked.
+	if err := correctionImpact(rec, req.Correction, changes, at); err != nil {
+		return nil, err
+	}
+	if changes, err = rec.settle(); err != nil {
+		return nil, err
+	}
 	if err := keepsToOntology(tx, changes); err != nil {
 		return nil, err
 	}
-	if err := keepsToRules(tx, req.Ops); err != nil {
+	if err := keepsToRules(tx, req.Ops, current+1); err != nil {
 		return nil, err
 	}
-	if err := req.Correction.reached(tx); err != nil {
+	if err := req.Correction.reached(tx, changes); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {

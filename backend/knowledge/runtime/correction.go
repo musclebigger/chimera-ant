@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -47,6 +48,17 @@ var correctionOps = map[CorrectionType][]string{
 	CorrectsRule:           {"set rule", "revoke rule"},
 }
 
+// correctionKinds are the kinds of objects each type of correction may
+// invalidate.
+var correctionKinds = map[CorrectionType][]semantic.ObjectKind{
+	CorrectsClassification: {semantic.KindNode},
+	CorrectsConsolidation:  {semantic.KindNode, semantic.KindRelation},
+	CorrectsRelationship:   {semantic.KindRelation},
+	CorrectsAbstraction:    {semantic.KindNode, semantic.KindIndex},
+	CorrectsOntology:       {semantic.KindConcept, semantic.KindRelationType},
+	CorrectsEvidence:       {semantic.KindEvidence, semantic.KindEvidenceLink},
+}
+
 // Corrected is what a person's change request corrects: its type, the object
 // it corrects, which is there once it took effect, and the correction it
 // takes back, if any.
@@ -56,9 +68,21 @@ type Corrected struct {
 	Revokes string `json:",omitempty"`
 }
 
-// check reports, as an error, whether a request correcting as c may be made
-// by caller with ops: by a person, of a type, each op of it.
-func (c *Corrected) check(r Reader, caller semantic.Caller, ops []semantic.Op) error {
+// permit reports, as an error, whether caller may make op: as anyone may,
+// or, a person correcting as c, as the correction's type takes it.
+func (c *Corrected) permit(caller semantic.Caller, op semantic.Op) error {
+	err := semantic.Permit(caller, op)
+	if c != nil && caller.Role == semantic.RoleHuman && errors.Is(err, semantic.ErrForbidden) && slices.Contains(correctionOps[c.Type], op.Verb()) {
+		return nil
+	}
+	return err
+}
+
+// check reports, as an error, whether a request correcting as c, saying why
+// as reason, may be made by caller with ops: by a person, saying why, of a
+// type, each op of it, ending only what the type corrects; one taking back a
+// correction, of what that one corrected.
+func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops []semantic.Op) error {
 	if c == nil {
 		return nil
 	}
@@ -70,10 +94,15 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, ops []semantic.Op) e
 		return fmt.Errorf("%w: unknown type of correction %q", semantic.ErrInvalid, c.Type)
 	case c.Target.ID == "":
 		return fmt.Errorf("%w: a correction names what it corrects", semantic.ErrInvalid)
+	case reason == "":
+		return fmt.Errorf("%w: a correction says why", semantic.ErrInvalid)
 	}
 	for i, op := range ops {
 		if !slices.Contains(allowed, op.Verb()) {
 			return fmt.Errorf("op %d: %w: a %s correction does not %s", i+1, semantic.ErrInvalid, c.Type, op.Verb())
+		}
+		if inv, ok := op.(semantic.Invalidate); ok && !slices.Contains(correctionKinds[c.Type], inv.Kind) {
+			return fmt.Errorf("op %d: %w: a %s correction does not invalidate a %s", i+1, semantic.ErrInvalid, c.Type, inv.Kind)
 		}
 	}
 	if c.Revokes == "" {
@@ -85,6 +114,9 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, ops []semantic.Op) e
 	}
 	if len(revoked) == 0 || revoked[0].Correction == nil || revoked[0].Status != Committed {
 		return fmt.Errorf("%w: %s is no correction in effect, to take back", semantic.ErrInvalid, c.Revokes)
+	}
+	if was := revoked[0].Correction.Target; was != c.Target {
+		return fmt.Errorf("%w: correction %s corrected %s %s, not %s %s", semantic.ErrInvalid, c.Revokes, was.Kind, was.ID, c.Target.Kind, c.Target.ID)
 	}
 	by, err := revocations(r)
 	if err != nil {
@@ -113,23 +145,71 @@ func revocations(r Reader) (map[string]string, error) {
 }
 
 // reached reports, as an error, whether what c corrects is there, as the
-// request leaves the semantic layer.
-func (c *Corrected) reached(r Reader) error {
+// request leaves the semantic layer, and, if the request changed anything,
+// was changed by it: itself, its recheck, or a link of evidence to it.
+func (c *Corrected) reached(r Reader, changes []Change) error {
 	if c == nil {
 		return nil
 	}
 	if _, err := load(r, c.Target); err != nil {
 		return fmt.Errorf("the correction's target: %w", err)
 	}
+	if len(changes) > 0 && !slices.ContainsFunc(changes, c.concerns) {
+		return fmt.Errorf("%w: the correction changes nothing of %s %s, which it corrects", semantic.ErrInvalid, c.Target.Kind, c.Target.ID)
+	}
 	return nil
+}
+
+// concerns reports whether ch changed what c corrects: the object itself, its
+// recheck, or a link of evidence from or to it.
+func (c *Corrected) concerns(ch Change) bool {
+	switch ch.Kind {
+	case c.Target.Kind:
+		return ch.Object == c.Target.ID
+	case semantic.KindRecheck:
+		return ch.Object == semantic.RecheckID(c.Target.Kind, c.Target.ID)
+	case semantic.KindEvidenceLink:
+		var l struct{ Evidence, Node, Relation string }
+		if json.Unmarshal(ch.After, &l) != nil {
+			return false
+		}
+		switch c.Target.Kind {
+		case semantic.KindEvidence:
+			return l.Evidence == c.Target.ID
+		case semantic.KindNode:
+			return l.Node == c.Target.ID
+		case semantic.KindRelation:
+			return l.Relation == c.Target.ID
+		}
+	}
+	return false
+}
+
+// correctionImpact rechecks what rests on what a correction changed, but for
+// the rechecks and the ontology, which have their own: the correction does
+// not wait for it.
+func correctionImpact(tx Tx, c *Corrected, changes []Change, at semantic.Stamp) error {
+	if c == nil {
+		return nil
+	}
+	var changed []Ref
+	for _, ch := range changes {
+		switch ch.Kind {
+		case semantic.KindRecheck, semantic.KindConcept, semantic.KindRelationType, semantic.KindRule:
+			continue
+		}
+		changed = append(changed, Ref{ch.Kind, ch.Object})
+	}
+	all, err := affected(tx, changed)
+	if err != nil {
+		return err
+	}
+	return reopen(tx, all, fmt.Sprintf("a %s correction of %s %s", c.Type, c.Target.Kind, c.Target.ID), at)
 }
 
 // Correct submits a person's correction: req, with what it corrects. The
 // receipt is the request's, and its record is among Corrections.
 func (rt *Runtime) Correct(ctx context.Context, person semantic.Caller, c Corrected, req ChangeRequest) (Receipt, error) {
-	if req.Reason == "" {
-		return Receipt{}, fmt.Errorf("%w: a correction says why", semantic.ErrInvalid)
-	}
 	req.Correction = &c
 	return rt.Submit(ctx, person, req)
 }
@@ -280,10 +360,11 @@ func setRule(tx Tx, op semantic.SetRule, at semantic.Stamp) error {
 }
 
 // keepsToRules reports, as an error, whether the semantic layer a request
-// leaves keeps the nodes the rules keep apart apart: none of them merged into
-// one node. It is checked whenever the request merges nodes or sets a rule,
-// by its ops: a node made and merged in one request changes as made.
-func keepsToRules(r Reader, ops []semantic.Op) error {
+// leaves, at version v, keeps the nodes the rules applying there keep apart
+// apart: none of them merged into one node. It is checked whenever the
+// request merges nodes or sets a rule, by its ops: a node made and merged in
+// one request changes as made.
+func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
 	if !slices.ContainsFunc(ops, func(op semantic.Op) bool {
 		switch op.(type) {
 		case semantic.MergeNodes, semantic.SetRule:
@@ -298,6 +379,9 @@ func keepsToRules(r Reader, ops []semantic.Op) error {
 		return err
 	}
 	for _, rule := range rules {
+		if Version(rule.Scope.From) > v {
+			continue // it applies from a later version
+		}
 		canonical := map[string]string{}
 		for _, id := range rule.Apart {
 			root, err := canonicalOf(r, id)
