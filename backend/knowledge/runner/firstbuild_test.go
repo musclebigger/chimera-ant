@@ -330,6 +330,14 @@ func TestABuildCancelledAsItsRunIsKeptIsKeptFailed(t *testing.T) {
 			if len(s.scopes) > 1 {
 				t.Errorf("the space was given %v: want the run organized once at most", s.scopes)
 			}
+			// The record the cancelled save would have kept, written late,
+			// is stale: the run was ended at a generation of its own.
+			if err := k.SaveRun(context.Background(), *k.late); !errors.Is(err, ErrStaleRecord) {
+				t.Errorf("the run's record written late: %v", err)
+			}
+			if rec, _, _ := k.LoadRun(context.Background(), b.Run); rec.State == Running {
+				t.Errorf("the run is kept running: %+v", rec)
+			}
 		})
 	}
 }
@@ -472,6 +480,29 @@ func TestABuildWhoseRunWasForcedToStopFailsWhateverItsLayer(t *testing.T) {
 	b, err := g.Advance(ctx, "E1")
 	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], string(Failed)) {
 		t.Errorf("a build whose run failed, its layer not judged: %+v, %v", b, err)
+	}
+}
+
+// TestAnAttemptMadeMeanwhileIsNotMadeAgain: an advance that found the build
+// waiting, then the attempt made by another before it claimed it, leaves the
+// attempt as it is kept, cancelled as the advance may be.
+func TestAnAttemptMadeMeanwhileIsNotMadeAgain(t *testing.T) {
+	bs := &builds{work: map[string]bool{"T1": true}, usableErr: errors.New("the database is gone")}
+	s := &space{}
+	g := &Gate{Runner: newRunner(&knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "T1/c1", "a")}}}}, s), Builds: bs}
+	if _, err := g.Dispatched(context.Background(), "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	found, _, _ := bs.LoadBuild(context.Background(), "E1") // waiting
+	if _, err := g.Advance(context.Background(), "E1"); err == nil {
+		t.Fatal("the layer judged with the database gone")
+	}
+	made, _, _ := bs.LoadBuild(context.Background(), "E1") // building, its run over
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := g.next(ctx, found)
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); err != nil || kept.Revision != made.Revision || got.Revision != made.Revision {
+		t.Errorf("an attempt made meanwhile: got %+v, %v; kept %+v; want it as it was kept, %+v", got, err, kept, made)
 	}
 }
 

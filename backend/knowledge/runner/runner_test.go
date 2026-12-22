@@ -23,9 +23,11 @@ type knowledge struct {
 	failSave int              // fail the save with this number, counting from 1
 	failOut  error
 	// cancel is called at the save numbered cancelSave, which fails, as
-	// when the caller cancels while the record is being kept.
+	// when the caller cancels while the record is being kept; the record
+	// is left in late, to be written late.
 	cancelSave int
 	cancel     context.CancelFunc
+	late       *RunRecord
 	// onLoad, if set, is called as a record is read, with the reader's
 	// context, before the read heeds it.
 	onLoad func()
@@ -68,6 +70,7 @@ func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	}
 	if len(k.saved)+1 == k.cancelSave {
 		k.cancelSave = 0
+		k.late = &r
 		k.cancel()
 		return context.Canceled
 	}

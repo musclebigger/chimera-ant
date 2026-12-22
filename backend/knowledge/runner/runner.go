@@ -265,6 +265,26 @@ func (rn *Runner) takeUp(ctx context.Context, id string) (*Run, bool, error) {
 	return run, true, nil
 }
 
+// fenceOff ends the run with id, claimed and found not kept, as cancelled,
+// over first, at a generation of its own: a record of it that a cancelled
+// start may yet write, late, is stale. It returns the run as kept.
+func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, detail string) (*Run, error) {
+	version, err := bounded(ctx, rn.callTimeout(), rn.Knowledge.Version)
+	if err != nil {
+		return nil, fmt.Errorf("runner: read the semantic version: %w", err)
+	}
+	run, err := NewRun(id, "", first, version, rn.Budget, rn.now())
+	if err != nil {
+		return nil, err
+	}
+	gen, err := rn.begin(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
+	}
+	run.fence(gen)
+	return rn.interrupt(ctx, run, Usage{}, Cancelled, detail)
+}
+
 func (rn *Runner) claim(id string) bool {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
