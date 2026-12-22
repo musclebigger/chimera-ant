@@ -413,6 +413,34 @@ func TestAnOntologyObjectChangesOnceARequest(t *testing.T) {
 	}
 }
 
+// TestAnOntologyChangeOfMeaningGoesAlone: a request that changes what the
+// ontology means, a concept or a relation type revised, deprecated or
+// invalidated, takes no source notice and no recheck resolution, which would
+// be judged, in order, against an ontology the request does not leave: a
+// resolution undone by the revision's impact, a source change carried, or
+// not, by a relation type as it was before or after. They go in the requests
+// before or after it.
+func TestAnOntologyChangeOfMeaningGoesAlone(t *testing.T) {
+	rt := drafted(t)
+	notice := semantic.UpdateSource{Source: "payments", Version: "v9"}
+	resolved := semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}
+	stopped := semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"}
+	revised := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments, by day"}
+	for name, ops := range map[string][]semantic.Op{
+		"a notice, then a relation type revised": {notice, stopped},
+		"a relation type revised, then a notice": {stopped, notice},
+		"a concept revised, then a resolution":   {revised, resolved},
+		"a concept deprecated, with a notice":    {semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-count", Reason: "x"}, notice},
+	} {
+		if err := try(t, rt, person, ops...); !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-fee", Domain: "D-pay", Name: "fee", Definition: "charged per payment"},
+		semantic.ReuseConcept{Concept: "C-count", Term: "tally"})
+	apply(t, rt, person, notice)
+}
+
 // TestWhatARequestLeavesKeepsToItsOntology: what a request commits keeps to
 // the ontology as it leaves it: a relation made before its concept was
 // tightened in the request is refused; a recheck found to hold before is
@@ -428,9 +456,12 @@ func TestWhatARequestLeavesKeepsToItsOntology(t *testing.T) {
 	}
 	apply(t, rt, agents, semantic.ReviseRelationType{ID: "RT-about", Name: "about", Definition: "a fact stated about an entity"})
 	onlyPaid := semantic.ReviseConcept{Concept: "C-count", Name: "payment count", Definition: "how many payments", Relations: []string{"RT-paid"}}
-	apply(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}, onlyPaid)
+	if err := try(t, rt, agents, semantic.ResolveRecheck{Kind: semantic.KindRelation, Object: "R1", Outcome: semantic.StillHolds}, onlyPaid); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a recheck resolved in the request that tightens its concept: %v", err)
+	}
+	apply(t, rt, agents, onlyPaid)
 	if open := rechecks(t, rt); open["relation:R1"] == nil {
-		t.Errorf("rechecks %v: want R1, found to hold before its concept was tightened in the request", sortedKeys(open))
+		t.Errorf("rechecks %v: want R1, to be verified under its concept as tightened", sortedKeys(open))
 	}
 	apply(t, rt, agents, semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted},
 		semantic.ResolveRecheck{Kind: semantic.KindNode, Object: "N2", Outcome: semantic.Invalid})

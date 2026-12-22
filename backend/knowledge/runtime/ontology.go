@@ -417,6 +417,34 @@ func ontologyTarget(op semantic.Op) (Ref, bool) {
 	return Ref{}, false
 }
 
+// alone reports, as an error, whether ops change what the ontology means, a
+// concept or a relation type revised, deprecated or invalidated, along with
+// a source notice or a recheck resolution: what those do depends on the
+// ontology at the point they are applied, and what the change affects is
+// rechecked only once the request settled, so in one request they would be
+// judged against an ontology the request does not leave. They go in the
+// requests before or after it.
+func alone(ops []semantic.Op) error {
+	meaning, judged := -1, -1
+	for i, op := range ops {
+		switch o := op.(type) {
+		case semantic.ReviseConcept, semantic.Deprecate, semantic.ReviseRelationType:
+			meaning = i
+		case semantic.Invalidate:
+			if o.Kind == semantic.KindConcept || o.Kind == semantic.KindRelationType {
+				meaning = i
+			}
+		case semantic.UpdateSource, semantic.ResolveRecheck:
+			judged = i
+		}
+	}
+	if meaning >= 0 && judged >= 0 {
+		return fmt.Errorf("op %d (%s): %w: a request that changes what the ontology means, as op %d (%s) does, takes no source notice or recheck resolution: send it in a request of its own",
+			judged+1, ops[judged].Verb(), semantic.ErrInvalid, meaning+1, ops[meaning].Verb())
+	}
+	return nil
+}
+
 // keepsTo reports, as an error, whether the node's live relations are of the
 // relation types the concept's members take part in, for it to be classified
 // under it.
