@@ -40,6 +40,10 @@ type Space struct {
 	// to: "" is for the items with no task, and for those whose task has no
 	// topic of its own.
 	Topics map[string]string
+	// Contracts are the contracts of the tasks (#6): one kind of Semantic
+	// Agent does every task, as the contract of the task it is given says,
+	// and no task is given without one. Nil gives tasks as they are.
+	Contracts krunner.Contracts
 	// Render writes the items published to a topic as the event its
 	// subscribers get; whole says the layer is to cover all of the semantic
 	// layer. It must not write the closing tag </publish>.
@@ -157,6 +161,9 @@ func (s *Space) publications(scope krunner.Scope) (string, error) {
 	var order []string
 	byTopic := map[string][]krunner.Item{}
 	for _, it := range scope.Items {
+		if _, ok := s.Contracts[it.Task]; s.Contracts != nil && it.Task != "" && !ok {
+			return "", fmt.Errorf("semanticagents: no contract for task %q", it.Task)
+		}
 		topic, ok := s.Topics[it.Task]
 		if !ok {
 			topic, ok = s.Topics[""]

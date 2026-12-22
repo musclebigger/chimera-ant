@@ -198,6 +198,8 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			}
 		}
 		return nil
+	case semantic.UnmergeNode:
+		return unmerge(tx, op, at)
 	case semantic.Relate:
 		t, err := tx.RelationType(op.Type)
 		if err != nil {

@@ -447,7 +447,8 @@ func alone(ops []semantic.Op) error {
 
 // judgedSince reports, as an error wrapping ErrConflict, whether a concept
 // or a relation type ops judge by changed what it means after base: the
-// concept a node is classified under; a concept reused; a relation's type,
+// concept a node is classified under, or taken back under, out of a merge; a
+// concept reused; a relation's type,
 // and the concepts of its ends, whose members take part in the relations they
 // allow, and under which the ends were when it was judged; the concepts
 // an index covers; the relation types a concept says its members take part
@@ -491,6 +492,16 @@ func judgedSince(r Reader, base Version, ops []semantic.Op) error {
 			}
 		case semantic.ReuseConcept:
 			add(semantic.KindConcept, o.Concept)
+		case semantic.UnmergeNode:
+			// Taken back, it is classified again under its concept.
+			n, err := r.Node(o.Node)
+			switch {
+			case IsNotFound(err):
+			case err != nil:
+				return err
+			default:
+				add(semantic.KindConcept, n.Concept)
+			}
 		case semantic.CreateIndex:
 			add(semantic.KindConcept, o.Concepts...)
 		case semantic.ScopeIndex:

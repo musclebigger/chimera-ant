@@ -85,6 +85,10 @@ type AddNode struct {
 	DerivedFrom []string
 }
 
+// UnmergeNode undoes a merge made in error: the node is taken back out of the
+// node it was merged into.
+type UnmergeNode struct{ Node string }
+
 // ClassifyNode classifies a node under a concept.
 type ClassifyNode struct{ Node, Concept string }
 
@@ -219,6 +223,7 @@ func (AddNode) Verb() string            { return "add node" }
 func (ClassifyNode) Verb() string       { return "classify node" }
 func (VerifyNode) Verb() string         { return "verify node" }
 func (MergeNodes) Verb() string         { return "merge nodes" }
+func (UnmergeNode) Verb() string        { return "unmerge node" }
 func (Relate) Verb() string             { return "relate" }
 func (RecordEvidence) Verb() string     { return "record evidence" }
 func (LinkEvidence) Verb() string       { return "link evidence" }
@@ -246,6 +251,7 @@ func (AddNode) Allowed() []Role            { return organizers }
 func (ClassifyNode) Allowed() []Role       { return correctors }
 func (VerifyNode) Allowed() []Role         { return correctors }
 func (MergeNodes) Allowed() []Role         { return correctors }
+func (UnmergeNode) Allowed() []Role        { return correctors }
 func (Relate) Allowed() []Role             { return correctors }
 func (RecordEvidence) Allowed() []Role     { return organizers }
 func (LinkEvidence) Allowed() []Role       { return correctors }

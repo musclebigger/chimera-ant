@@ -185,7 +185,7 @@ const objectProgress = {
       ['归并 Consolidation', 'todo', ''],
       ['关联 Relationship', 'todo', ''],
       ['抽象 Abstraction', 'todo', ''],
-      ['任务类型由派发的任务契约决定', 'partial', 'backend/agents/semanticagents 按层把对象按任务类型发到对应话题；四类任务的契约与提示词还在临时测试底座里'],
+      ['任务类型由派发的任务契约决定', 'done', '任务契约（knowledge/runner Contract：提示词来自 Prompt 管理、结果可提交的操作）由 Knowledge Runner 声明，Space 不给没有契约的任务（#6）；同一种语义 Agent 按事件写明的契约做分类、归并、关联、抽象、复核，结果按契约校验；四类任务的契约提示词在临时测试底座里'],
       ['为 Knowledge Runner 运行语义空间：总线入口不调用模型，总线安静时问 Runner 下一步', 'done', 'backend/agents/semanticagents（#8）'],
     ]],
     ['Ontology', [
@@ -311,7 +311,7 @@ objectProgress[62] = [
     ['资源记录与 Token 预算：每层记下已用的轮数和 token，超过预算即强制退出', 'done', '#8；token 由 harness 上报，目前只有 claude-code 上报'],
   ]],
   ['组织任务', [
-    ['四类组织任务的派发与生命周期', 'todo', '#6'],
+    ['四类组织任务的派发与生命周期', 'done', '#6：任务契约、按契约派发与结果校验；归并可撤销（UnmergeNode）'],
     ['纠正后调度修复任务、创建重新验证任务', 'partial', '来源变化影响到的对象由 Runtime 列为待复核，Runner 作为 verify 任务交给语义空间（#14）；人工纠正后的修复在 #13'],
   ]],
   ['运行事实', [
@@ -396,9 +396,9 @@ const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据�
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
-    space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；分类、归并、关联、抽象按订阅的事件接力；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
-    prompts: [['semantic/protocol.md', 'revised'], ['semantic/classifier.md', 'revised'], ['semantic/consolidator.md', 'revised'],
-      ['semantic/relater.md', 'revised'], ['semantic/abstractor.md', 'revised']],
+    space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；成员是同一种语义 Agent，提示词是协议加全部任务契约，按事件写明的契约做分类、归并、关联、抽象、复核并按订阅的事件接力，结果按契约校验；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
+    prompts: [['semantic/protocol.md', 'revised'], ['semantic/tasks/classify.md', 'revised'], ['semantic/tasks/consolidate.md', 'revised'],
+      ['semantic/tasks/relate.md', 'revised'], ['semantic/tasks/abstract.md', 'revised'], ['semantic/tasks/verify.md', 'pending']],
     lessons: [
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
       ['由一个 agent 决定派给谁，容易过度派发：第一版里任务只要求分类和归并，入口却把分类、归并、关联、抽象四个话题全发了，四个成员都跑了一遍。', '2026-12-20 真模型运行（第一版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-123212'],
@@ -494,6 +494,7 @@ export const sediment = {
       ['不预设目录时，成员按语义域各建了一个根索引，没有拆分层级，也没有每个概念一个：3 个域 10 个概念，3 个索引，各覆盖本域的概念、组织 5 到 7 个节点。层级要等索引里的东西多到需要拆的时候才会出现。', '2026-12-21 #4 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-231140'],
       ['本体版本按提交计，一份草稿要作为一个变更请求提交，v1 才是首轮草稿：testbed 把成员数组里的每个操作各自作为一个请求提交，第一次运行定义 7 个概念、6 种关系类型、修订 1 次，本体就走到了 v14，v1 只是第一个关系类型。正式的 Semantic Agents 起草本体时应把一次起草的概念和关系类型放进同一个请求。', '2026-12-21 #7 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerInheritsOntology/20261221-234746 与 20261221-235322'],
       ['带入的本体包被当作起草依据，而不是原样照搬：第二次运行拿到上一次导出的 7 个概念，成员逐个重新定义，source 都写明来自 dabstep-run-1@v14，名称、别名、定义保持一致；同一数据集上全部采用是合理的。复用（reuse）这次没有用到：同一份数据里没有出现新叫法。', '2026-12-21 #7 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerInheritsOntology/20261221-234746 与 20261221-235322'],
+      ['同一种语义 Agent 按事件写明的任务契约做事，跑下来没有越界：5 个成员共用一份提示词（协议加全部任务契约），一次运行 55 个变更请求，没有一个因为不在任务契约里被拒；被拒的 2 个都是 Runtime 的确定性校验。角色写死在提示词里不是让成员守本分的必要条件，契约和结果校验就够了。', '2026-12-22 #6 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261222-001147'],
       ['影响范围取决于来源的粒度：testbed 把所有 SQL 查询都记在同一个来源 query 下，改一次这个来源就牵动了 9 个对象，其中多数用的是别的查询。计算结果作为来源时，应以运行记录或查询为单位（来源类型 computation 的位置写运行与输入版本），否则来源变化会把不相干的结论都拖进复核。', impRun],
       ['替身视图与数据库逐项核对一致：每次运行后核对语义域、关系类型、概念、节点的域、概念与统一节点、关系和综合结论，全部一致；这证明成员提交的变更确实按 #3 的 Schema 落进了 SQLite。', rtRun],
     ],
