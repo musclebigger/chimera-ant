@@ -1,0 +1,198 @@
+package runner
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// backlog is a scripted backlog: what waits, new candidates and changes,
+// the run holding it and what each run took.
+type backlog struct {
+	mu       sync.Mutex
+	pending  []string // candidates, and changes named change:...
+	running  string
+	runs     int
+	last     time.Time
+	took     map[string][]string
+	done     []string
+	settled  []string
+	failures int
+}
+
+func (b *backlog) Waiting(context.Context) (Backlogged, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changes := 0
+	for _, id := range b.pending {
+		if strings.HasPrefix(id, "change:") {
+			changes++
+		}
+	}
+	return Backlogged{New: len(b.pending) - changes, Changes: changes, Running: b.running, Runs: b.runs, Last: b.last, Version: "v9"}, nil
+}
+
+func (b *backlog) Claim(_ context.Context, run string, limit int) (Scope, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running != "" {
+		return Scope{}, ErrBacklogHeld
+	}
+	n := len(b.pending)
+	if limit > 0 {
+		n = min(n, limit)
+	}
+	took := slices.Clone(b.pending[:n])
+	b.pending = b.pending[n:]
+	b.running, b.runs = run, b.runs+1
+	if b.took == nil {
+		b.took = map[string][]string{}
+	}
+	b.took[run] = took
+	var sc Scope
+	for _, id := range took {
+		sc.Items = append(sc.Items, item(id, "new"))
+	}
+	return sc, nil
+}
+
+func (b *backlog) Settle(_ context.Context, run string, left Scope, failed bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.settled = append(b.settled, run)
+	for _, id := range b.took[run] {
+		if failed || slices.ContainsFunc(left.Items, func(i Item) bool { return string(i.Object) == id }) {
+			b.pending = append(b.pending, id)
+		} else {
+			b.done = append(b.done, id)
+		}
+	}
+	if failed {
+		b.failures++
+	}
+	b.running, b.last = "", t0
+	return nil
+}
+
+func waitFor(t *testing.T, b *Bypass) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBypassRunsWhenATriggerIsDue: a run goes when enough new nodes wait,
+// or the timer is due, and not otherwise; each takes a batch at most, and
+// runs follow one another until nothing due is left.
+func TestBypassRunsWhenATriggerIsDue(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1"}, last: t0}
+	s := &space{}
+	b := &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, Every: 6 * time.Hour, NewNodes: 3, Batch: 2, Now: func() time.Time { return t0.Add(time.Hour) }}
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 0 {
+		t.Fatalf("a run with one new node waiting and the timer not due: %v", s.scopes)
+	}
+	bl.mu.Lock()
+	bl.pending = append(bl.pending, "W1/c2", "W2/c1", "W2/c2", "W3/c1")
+	bl.mu.Unlock()
+	b.Notify()
+	waitFor(t, b)
+	// Five wait: two batches of two take them below the threshold; the one
+	// left waits for the timer.
+	if len(s.scopes) != 2 || len(s.scopes[0].Items) != 2 || len(bl.pending) != 1 {
+		t.Fatalf("runs over %v; %v left", s.scopes, bl.pending)
+	}
+	b.Now = func() time.Time { return t0.Add(7 * time.Hour) }
+	b.Notify()
+	waitFor(t, b)
+	if len(s.scopes) != 3 || len(bl.pending) != 0 || len(bl.done) != 5 || !slices.Equal(bl.settled, []string{"bypass/1", "bypass/2", "bypass/3"}) {
+		t.Errorf("with the timer due: runs %v, left %v, done %v, settled %v", s.scopes, bl.pending, bl.done, bl.settled)
+	}
+}
+
+// TestBypassTakesNoticesWhileARunGoesOnOnce: notices while a run goes on
+// make no run alongside it, and the backlog is looked at again once it ends;
+// changes waiting trigger a run with no new node at all.
+func TestBypassTakesNoticesWhileARunGoesOnOnce(t *testing.T) {
+	bl := &backlog{pending: []string{"change:recheck-N1"}}
+	release, started := make(chan struct{}), make(chan struct{})
+	s := &space{work: func(_ context.Context, layer int) error {
+		if layer == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	}}
+	b := &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, Changes: 1}
+	b.Notify()
+	for i := 0; i < 5; i++ {
+		b.Notify()
+	}
+	<-started
+	bl.mu.Lock()
+	held := bl.running
+	bl.mu.Unlock()
+	close(release)
+	waitFor(t, b)
+	if held != "bypass/1" {
+		t.Errorf("the backlog was held by %q while the run went on", held)
+	}
+	if bl.runs != 1 || !slices.Equal(bl.done, []string{"change:recheck-N1"}) {
+		t.Errorf("%d runs, done %v", bl.runs, bl.done)
+	}
+}
+
+// TestBypassPutsBackWhatAFailedRunTook: what a failed run took, and what a
+// run stopped by the Evaluation's end took, waits again; a run left holding
+// the backlog by a restart is taken up and its batch put back.
+func TestBypassPutsBackWhatAFailedRunTook(t *testing.T) {
+	bl := &backlog{pending: []string{"W1/c1", "W1/c2"}}
+	b := &Bypass{Runner: newRunner(&knowledge{failOut: context.DeadlineExceeded}, &space{}), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	waitFor(t, b)
+	if bl.failures != 1 || len(bl.done) != 0 || len(bl.pending) != 2 {
+		t.Errorf("after a failed run: %d failed, done %v, waiting %v", bl.failures, bl.done, bl.pending)
+	}
+
+	bl = &backlog{pending: []string{"W1/c1"}}
+	started := make(chan struct{})
+	s := &space{work: func(ctx context.Context, layer int) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	b = &Bypass{Runner: newRunner(&knowledge{}, s), Backlog: bl, NewNodes: 1}
+	b.Notify()
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	left, err := b.Close(ctx)
+	if err != nil || left.New != 1 || left.Running != "" || left.Version != "v9" {
+		t.Errorf("as the Evaluation ended: %+v, %v", left, err)
+	}
+	b.Notify()
+	if err := b.Wait(ctx); err != nil || bl.runs != 1 {
+		t.Errorf("a notice after closing ran %d runs: %v", bl.runs, err)
+	}
+
+	k := &knowledge{}
+	bl = &backlog{pending: []string{"W1/c1"}}
+	if _, err := bl.Claim(ctx, "bypass/1", 0); err != nil {
+		t.Fatal(err)
+	}
+	gen, _ := k.Begin(ctx, "bypass/1")
+	must(t, k.SaveRun(ctx, RunRecord{ID: "bypass/1", Generation: gen, Revision: 1, Budget: budget, Started: t0, State: Running,
+		Layers: []Layer{{Number: 1, Scope: scope(item("W1/c1", "new"))}}}))
+	b = &Bypass{Runner: newRunner(k, &space{}), Backlog: bl}
+	b.Notify()
+	waitFor(t, b)
+	if bl.running != "" || len(bl.pending) != 1 || bl.failures != 1 {
+		t.Errorf("after a restart: held by %q, waiting %v, %d failed", bl.running, bl.pending, bl.failures)
+	}
+}

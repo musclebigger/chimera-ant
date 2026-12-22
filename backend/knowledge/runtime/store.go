@@ -98,6 +98,20 @@ type Reader interface {
 	Runs(state runner.State) ([]*runner.RunRecord, error)
 	// Build returns the first build kept for the Evaluation.
 	Build(evaluation string) (*runner.Build, error)
+
+	// The backlog.
+
+	// WaitingCandidates returns up to limit, 0 for all, of the candidates
+	// of the work kept that no node was made of and no bypass run took up,
+	// in the order they were written.
+	WaitingCandidates(limit int) ([]semantic.Source, error)
+	// BacklogEntry returns what was kept of something of the backlog a
+	// bypass run took up, and whether anything was.
+	BacklogEntry(kind, ref string) (BacklogEntry, bool, error)
+	// Claimed returns what the run took up and holds.
+	Claimed(run string) ([]BacklogEntry, error)
+	// Bypassing returns who holds the backlog.
+	Bypassing() (Bypassing, error)
 }
 
 // Tx reads and writes the objects in a transaction.
@@ -120,6 +134,11 @@ type Tx interface {
 	KeepRun(rec runner.RunRecord) error
 	// KeepBuild keeps an Evaluation's first build, in place of the one kept.
 	KeepBuild(b runner.Build) error
+	// KeepBacklog keeps what a bypass run did with something of the
+	// backlog, in place of what was kept.
+	KeepBacklog(e BacklogEntry) error
+	// SetBypassing keeps who holds the backlog.
+	SetBypassing(b Bypassing) error
 }
 
 // Ref names an object.
