@@ -221,30 +221,41 @@ func (c *Corrected) reached(r Reader) error {
 }
 
 // undoes reports, as an error, whether a request taking back a correction
-// leaves everything that correction changed as it left it: taking it back
-// changes back at least something it changed, a field of an object it
-// changed. What another request undid already is taken back.
+// leaves everything that correction itself changed as it left it: taking it
+// back changes back at least a field it changed of an object its operations
+// named, or of the recheck it resolved. What it changed unnamed, as an index
+// a merge leaves organizing the node merged into, and the rechecks it
+// reopened, others may change since, and that takes nothing back. What
+// another request undid already is taken back.
 func (c *Corrected) undoes(r Reader) error {
 	if c == nil || c.Revokes == "" {
 		return nil
-	}
-	changes, err := r.Changes(ChangeFilter{Request: c.Revokes})
-	if err != nil {
-		return err
 	}
 	revoked, err := r.Requests(RequestFilter{ID: c.Revokes})
 	if err != nil {
 		return err
 	}
-	// A recheck it resolved is what it changed; one it reopened, the
-	// target's or downstream, is not.
-	resolved := len(revoked) == 1 && slices.ContainsFunc(revoked[0].Ops, func(op LoggedOp) bool { return op.Verb == "resolve recheck" })
-	recheck := semantic.RecheckID(c.Target.Kind, c.Target.ID)
+	var own []Ref
+	for _, logged := range revoked[0].Ops {
+		op, err := semantic.Decode(logged.Verb, logged.Op)
+		if err != nil {
+			return err
+		}
+		own = append(own, named(op)...)
+		if o, ok := op.(semantic.ResolveRecheck); ok {
+			own = append(own, Ref{semantic.KindRecheck, semantic.RecheckID(o.Kind, o.Object)})
+		}
+	}
+	changes, err := r.Changes(ChangeFilter{Request: c.Revokes})
+	if err != nil {
+		return err
+	}
 	for _, ch := range changes {
-		if ch.Kind == semantic.KindRecheck && (ch.Object != recheck || !resolved) {
+		ref := Ref{ch.Kind, ch.Object}
+		if !slices.Contains(own, ref) {
 			continue
 		}
-		now, err := load(r, Ref{ch.Kind, ch.Object})
+		now, err := load(r, ref)
 		if err != nil {
 			return err
 		}

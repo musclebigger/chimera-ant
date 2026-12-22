@@ -556,3 +556,19 @@ func TestARevocationIsNotARecheckReopened(t *testing.T) {
 		t.Errorf("another link to N3 taking back L9: %v", err)
 	}
 }
+
+// TestARevocationIsJudgedByWhatTheCorrectionItselfChanged: what a merge
+// changed without naming it, an index it left organizing the node merged
+// into, changed since by another, takes nothing of the merge back.
+func TestARevocationIsJudgedByWhatTheCorrectionItselfChanged(t *testing.T) {
+	rt := layered(t)
+	n2 := runtime.Ref{Kind: semantic.KindNode, ID: "N2"}
+	merged, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsConsolidation, Target: n2}, "one merchant",
+		semantic.MergeNodes{Into: "N2", Nodes: []string{"N1"}})
+	must(t, err)
+	apply(t, rt, agents, semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N2", "N5"}})
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsConsolidation, Target: n2, Revokes: merged.Request.ID}, "related instead",
+		semantic.Relate{ID: "R9", Type: "RT-about", From: "N2", To: "N3"}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a relation taking back the merge of N1 into N2, which stands: %v", err)
+	}
+}
