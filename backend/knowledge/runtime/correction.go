@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -113,8 +112,9 @@ func (c *Corrected) since(r Reader, base Version) error {
 
 // check reports, as an error, whether a request correcting as c, saying why
 // as reason, may be made by caller with ops: by a person, saying why, of a
-// type, each op of it, ending only what the type corrects; one taking back a
-// correction, of what that one corrected.
+// type, each op of it, naming what the correction corrects and ending only
+// what the type corrects; one taking back a correction, of what that one
+// corrected.
 func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops []semantic.Op) error {
 	if c == nil {
 		return nil
@@ -136,6 +136,9 @@ func (c *Corrected) check(r Reader, caller semantic.Caller, reason string, ops [
 		}
 		if inv, ok := op.(semantic.Invalidate); ok && !slices.Contains(correctionKinds[c.Type], inv.Kind) {
 			return fmt.Errorf("op %d: %w: a %s correction does not invalidate a %s", i+1, semantic.ErrInvalid, c.Type, inv.Kind)
+		}
+		if !slices.Contains(named(op), c.Target.ID) {
+			return fmt.Errorf("op %d (%s): %w: it names nothing of %s %s, which the correction corrects", i+1, op.Verb(), semantic.ErrInvalid, c.Target.Kind, c.Target.ID)
 		}
 	}
 	if c.Revokes == "" {
@@ -178,44 +181,71 @@ func revocations(r Reader) (map[string]string, error) {
 }
 
 // reached reports, as an error, whether what c corrects is there, as the
-// request leaves the semantic layer, and, if the request changed anything,
-// was changed by it: itself, its recheck, or a link of evidence to it.
-func (c *Corrected) reached(r Reader, changes []Change) error {
+// request leaves the semantic layer.
+func (c *Corrected) reached(r Reader) error {
 	if c == nil {
 		return nil
 	}
 	if _, err := load(r, c.Target); err != nil {
 		return fmt.Errorf("the correction's target: %w", err)
 	}
-	if len(changes) > 0 && !slices.ContainsFunc(changes, c.concerns) {
-		return fmt.Errorf("%w: the correction changes nothing of %s %s, which it corrects", semantic.ErrInvalid, c.Target.Kind, c.Target.ID)
-	}
 	return nil
 }
 
-// concerns reports whether ch changed what c corrects: the object itself, its
-// recheck, or a link of evidence from or to it.
-func (c *Corrected) concerns(ch Change) bool {
-	switch ch.Kind {
-	case c.Target.Kind:
-		return ch.Object == c.Target.ID
-	case semantic.KindRecheck:
-		return ch.Object == semantic.RecheckID(c.Target.Kind, c.Target.ID)
-	case semantic.KindEvidenceLink:
-		var l struct{ Evidence, Node, Relation string }
-		if json.Unmarshal(ch.After, &l) != nil {
-			return false
-		}
-		switch c.Target.Kind {
-		case semantic.KindEvidence:
-			return l.Evidence == c.Target.ID
-		case semantic.KindNode:
-			return l.Node == c.Target.ID
-		case semantic.KindRelation:
-			return l.Relation == c.Target.ID
-		}
+// named returns the objects op names: what it changes, and what it changes
+// that by.
+func named(op semantic.Op) []string {
+	switch o := op.(type) {
+	case semantic.DefineConcept:
+		return []string{o.ID}
+	case semantic.ReviseConcept:
+		return []string{o.Concept}
+	case semantic.ReuseConcept:
+		return []string{o.Concept}
+	case semantic.Deprecate:
+		return []string{o.ID, o.ReplacedBy}
+	case semantic.DefineRelationType:
+		return []string{o.ID}
+	case semantic.ReviseRelationType:
+		return []string{o.ID}
+	case semantic.AddNode:
+		return append([]string{o.ID}, o.DerivedFrom...)
+	case semantic.ClassifyNode:
+		return []string{o.Node, o.Concept}
+	case semantic.VerifyNode:
+		return []string{o.Node}
+	case semantic.MergeNodes:
+		return append([]string{o.Into}, o.Nodes...)
+	case semantic.UnmergeNode:
+		return []string{o.Node}
+	case semantic.Relate:
+		return []string{o.ID, o.From, o.To}
+	case semantic.RecordEvidence:
+		return []string{o.ID}
+	case semantic.LinkEvidence:
+		return []string{o.ID, o.Evidence, o.Node, o.Relation}
+	case semantic.ReviewEvidence:
+		return []string{o.Evidence}
+	case semantic.ResolveRecheck:
+		return []string{o.Object}
+	case semantic.CreateIndex:
+		return []string{o.ID}
+	case semantic.SetIndexNodes:
+		return append([]string{o.Index}, o.Nodes...)
+	case semantic.MoveIndex:
+		return []string{o.Index}
+	case semantic.ScopeIndex:
+		return []string{o.Index}
+	case semantic.SettleUnresolved:
+		return []string{o.ID}
+	case semantic.SetRule:
+		return []string{o.ID}
+	case semantic.RevokeRule:
+		return []string{o.ID}
+	case semantic.Invalidate:
+		return []string{o.ID}
 	}
-	return false
+	return nil
 }
 
 // correctionImpact rechecks what rests on what a correction changed, but for
@@ -393,7 +423,8 @@ func setRule(tx Tx, op semantic.SetRule, at semantic.Stamp) error {
 }
 
 // keepsToRules reports, as an error, whether the semantic layer a request
-// leaves, at version v, keeps apart the nodes the rules keep apart: a rule
+// leaves, at version v, keeps apart the nodes the rules keep apart, where a
+// rule applies to consolidating them (its domain, concept and task): a rule
 // the request sets keeps them apart wholly, whatever version it applies
 // from; a rule applying at v refuses a merge into what its nodes are in. A
 // merge it let be before it applied stands, for a person to undo, and holds
@@ -425,23 +456,45 @@ func keepsToRules(r Reader, ops []semantic.Op, v Version) error {
 		return err
 	}
 	for _, rule := range rules {
-		if !set[rule.ID] && Version(rule.Scope.From) > v {
-			continue // it applies from a later version
-		}
 		canonical := map[string]string{}
 		for _, id := range rule.Apart {
 			root, err := canonicalOf(r, id)
 			if err != nil {
 				return err
 			}
-			if other, ok := canonical[root]; ok && (set[rule.ID] || touched[root]) {
+			other, ok := canonical[root]
+			canonical[root] = id
+			if !ok || !set[rule.ID] && !touched[root] {
+				continue
+			}
+			// Merging is the consolidation task: the rule keeps them apart
+			// where it applies to consolidating what they are one in; one the
+			// request sets, whatever version it applies from.
+			applies, err := appliesTo(r, rule, root, v, set[rule.ID])
+			if err != nil {
+				return err
+			}
+			if applies {
 				return fmt.Errorf("%w: rule %s keeps %s and %s apart, which are one in node %s: %s",
 					semantic.ErrState, rule.ID, other, id, root, rule.Statement)
 			}
-			canonical[root] = id
 		}
 	}
 	return nil
+}
+
+// appliesTo reports whether rule applies to consolidating node at version v,
+// in its domain and under its concept; at any version, if set is true.
+func appliesTo(r Reader, rule *semantic.Rule, node string, v Version, set bool) (bool, error) {
+	n, err := r.Node(node)
+	if err != nil {
+		return false, err
+	}
+	at := int(v)
+	if set {
+		at = max(at, rule.Scope.From)
+	}
+	return rule.Applies(semantic.RuleScope{Domain: n.Domain, Concept: n.Concept, Task: "consolidate", From: at}), nil
 }
 
 // canonicalOf returns the node a node is merged into, down the chain, or the

@@ -17,6 +17,10 @@ import (
 // traceCapacity is how many events may wait to be kept.
 const traceCapacity = 1024
 
+// errTraceUnavailable is wrapped by the error of reading the trace while its
+// store could not be opened.
+var errTraceUnavailable = errors.New("the behavior trace is unavailable")
+
 func (s *server) recordEvent(w http.ResponseWriter, r *http.Request) error {
 	var e trace.Event
 	if err := decode(w, r, &e); err != nil {
@@ -42,6 +46,16 @@ func (s *server) listEvents(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, append([]trace.Event{}, events...))
 }
 
+// traceHealth tells what came of the events recorded, and why the trace
+// keeps none, if it cannot open its store.
 func (s *server) traceHealth(w http.ResponseWriter, _ *http.Request) error {
-	return writeJSON(w, http.StatusOK, s.trace.Health())
+	var health struct {
+		trace.Health
+		Unavailable string `json:"unavailable,omitempty"`
+	}
+	health.Health = s.trace.Health()
+	if s.traceDown != nil {
+		health.Unavailable = s.traceDown.Error()
+	}
+	return writeJSON(w, http.StatusOK, health)
 }

@@ -386,7 +386,7 @@ func commit(tx Tx, caller semantic.Caller, req ChangeRequest, at semantic.Stamp,
 	if err := keepsToRules(tx, req.Ops, current+1); err != nil {
 		return nil, err
 	}
-	if err := req.Correction.reached(tx, changes); err != nil {
+	if err := req.Correction.reached(tx); err != nil {
 		return nil, err
 	}
 	for _, c := range changes {

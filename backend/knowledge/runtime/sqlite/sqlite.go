@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -35,7 +36,9 @@ var _ runtime.Store = (*Store)(nil)
 
 // Open opens the database at path, creating it and its tables if need be.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// The path as a file URI: a # or a % in it is part of the path.
+	dsn := (&url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path),
+		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

@@ -64,7 +64,7 @@ func TestEveryKindOfCorrectionGoesByOneContract(t *testing.T) {
 		"saying no why": {runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, person, "",
 			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrInvalid},
 		"of what is not": {runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N9"}}, person, "x",
-			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrNotFound},
+			[]semantic.Op{semantic.VerifyNode{Node: "N9", Verification: semantic.Refuted}}, semantic.ErrNotFound},
 		"of no type": {runtime.Corrected{Type: "taste", Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, person, "x",
 			[]semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}}, semantic.ErrInvalid},
 	} {
@@ -368,5 +368,30 @@ func TestARuleAppliesToMergesFromItsVersionOn(t *testing.T) {
 	if err := try(t, rt, agents, semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "z", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
 		semantic.MergeNodes{Into: "N1", Nodes: []string{"N9"}}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("a merge into N1, which N2 is in against RULE-soon, now applying: %v", err)
+	}
+}
+
+// TestEveryOperationOfACorrectionNamesItsTarget: a correction of N1 does
+// nothing that names none of it, as verifying N2 alongside.
+func TestEveryOperationOfACorrectionNamesItsTarget(t *testing.T) {
+	rt := layered(t)
+	if _, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "N1 and N2",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Refuted}, semantic.VerifyNode{Node: "N2", Verification: semantic.Refuted}); !errors.Is(err, semantic.ErrInvalid) {
+		t.Errorf("a correction of N1 verifying N2 too: %v", err)
+	}
+}
+
+// TestARuleKeepsNodesApartWithinItsScope: a rule keeps nodes apart where it
+// applies, and refuses no merge elsewhere: a rule of another domain, or of
+// another task than consolidating, refuses none.
+func TestARuleKeepsNodesApartWithinItsScope(t *testing.T) {
+	rt := layered(t)
+	for id, scope := range map[string]semantic.RuleScope{"RULE-geo": {Domain: "D-geo"}, "RULE-classify": {Task: "classify"}} {
+		_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: id}}, "scoped "+id,
+			semantic.SetRule{ID: id, Statement: "N1 and N2 apart, there", Scope: scope, Apart: []string{"N1", "N2"}})
+		must(t, err)
+	}
+	if err := try(t, rt, agents, semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}}); err != nil {
+		t.Errorf("a merge in D-pay, by rules of D-geo and of classifying: %v", err)
 	}
 }
