@@ -29,7 +29,7 @@ type Runner struct {
 	// asked counts the claims of the backlog any asked for, not yet
 	// answered; answered is closed once none is.
 	looking  bool
-	again    bool // asked to look as another looked
+	askers   []*Bypass // those that asked to look as one looked
 	asked    int
 	answered chan struct{}
 }

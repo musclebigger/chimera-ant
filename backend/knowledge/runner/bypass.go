@@ -78,26 +78,30 @@ func bypassRun(id string) bool { return strings.HasPrefix(id, "bypass/") }
 // look makes a Bypass the one of its Runner looking at the backlog, and
 // reports whether it is; unlook ends its look. Claiming, running and taking
 // up a run left are one Bypass's at a time, so none takes another's claim,
-// as it is made, for a hold left.
-// A Bypass asking to look as another does has that one look again.
-func (rn *Runner) look() bool {
+// as it is made, for a hold left. A Bypass asking to look as another does,
+// asker, is told once that one is through, to look by its own triggers.
+func (rn *Runner) look(asker *Bypass) bool {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	if rn.looking {
-		rn.again = true
+		if asker != nil && !slices.Contains(rn.askers, asker) {
+			rn.askers = append(rn.askers, asker)
+		}
 		return false
 	}
 	rn.looking = true
 	return true
 }
 
-// unlook reports whether another asked to look meanwhile.
-func (rn *Runner) unlook() bool {
+// unlook ends the look, and tells those that asked to look meanwhile.
+func (rn *Runner) unlook() {
 	rn.mu.Lock()
-	defer rn.mu.Unlock()
-	again := rn.again
-	rn.looking, rn.again = false, false
-	return again
+	askers := rn.askers
+	rn.looking, rn.askers = false, nil
+	rn.mu.Unlock()
+	for _, b := range askers {
+		b.Notify()
+	}
 }
 
 // claimAsked counts a claim of the backlog asked for, and claimAnswered its
@@ -240,7 +244,7 @@ func (b *Bypass) Close(ctx context.Context) (Backlogged, error) {
 	// held, so that no Bypass of the Runner claims the backlog any more,
 	// once every claim cut short is answered, as it may be made all the
 	// same.
-	if !b.Runner.look() {
+	if !b.Runner.look(nil) {
 		return Backlogged{}, fmt.Errorf("runner: closing while another Bypass of the Runner looks at the backlog: %w", ErrBacklogHeld)
 	}
 	defer b.Runner.unlook()
@@ -292,17 +296,12 @@ func (b *Bypass) loop(ctx context.Context, done chan struct{}) {
 // and whether it got something of its batch done. A run's hold on the
 // backlog is ended as the run is kept, not as it stands in memory.
 func (b *Bypass) once(ctx context.Context) (ran, done bool, err error) {
-	if !b.Runner.look() {
-		// Another Bypass of the Runner looks at it, and looks again.
+	if !b.Runner.look(b) {
+		// Another Bypass of the Runner looks at it, and tells this one
+		// once it is through.
 		return false, false, nil
 	}
-	defer func() {
-		if b.Runner.unlook() {
-			b.mu.Lock()
-			b.again = true
-			b.mu.Unlock()
-		}
-	}()
+	defer b.Runner.unlook()
 	return b.lookAt(ctx)
 }
 

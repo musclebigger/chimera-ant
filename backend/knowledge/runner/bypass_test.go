@@ -528,7 +528,7 @@ func TestClosingWaitsForAClaimOutstanding(t *testing.T) {
 func TestClosingWhileAnotherLooksFails(t *testing.T) {
 	rn := newRunner(&knowledge{}, &space{})
 	b := &Bypass{Runner: rn, Backlog: &backlog{pending: []string{"W1/c1"}}, NewNodes: 1}
-	if !rn.look() {
+	if !rn.look(nil) {
 		t.Fatal("the backlog claimed")
 	}
 	defer rn.unlook()
@@ -632,7 +632,7 @@ func TestClosingHoldsTheBacklogAsItWaits(t *testing.T) {
 	}()
 	for {
 		// Closing holds the backlog once it waits.
-		if !rn.look() {
+		if !rn.look(nil) {
 			break
 		}
 		rn.unlook()
@@ -768,11 +768,12 @@ func TestOnlyBypassStartsBypassRuns(t *testing.T) {
 }
 
 // TestANoticeToAnotherBypassIsLookedAt: a notice to a Bypass while another
-// of the Runner looks has that one look again, so work due meanwhile runs.
+// of the Runner looks is taken by it once that one is through, by its own
+// triggers, so work due for it meanwhile runs.
 func TestANoticeToAnotherBypassIsLookedAt(t *testing.T) {
 	bl := &backlog{pending: []string{"W1/c1"}}
 	rn := newRunner(&knowledge{}, &space{})
-	first := &Bypass{Runner: rn, Backlog: bl, NewNodes: 2}
+	first := &Bypass{Runner: rn, Backlog: bl, NewNodes: 100}
 	other := &Bypass{Runner: rn, Backlog: bl, NewNodes: 2}
 	bl.waited = func() {
 		bl.waited = nil
@@ -786,7 +787,8 @@ func TestANoticeToAnotherBypassIsLookedAt(t *testing.T) {
 	}
 	first.Notify()
 	waitFor(t, first)
+	waitFor(t, other)
 	if bl.runs != 1 || len(bl.done) != 2 {
-		t.Errorf("%d runs, done %v; want the work due run", bl.runs, bl.done)
+		t.Errorf("%d runs, done %v; want the work due for the other run", bl.runs, bl.done)
 	}
 }
