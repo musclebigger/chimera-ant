@@ -94,3 +94,24 @@ func TestFactsCountWhatWasAskedAndWhatTookEffect(t *testing.T) {
 		t.Errorf("a window past the latest version: %v", err)
 	}
 }
+
+// TestFactsCountEveryPersonsChange: a person's request made without the
+// contract of corrections is counted among the corrections, of no type, and
+// one that changed nothing at the version it was taken at.
+func TestFactsCountEveryPersonsChange(t *testing.T) {
+	rt := layered(t)
+	base := current(t, rt)
+	apply(t, rt, person, semantic.VerifyNode{Node: "N2", Verification: semantic.Verified})
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsVerification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N1"}}, "already unverified",
+		semantic.VerifyNode{Node: "N1", Verification: semantic.Unverified})
+	must(t, err)
+	facts, err := rt.Facts(ctx, runtime.FactFilter{From: base, To: runtime.Latest})
+	must(t, err)
+	want := []runtime.CorrectionFacts{
+		{Type: "", Status: runtime.CorrectionEffective, Count: 1},
+		{Type: runtime.CorrectsVerification, Status: runtime.CorrectionUnchanged, Count: 1},
+	}
+	if fmt.Sprint(facts.Corrections) != fmt.Sprint(want) {
+		t.Errorf("corrections %+v, want %+v", facts.Corrections, want)
+	}
+}
