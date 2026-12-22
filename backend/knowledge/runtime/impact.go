@@ -385,16 +385,21 @@ func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
 	if err != nil {
 		return err
 	}
-	for _, ref := range []Ref{{semantic.KindDomain, n.Domain}, {semantic.KindConcept, n.Concept}} {
-		if ref.ID == "" {
-			continue
-		}
-		in, err := inEffect(tx, ref)
+	in, err := inEffect(tx, Ref{semantic.KindDomain, n.Domain})
+	if err != nil {
+		return err
+	}
+	if !in {
+		return fmt.Errorf("%w: node %s cannot be taken back into domain %s, which is no longer in effect", semantic.ErrState, n.ID, n.Domain)
+	}
+	if n.Concept != "" {
+		// Taken back under it, it is classified under it again.
+		c, err := tx.Concept(n.Concept)
 		if err != nil {
 			return err
 		}
-		if !in {
-			return fmt.Errorf("%w: node %s cannot be taken back under %s %s, which is no longer in effect", semantic.ErrState, n.ID, ref.Kind, ref.ID)
+		if err := c.Usable(); err != nil {
+			return fmt.Errorf("node %s cannot be taken back under concept %s: %w", n.ID, n.Concept, err)
 		}
 	}
 	canonical := n.MergedInto
@@ -405,12 +410,12 @@ func unmerge(tx Tx, op semantic.UnmergeNode, at semantic.Stamp) error {
 		return err
 	}
 	from, to := Ref{semantic.KindNode, n.ID}, Ref{semantic.KindNode, canonical}
-	queue := []step{{from, []Ref{from}}, {to, []Ref{from, to}}}
+	queue := []step{{from, []Ref{to, from}}, {to, []Ref{from, to}}}
 	rest, err := walk(tx, queue, map[Ref]bool{from: true, to: true})
 	if err != nil {
 		return err
 	}
-	all := append([]Affected{{Ref: to, Direct: true, Path: []Ref{from, to}}, {Ref: from, Direct: true, Path: []Ref{from}}}, rest...)
+	all := append([]Affected{{Ref: to, Direct: true, Path: []Ref{from, to}}, {Ref: from, Direct: true, Path: []Ref{to, from}}}, rest...)
 	return reopen(tx, all, fmt.Sprintf("node %s taken back out of node %s", n.ID, canonical), at)
 }
 

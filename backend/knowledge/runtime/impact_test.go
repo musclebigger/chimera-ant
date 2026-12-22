@@ -887,8 +887,8 @@ func TestAMergeMadeInErrorIsUndone(t *testing.T) {
 // TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode: taking a node back
 // out of the node it was merged into takes away what that one rested on:
 // what rests on it, and on the node it is merged into in turn, is rechecked.
-// A node whose concept was invalidated while it was merged is not taken back
-// under it.
+// A node whose concept was deprecated or invalidated while it was merged is
+// not taken back under it.
 func TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode(t *testing.T) {
 	rt := layered(t)
 	apply(t, rt, agents,
@@ -905,9 +905,16 @@ func TestAMergeUndoneRechecksWhatRestsOnTheCanonicalNode(t *testing.T) {
 			t.Errorf("rechecks %v: want %s, resting on what N1 was taken out of", sortedKeys(open), id)
 		}
 	}
+	if n1 := open["node:N1"]; n1 == nil || !n1.Direct {
+		t.Errorf("N1's recheck %+v: want it affected directly", n1)
+	}
 
 	apply(t, rt, agents, semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a gym"},
 		semantic.ClassifyNode{Node: "N1", Concept: "C-gym"}, semantic.MergeNodes{Into: "N10", Nodes: []string{"N1"}})
+	apply(t, rt, person, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "too narrow"})
+	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
+		t.Errorf("N1 taken back under C-gym, deprecated: %v", err)
+	}
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "no such concept"})
 	if err := try(t, rt, person, semantic.UnmergeNode{Node: "N1"}); !errors.Is(err, semantic.ErrState) {
 		t.Errorf("N1 taken back under C-gym, invalidated: %v", err)
