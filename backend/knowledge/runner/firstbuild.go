@@ -208,31 +208,32 @@ func (g *Gate) attempt(ctx context.Context, b *Build) error {
 	return g.keep(ctx, b)
 }
 
-// build runs b's attempt, or takes it up, and keeps how it ended.
+// build runs b's attempt, or takes it up, and keeps how it ended. The
+// attempt's run is claimed in the Runner from first to last: an attempt going
+// on here is left to whoever runs it, and only it keeps how it ended.
 func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
-	scope, err := g.firstScope(ctx, b.Tasks)
-	if err != nil {
+	if !g.Runner.claim(b.Run) {
+		return b, nil
+	}
+	defer g.Runner.release(b.Run)
+	run, err := g.run(ctx, b)
+	if err != nil && ctx.Err() == nil {
+		// It stays building: advancing it again takes it up.
 		return b, err
 	}
-	run, err := g.Runner.Start(ctx, b.Run, scope)
-	cancelled := ctx.Err() != nil
 	// How the build ended is kept even when ctx is done, each call within
 	// the Runner's CallTimeout.
 	ctx = context.WithoutCancel(ctx)
-	switch {
-	case errors.Is(err, ErrActive):
-		return b, nil
-	case err != nil && !cancelled:
-		// It stays building: advancing it again takes it up.
-		return b, err
-	case err != nil && run == nil:
-		// Cancelled before the run was kept: it never ran.
-		return g.finish(ctx, b, judged{problems: []string{"the run was cancelled before it began: " + err.Error()}})
-	case err != nil:
-		// Cancelled while the run was kept: it is taken up as after a
-		// restart, ended as abandoned, not run again.
-		if run, err = g.Runner.Start(ctx, b.Run, scope); err != nil {
+	if err != nil {
+		// Cancelled: the run is as it is kept. One left running is ended
+		// as abandoned, as after a restart, not run again; one never kept
+		// never ran.
+		var kept bool
+		if run, kept, err = g.Runner.takeUp(ctx, b.Run); err != nil {
 			return b, err
+		}
+		if !kept {
+			return g.finish(ctx, b, judged{problems: []string{"the run was cancelled before it began"}})
 		}
 	}
 	j, err := g.usable(ctx, b)
@@ -259,6 +260,15 @@ func (g *Gate) finish(ctx context.Context, b Build, j judged) (Build, error) {
 		return b, err
 	}
 	return b, nil
+}
+
+// run runs b's attempt, claimed, over the first round's candidates.
+func (g *Gate) run(ctx context.Context, b Build) (*Run, error) {
+	scope, err := g.firstScope(ctx, b.Tasks)
+	if err != nil {
+		return nil, err
+	}
+	return g.Runner.claimed(ctx, b.Run, "", scope)
 }
 
 // The calls to Knowledge Runtime, each within the Runner's CallTimeout.

@@ -26,6 +26,9 @@ type knowledge struct {
 	// when the caller cancels while the record is being kept.
 	cancelSave int
 	cancel     context.CancelFunc
+	// onLoad, if set, is called as a record is read, with the reader's
+	// context, before the read heeds it.
+	onLoad func()
 }
 
 func (k *knowledge) Begin(_ context.Context, run string) (int64, error) {
@@ -79,9 +82,15 @@ func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	return nil
 }
 
-func (k *knowledge) LoadRun(_ context.Context, id string) (RunRecord, bool, error) {
+func (k *knowledge) LoadRun(ctx context.Context, id string) (RunRecord, bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.onLoad != nil {
+		k.onLoad()
+		if err := ctx.Err(); err != nil {
+			return RunRecord{}, false, err
+		}
+	}
 	r, ok := k.records[id]
 	return r, ok, nil
 }

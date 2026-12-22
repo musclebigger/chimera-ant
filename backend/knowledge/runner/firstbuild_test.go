@@ -22,6 +22,9 @@ type builds struct {
 	version  string
 	problems []string
 	stall    bool // the database stalls: reads wait until ctx is done
+	// onScope and onUsable, if set, are called as the scope is read and as
+	// the layer is judged.
+	onScope, onUsable func()
 }
 
 func (s *builds) LoadBuild(ctx context.Context, evaluation string) (Build, bool, error) {
@@ -70,7 +73,13 @@ func (s *builds) Unkept(ctx context.Context, tasks []string) ([]string, error) {
 	return slices.DeleteFunc(slices.Clone(tasks), func(task string) bool { return s.work[task] }), nil
 }
 
-func (s *builds) FirstScope(_ context.Context, tasks []string) (Scope, error) {
+func (s *builds) FirstScope(ctx context.Context, tasks []string) (Scope, error) {
+	if s.onScope != nil {
+		s.onScope()
+	}
+	if err := ctx.Err(); err != nil {
+		return Scope{}, err
+	}
 	var sc Scope
 	for _, task := range tasks {
 		sc.Items = append(sc.Items, item(task+"/c1", "new"))
@@ -79,6 +88,9 @@ func (s *builds) FirstScope(_ context.Context, tasks []string) (Scope, error) {
 }
 
 func (s *builds) Usable(ctx context.Context, run string, tasks []string) (string, []string, error) {
+	if s.onUsable != nil {
+		s.onUsable()
+	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -301,6 +313,69 @@ func TestABuildCancelledAsItsRunIsKeptIsKeptFailed(t *testing.T) {
 				t.Errorf("the space was given %v: want the run organized once at most", s.scopes)
 			}
 		})
+	}
+}
+
+// TestABuildCancelledAsItsScopeIsReadIsKeptFailed: a build whose caller
+// cancels as the first round's candidates are read never ran, and is kept
+// failed, to be tried again.
+func TestABuildCancelledAsItsScopeIsReadIsKeptFailed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &space{}
+	bs := &builds{work: map[string]bool{"T1": true}, onScope: cancel}
+	g := &Gate{Runner: newRunner(&knowledge{}, s), Builds: bs}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], "before it began") || len(s.scopes) != 0 {
+		t.Errorf("cancelled as its scope was read: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
+		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestAnAttemptIsKeptOnlyByWhoeverRunsIt: an advance meeting an attempt
+// going on here, its run over and its layer being judged, leaves it to
+// whoever runs it, cancelled as it may be; the attempt keeps how it ended.
+func TestAnAttemptIsKeptOnlyByWhoeverRunsIt(t *testing.T) {
+	judging, judged := make(chan struct{}), make(chan struct{})
+	k := &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	bs := &builds{work: map[string]bool{"T1": true}, version: "v2"}
+	bs.onUsable = func() {
+		bs.onUsable = nil
+		close(judging)
+		<-judged
+	}
+	g := &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	if _, err := g.Dispatched(context.Background(), "E1", []string{"T1"}); err != nil {
+		t.Fatal(err)
+	}
+	var first Build
+	var firstErr error
+	done := make(chan struct{})
+	go func() {
+		first, firstErr = g.Advance(context.Background(), "E1")
+		close(done)
+	}()
+	<-judging
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	k.mu.Lock()
+	k.onLoad = cancel
+	k.mu.Unlock()
+	if b, err := g.Advance(ctx, "E1"); err != nil || b.State != BuildRunning {
+		t.Errorf("meeting the attempt going on: %+v, %v; want it left building", b, err)
+	}
+	close(judged)
+	<-done
+	if firstErr != nil || !first.Released() {
+		t.Errorf("the attempt: %+v, %v; want it released", first, firstErr)
+	}
+	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); !kept.Released() {
+		t.Errorf("kept %+v: want it released", kept)
 	}
 }
 

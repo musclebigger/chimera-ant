@@ -87,34 +87,20 @@ func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error)
 }
 
 func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (*Run, error) {
-	if rn.Knowledge == nil || rn.Space == nil {
-		return nil, errors.New("runner: Knowledge and Space are required")
-	}
 	if !rn.claim(id) {
 		return nil, fmt.Errorf("runner: run %s: %w", id, ErrActive)
 	}
 	defer rn.release(id)
+	return rn.claimed(ctx, id, previous, first)
+}
 
-	rec, ok, err := rn.load(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("runner: read run %s: %w", id, err)
+// claimed starts the run with id, claimed by the caller in this Runner.
+func (rn *Runner) claimed(ctx context.Context, id, previous string, first Scope) (*Run, error) {
+	if rn.Knowledge == nil || rn.Space == nil {
+		return nil, errors.New("runner: Knowledge and Space are required")
 	}
-	if ok {
-		run, err := RestoreRun(rec)
-		if err != nil {
-			return nil, fmt.Errorf("runner: run %s: %w", id, err)
-		}
-		if run.State() == Running {
-			// Ending it is an attempt at the run of its own, fencing off
-			// whatever the attempt that left it may still write.
-			gen, err := rn.begin(ctx, id)
-			if err != nil {
-				return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
-			}
-			run.fence(gen)
-			return rn.interrupt(ctx, run, run.used(), Abandoned, "the run was found left running, as by a restart")
-		}
-		return run, nil
+	if run, ok, err := rn.takeUp(ctx, id); err != nil || ok {
+		return run, err
 	}
 
 	version, err := bounded(ctx, rn.callTimeout(), rn.Knowledge.Version)
@@ -248,6 +234,35 @@ func bounded[T any](ctx context.Context, limit time.Duration, f func(context.Con
 		var zero T
 		return zero, context.Cause(ctx)
 	}
+}
+
+// takeUp returns the run with id as it is kept, ended as Abandoned if it was
+// left running, and whether it is kept at all; it starts nothing. The caller
+// claimed the run in this Runner.
+func (rn *Runner) takeUp(ctx context.Context, id string) (*Run, bool, error) {
+	rec, ok, err := rn.load(ctx, id)
+	if err != nil {
+		return nil, false, fmt.Errorf("runner: read run %s: %w", id, err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	run, err := RestoreRun(rec)
+	if err != nil {
+		return nil, true, fmt.Errorf("runner: run %s: %w", id, err)
+	}
+	if run.State() == Running {
+		// Ending it is an attempt at the run of its own, fencing off
+		// whatever the attempt that left it may still write.
+		gen, err := rn.begin(ctx, id)
+		if err != nil {
+			return nil, true, fmt.Errorf("runner: begin run %s: %w", id, err)
+		}
+		run.fence(gen)
+		run, err = rn.interrupt(ctx, run, run.used(), Abandoned, "the run was found left running, as by a restart")
+		return run, true, err
+	}
+	return run, true, nil
 }
 
 func (rn *Runner) claim(id string) bool {
