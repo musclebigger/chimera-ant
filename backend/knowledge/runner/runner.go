@@ -265,10 +265,10 @@ func (rn *Runner) takeUp(ctx context.Context, id string) (*Run, bool, error) {
 	return run, true, nil
 }
 
-// fenceOff ends the run with id, claimed and found not kept, as cancelled,
-// over first, at a generation of its own: a record of it that a cancelled
-// start may yet write, late, is stale. It returns the run as kept.
-func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, detail string) (*Run, error) {
+// fenceOff ends the run with id, claimed and found not kept, forced for
+// reason, over first, at a generation of its own: a record of it that a start
+// cut short may yet write, late, is stale. It returns the run as kept.
+func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, reason Reason, detail string) (*Run, error) {
 	version, err := bounded(ctx, rn.callTimeout(), rn.Knowledge.Version)
 	if err != nil {
 		return nil, fmt.Errorf("runner: read the semantic version: %w", err)
@@ -282,7 +282,7 @@ func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, detail s
 		return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
 	}
 	run.fence(gen)
-	return rn.interrupt(ctx, run, Usage{}, Cancelled, detail)
+	return rn.interrupt(ctx, run, Usage{}, reason, detail)
 }
 
 func (rn *Runner) claim(id string) bool {

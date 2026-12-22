@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -21,9 +23,14 @@ type backlog struct {
 	done     []string
 	settled  []string
 	failures int
+	stall    bool // the database stalls: reads wait until ctx is done
 }
 
-func (b *backlog) Waiting(context.Context) (Backlogged, error) {
+func (b *backlog) Waiting(ctx context.Context) (Backlogged, error) {
+	if b.stall {
+		<-ctx.Done()
+		return Backlogged{}, ctx.Err()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	changes := 0
@@ -194,5 +201,53 @@ func TestBypassPutsBackWhatAFailedRunTook(t *testing.T) {
 	waitFor(t, b)
 	if bl.running != "" || len(bl.pending) != 1 || bl.failures != 1 {
 		t.Errorf("after a restart: held by %q, waiting %v, %d failed", bl.running, bl.pending, bl.failures)
+	}
+}
+
+// TestABypassRunCancelledAsItIsKeptIsSettledAsKept: a bypass run cancelled
+// as its record is kept is settled as it is kept, not as it stood: one kept
+// is ended as abandoned, one never kept is ended as cancelled at a
+// generation of its own; either way its batch waits again, the backlog is
+// held no more, and the record its cancelled save would have kept, written
+// late, is stale.
+func TestABypassRunCancelledAsItIsKeptIsSettledAsKept(t *testing.T) {
+	for _, save := range []int{1, 2} {
+		t.Run(fmt.Sprintf("at save %d", save), func(t *testing.T) {
+			bl := &backlog{pending: []string{"W1/c1"}}
+			k := &knowledge{outcomes: []Outcome{{Version: "v2", Changes: []Change{chg("c1", "W1/c1", "a")}}}, cancelSave: save}
+			b := &Bypass{Runner: newRunner(k, &space{}), Backlog: bl, NewNodes: 1}
+			k.cancel = func() {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				b.cancel()
+			}
+			b.Notify()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			b.Wait(ctx)
+			if bl.running != "" || len(bl.pending) != 1 || bl.failures != 1 {
+				t.Errorf("held by %q, waiting %v, %d failed; want it put back", bl.running, bl.pending, bl.failures)
+			}
+			if rec, ok, _ := k.LoadRun(ctx, "bypass/1"); !ok || rec.State == Running {
+				t.Errorf("the run kept %+v, %v; want it ended", rec, ok)
+			}
+			if err := k.SaveRun(ctx, *k.late); !errors.Is(err, ErrStaleRecord) {
+				t.Errorf("the run's record written late: %v", err)
+			}
+		})
+	}
+}
+
+// TestBypassWaitsForKnowledgeRuntimeOnlySoLong: a stalled read of the
+// backlog ends the look within the Runner's CallTimeout.
+func TestBypassWaitsForKnowledgeRuntimeOnlySoLong(t *testing.T) {
+	rn := newRunner(&knowledge{}, &space{})
+	rn.CallTimeout = 20 * time.Millisecond
+	b := &Bypass{Runner: rn, Backlog: &backlog{stall: true}, NewNodes: 1}
+	b.Notify()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.Wait(ctx); !errors.Is(err, ErrRuntimeTimeout) {
+		t.Errorf("a stalled read: %v", err)
 	}
 }
