@@ -215,16 +215,26 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 		return b, err
 	}
 	run, err := g.Runner.Start(ctx, b.Run, scope)
+	cancelled := ctx.Err() != nil
+	// How the build ended is kept even when ctx is done, each call within
+	// the Runner's CallTimeout.
+	ctx = context.WithoutCancel(ctx)
 	switch {
 	case errors.Is(err, ErrActive):
 		return b, nil
-	case err != nil:
+	case err != nil && !cancelled:
 		// It stays building: advancing it again takes it up.
 		return b, err
+	case err != nil && run == nil:
+		// Cancelled before the run was kept: it never ran.
+		return g.finish(ctx, b, judged{problems: []string{"the run was cancelled before it began: " + err.Error()}})
+	case err != nil:
+		// Cancelled while the run was kept: it is taken up as after a
+		// restart, ended as abandoned, not run again.
+		if run, err = g.Runner.Start(ctx, b.Run, scope); err != nil {
+			return b, err
+		}
 	}
-	// The run kept how it ended, whatever stopped it; so is the build, even
-	// when ctx is done, each call within the Runner's CallTimeout.
-	ctx = context.WithoutCancel(ctx)
 	j, err := g.usable(ctx, b)
 	if err != nil {
 		return b, err
@@ -232,7 +242,12 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 	if e := run.Exit(); slices.Contains([]Reason{Failed, Cancelled, Abandoned}, e.Reason) {
 		j.problems = append([]string{fmt.Sprintf("the run was forced to stop, %s: %s", e.Reason, e.Detail)}, j.problems...)
 	}
-	// Released at the version the layer was judged usable at.
+	return g.finish(ctx, b, j)
+}
+
+// finish keeps how b ended, as judged: ready at the version the layer was
+// judged usable at, or failed, for its problems.
+func (g *Gate) finish(ctx context.Context, b Build, j judged) (Build, error) {
 	b.State, b.Problems = BuildFailed, j.problems
 	if len(j.problems) == 0 {
 		b.State, b.Version = BuildReady, j.version

@@ -40,8 +40,17 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if b.Revision != s.kept[b.Evaluation].Revision+1 {
+	kept, ok := s.kept[b.Evaluation]
+	if b.Revision != kept.Revision+1 {
 		return fmt.Errorf("build %s revision %d: %w", b.Evaluation, b.Revision, ErrStaleBuild)
+	}
+	if ok && !slices.Equal(b.Tasks, kept.Tasks) {
+		return fmt.Errorf("build %s: %w", b.Evaluation, ErrOtherTasks)
+	}
+	for _, other := range s.kept {
+		if !ok && other.Evaluation != b.Evaluation && slices.ContainsFunc(b.Tasks, func(task string) bool { return slices.Contains(other.Tasks, task) }) {
+			return fmt.Errorf("build %s: a task of %s: %w", b.Evaluation, other.Evaluation, ErrTaskTaken)
+		}
 	}
 	if s.kept == nil {
 		s.kept = map[string]Build{}
@@ -138,7 +147,10 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 	if len(s.scopes) != 1 {
 		t.Error("advancing a ready build ran it again")
 	}
-	if other, err := g.Dispatched(ctx, "E2", []string{"T1"}); err != nil || other.State != BuildWaiting {
+	if _, err := g.Dispatched(ctx, "E2", []string{"T1"}); !errors.Is(err, ErrTaskTaken) {
+		t.Errorf("another Evaluation dispatching E1's T1: %v", err)
+	}
+	if other, err := g.Dispatched(ctx, "E2", []string{"T9"}); err != nil || other.State != BuildWaiting {
 		t.Errorf("another Evaluation's build: %+v, %v", other, err)
 	}
 }
@@ -249,6 +261,46 @@ func TestACancelledFirstBuildIsKeptFailed(t *testing.T) {
 	}
 	if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
 		t.Errorf("kept %+v: want it failed, to be tried again", kept)
+	}
+}
+
+// TestABuildCancelledAsItsRunIsKeptIsKeptFailed: a build whose caller
+// cancels while its run's record is being kept is kept failed all the same,
+// to be tried again: a run kept is taken up and ended as abandoned, not run
+// again; one never kept never ran.
+func TestABuildCancelledAsItsRunIsKeptIsKeptFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		save int
+		want string
+	}{
+		{"as how it ended is kept", 2, string(Abandoned)},
+		{"as it begins", 1, "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			k := &knowledge{cancelSave: tc.save, cancel: cancel}
+			s := &space{}
+			bs := &builds{work: map[string]bool{"T1": true}}
+			g := &Gate{Runner: newRunner(k, s), Builds: bs}
+			if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); err != nil {
+				t.Fatal(err)
+			}
+			b, err := g.Advance(ctx, "E1")
+			if err != nil || b.State != BuildFailed || !strings.Contains(b.Problems[0], tc.want) {
+				t.Errorf("cancelled %s: %+v, %v", tc.name, b, err)
+			}
+			if kept, _, _ := bs.LoadBuild(context.Background(), "E1"); kept.State != BuildFailed {
+				t.Errorf("kept %+v: want it failed, to be tried again", kept)
+			}
+			if rec, ok, _ := k.LoadRun(context.Background(), b.Run); ok && rec.State == Running {
+				t.Errorf("the run is kept running: %+v", rec)
+			}
+			if len(s.scopes) > 1 {
+				t.Errorf("the space was given %v: want the run organized once at most", s.scopes)
+			}
+		})
 	}
 }
 

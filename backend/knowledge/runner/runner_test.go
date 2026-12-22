@@ -22,6 +22,10 @@ type knowledge struct {
 	gens     map[string]int64 // the latest generation assigned to each run
 	failSave int              // fail the save with this number, counting from 1
 	failOut  error
+	// cancel is called at the save numbered cancelSave, which fails, as
+	// when the caller cancels while the record is being kept.
+	cancelSave int
+	cancel     context.CancelFunc
 }
 
 func (k *knowledge) Begin(_ context.Context, run string) (int64, error) {
@@ -58,6 +62,11 @@ func (k *knowledge) SaveRun(_ context.Context, r RunRecord) error {
 	defer k.mu.Unlock()
 	if len(k.saved)+1 == k.failSave {
 		return errors.New("disk full")
+	}
+	if len(k.saved)+1 == k.cancelSave {
+		k.cancelSave = 0
+		k.cancel()
+		return context.Canceled
 	}
 	if kept, ok := k.records[r.ID]; ok && !r.Newer(kept) {
 		return fmt.Errorf("run %s, generation %d revision %d: %w", r.ID, r.Generation, r.Revision, ErrStaleRecord)
