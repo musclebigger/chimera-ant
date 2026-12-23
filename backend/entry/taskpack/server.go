@@ -48,10 +48,10 @@ func (e *Env) Server() *mcp.Server {
 	return s
 }
 
-// Serve opens the package in dir for a task granted grant, and serves its
-// tools over MCP on in and out, until in ends or ctx is done.
-func Serve(ctx context.Context, dir string, grant Grant, in io.ReadCloser, out io.WriteCloser) error {
-	env, err := Open(ctx, dir, grant)
+// Serve opens the package in dir for task, and serves its tools over MCP on
+// in and out, until in ends or ctx is done.
+func Serve(ctx context.Context, dir string, task Task, in io.ReadCloser, out io.WriteCloser) error {
+	env, err := Open(ctx, dir, task)
 	if err != nil {
 		return err
 	}

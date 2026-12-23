@@ -21,6 +21,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -169,8 +170,30 @@ func (p Package) check() error {
 			listed("dictionary", s.Dictionary)
 		}
 	}
+	// A document or dictionary is read by its name (see documentName): one
+	// name, one file.
+	named := map[string]string{}
+	name := func(what, path string) {
+		n := documentName(path)
+		if other, ok := named[n]; ok && other != path {
+			bad("%s %q is called %q, as %q is", what, path, n, other)
+		}
+		named[n] = path
+	}
+	for _, s := range p.DataSources {
+		if s.Dictionary != "" {
+			name("dictionary", s.Dictionary)
+		}
+	}
 	for _, d := range p.Documents {
 		listed("document", d.Path)
+		// A document is every task's to read; a dictionary only with its
+		// source's grant.
+		if slices.ContainsFunc(p.DataSources, func(s Source) bool { return s.Dictionary == d.Path }) {
+			bad("document %q is a data source's dictionary, read with the source's grant alone", d.Path)
+			continue
+		}
+		name("document", d.Path)
 	}
 	for _, t := range p.Tasks {
 		listed("question file", t.Path)

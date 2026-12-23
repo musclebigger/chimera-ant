@@ -17,7 +17,7 @@ import (
 
 // serve serves the package in dir to a task granted grant, and connects an
 // MCP client to it, as an agent's harness would.
-func serve(t *testing.T, dir string, grant taskpack.Grant) *mcp.ClientSession {
+func serve(t *testing.T, dir string, grant taskpack.Task) *mcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	toServer, fromClient := io.Pipe()
@@ -57,7 +57,7 @@ func call(t *testing.T, s *mcp.ClientSession, tool string, args map[string]any) 
 // use, queries it and reads the documents; what it is not granted, it is
 // told it may not.
 func TestTheToolsAreServedOverMCP(t *testing.T) {
-	s := serve(t, fixture(t, 3, nil), taskpack.Grant{Sources: []string{"payments"}})
+	s := serve(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}})
 	list, err := s.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestDABstep(t *testing.T) {
 	if len(qs) != 10 || qs[0].ID != "5" || qs[0].Answer != "NL" {
 		t.Fatalf("the development questions: %d, first %+v", len(qs), qs[0])
 	}
-	env := open(t, dir, taskpack.Grant{Sources: []string{"payments"}})
+	env := open(t, dir, taskpack.Task{Sources: []string{"payments"}})
 	got := query(t, env, "SELECT issuing_country, count(*) AS n FROM payments GROUP BY 1 ORDER BY n DESC LIMIT 1")
 	if !strings.Contains(got, "\nNL\t") {
 		t.Errorf("which issuing country has the most transactions: %s", got)

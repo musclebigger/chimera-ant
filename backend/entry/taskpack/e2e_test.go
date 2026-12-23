@@ -36,7 +36,7 @@ const (
 
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(serveDir); dir != "" {
-		grant := taskpack.Grant{Sources: strings.Split(os.Getenv(serveGrant), ",")}
+		grant := taskpack.Task{Sources: strings.Split(os.Getenv(serveGrant), ",")}
 		if err := taskpack.Serve(context.Background(), dir, grant, os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

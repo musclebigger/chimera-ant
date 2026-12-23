@@ -409,6 +409,7 @@ const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版�
 const evRun = '2026-12-21 #5 功能测试：成员记证据、标支持或反驳、验证节点，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-135411 与 TestE2EKnowledgeRunnerResume/20261221-140310'
 const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据所在的数据源，再跑一轮复核，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-183424'
 const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
+const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -481,9 +482,9 @@ export const sediment = {
       ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
       ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],
       ['按任务授权要在数据库引擎里把关，不能看语句的文字：testbed 只检查语句以 SELECT 开头，可子查询、CTE 照样能读别的表。正式组件用 SQLite 的 authorizer 逐条语句只放行读取已授权的表。实现时发现：CTE 的读取以空数据库名报告，JSON 表函数以读表报告，函数被拒时 SQLite 给的不是授权错误码，所以「是否被拒」要由 authorizer 自己记下，不能看错误码。', '2026-12-23 #37 单元测试 TestATaskReadsWhatItIsGranted'],
-      ['agent 会先读说明再查：三道题都先 list_sources、再读字段字典或手册，之后才查询；欺诈那道题按手册的定义用金额比率算出 BE，答对了。testbed 时同一道题曾按笔数答错，这次的不同是工具描述里说明了术语以文档为准，手册就在 list_sources 列出的文档里。', run],
-      ['该答「不适用」的题，agent 不会自己弃答：DABstep 第 70 题（某商户是否面临高欺诈罚款）标准答案是 Not Applicable，题目的 guidelines 也写了无从回答时答 Not Applicable，agent 查了 7 次、算出月度欺诈率后答 Yes。Worker 和 Task Agents 的提示词要讲清什么时候证据不足以作答，且这要靠语义层里沉淀下来的术语定义（手册里没有这种罚款）来判断。', run],
-      ['拒绝要说清原因，agent 才能自己改：agent 一次在 query 里写了两条语句，被拒并告知只能一条，它随即分开查询，没有卡住。', run],
+      ['agent 会先读说明再查：三道题都先 list_sources、再读字段字典或手册，之后才查询；欺诈那道题按手册的定义用金额比率算出 BE，答对了。testbed 时同一道题曾按笔数答错，这次的不同是工具描述里说明了术语以文档为准，手册就在 list_sources 列出的文档里。', taskpackRun],
+      ['该答「不适用」的题，agent 不会自己弃答：DABstep 第 70 题（某商户是否面临高欺诈罚款）标准答案是 Not Applicable，题目的 guidelines 也写了无从回答时答 Not Applicable，agent 查了 7 次、算出月度欺诈率后答 Yes。Worker 和 Task Agents 的提示词要讲清什么时候证据不足以作答，且这要靠语义层里沉淀下来的术语定义（手册里没有这种罚款）来判断。', taskpackRun],
+      ['拒绝要说清原因，agent 才能自己改：agent 一次在 query 里写了两条语句，被拒并告知只能一条，它随即分开查询，没有卡住。', taskpackRun],
       ['工具由任务带来，不是 harness 的权限：agent 只拿到任务包的三个工具（list_sources、query、read_document），不需要开放 shell 或写文件。harness 要做的只是把任务带来的工具接给 agent，并只允许这些工具（Claude Code 用 --strict-mcp-config，不读用户自己配置的 MCP）。', '2026-12-20 实现 harness 的 Request.Tools'],
     ],
   },

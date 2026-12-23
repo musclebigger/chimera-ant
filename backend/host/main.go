@@ -119,17 +119,20 @@ func serveTools(args []string, in io.Reader, out io.Writer) error {
 // serveTaskPack serves a task the tools of its external test task package
 // over MCP, reading in and answering on out: the package in the directory
 // args name with -package, granting the task the data sources -grant lists,
-// comma-separated, and no other. The agent working on the task starts it on
-// its stdio, as the service's own executable, with "taskpack-tools" first.
+// comma-separated, and no other, and counting its queries in the file -usage
+// names, if it does, across every time it is started. The agent working on
+// the task starts it on its stdio, as the service's own executable, with
+// "taskpack-tools" first.
 func serveTaskPack(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	fs := flag.NewFlagSet("taskpack-tools", flag.ContinueOnError)
 	dir := fs.String("package", "", "the task package's directory")
 	grant := fs.String("grant", "", "the data sources the task may read, comma-separated")
+	usage := fs.String("usage", "", "the file the task's queries are counted in, across every time it is started (default: counted in this one alone)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *dir == "" || *grant == "" {
 		return errors.New("taskpack-tools: -package names the task package's directory, -grant the data sources the task may read")
 	}
-	return taskpack.Serve(context.Background(), *dir, taskpack.Grant{Sources: strings.Split(*grant, ",")}, in, out)
+	return taskpack.Serve(context.Background(), *dir, taskpack.Task{Sources: strings.Split(*grant, ","), Usage: *usage}, in, out)
 }

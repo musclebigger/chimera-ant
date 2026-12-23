@@ -16,16 +16,23 @@ import (
 	"modernc.org/sqlite"
 )
 
-// Grant is what a task may read of a package: the data sources it names, and
-// only those. The package's documents are every task's to read; a data
-// source's dictionary is read with the source.
-type Grant struct {
+// Task is what one task is given of a package. It may read the data sources
+// Sources names, and only those; the package's documents are every task's to
+// read, and a data source's dictionary is read with the source. Its queries
+// are counted in the file Usage names, across every environment it opens,
+// such as when its tool server is started again; one task is worked on in one
+// environment at a time. Without Usage, they are counted in one environment
+// alone.
+type Task struct {
 	Sources []string
+	Usage   string
 }
 
-// ErrNotGranted is what a query that reads anything but the granted data
-// sources fails with, as does one that writes or changes anything.
-var ErrNotGranted = errors.New("only reading the data sources granted to the task is allowed")
+// ErrNotGranted is what a query fails with that reads anything but the data
+// sources granted to the task, or names a table or column they do not have,
+// as does one that writes or changes anything. It says what is granted, and
+// nothing of what is not.
+var ErrNotGranted = errors.New("the query reads what is not in the data sources granted to the task, or writes")
 
 // ErrQuotaUsed is what a query fails with once the task has run as many as the
 // package's compute allows.
@@ -37,25 +44,26 @@ type Env struct {
 	dir     string
 	pkg     Package
 	grant   map[string]bool
+	usage   string // the file the task's queries are counted in, if any
 	sources string // what Sources says, known when the database opens
 	db      *sql.DB
 	conn    *sql.Conn
 
 	mu      sync.Mutex
-	queries int  // run so far
+	queries int  // run in this environment, when there is no usage file
 	denied  bool // whether the authorizer refused something of the query running
 }
 
-// Open opens the package in dir for a task granted grant: it checks every file
-// of the package against the manifest, builds the database if it is not
-// there, and opens it so that the task can read the granted data sources and
-// nothing else, as SQLite itself enforces.
-func Open(ctx context.Context, dir string, grant Grant) (*Env, error) {
+// Open opens the package in dir for task: it checks every file of the package
+// against the manifest, builds the database if it is not there, and opens it
+// so that the task can read the granted data sources and nothing else, as
+// SQLite itself enforces.
+func Open(ctx context.Context, dir string, task Task) (*Env, error) {
 	p, err := Load(dir)
 	if err != nil {
 		return nil, err
 	}
-	granted, err := p.granted(grant)
+	granted, err := p.granted(task.Sources)
 	if err != nil {
 		return nil, err
 	}
@@ -70,22 +78,22 @@ func Open(ctx context.Context, dir string, grant Grant) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Env{dir: dir, pkg: p, grant: granted, db: db}
+	e := &Env{dir: dir, pkg: p, grant: granted, usage: task.Usage, db: db}
 	if err := e.open(ctx); err != nil {
 		return nil, errors.Join(err, e.Close())
 	}
 	return e, nil
 }
 
-// granted is the set of data sources grant names, all of them p's.
-func (p Package) granted(grant Grant) (map[string]bool, error) {
-	if len(grant.Sources) == 0 {
-		return nil, fmt.Errorf("taskpack: %s: the grant names no data source", p.Name)
+// granted is the set of the data sources named, all of them p's.
+func (p Package) granted(sources []string) (map[string]bool, error) {
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("taskpack: %s: the task is granted no data source", p.Name)
 	}
 	set := map[string]bool{}
-	for _, name := range grant.Sources {
+	for _, name := range sources {
 		if !slices.ContainsFunc(p.DataSources, func(s Source) bool { return s.Name == name }) {
-			return nil, fmt.Errorf("taskpack: %s: the grant names %q, which is not one of its data sources", p.Name, name)
+			return nil, fmt.Errorf("taskpack: %s: the task is granted %q, which is not one of its data sources", p.Name, name)
 		}
 		set[name] = true
 	}
@@ -210,33 +218,106 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 // then how many rows there were in all. It counts against the task's
 // queries, and runs no longer than the package's query timeout.
 func (e *Env) Query(ctx context.Context, query string) (string, error) {
-	q := strings.TrimSpace(query)
-	q = strings.TrimSpace(strings.TrimSuffix(q, ";"))
-	switch {
-	case q == "":
+	switch n := statements(query); {
+	case n == 0:
 		return "", errors.New("the query is empty")
-	case strings.Contains(q, ";"):
+	case n > 1:
+		// SQLite would run every one and bring back the last one's rows.
 		return "", errors.New("only one statement is allowed")
 	}
 	c := e.pkg.Compute
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.queries >= c.MaxQueries {
-		return "", fmt.Errorf("%w (%d)", ErrQuotaUsed, c.MaxQueries)
+	if err := e.take(); err != nil {
+		return "", err
 	}
-	e.queries++
 	timeout := time.Duration(c.QueryTimeoutSeconds) * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	e.denied = false
-	out, err := e.run(ctx, q, c.MaxRows)
+	out, err := e.run(ctx, query, c.MaxRows)
 	switch {
-	case e.denied:
-		return "", fmt.Errorf("%w: %v", ErrNotGranted, err)
+	case e.denied || unknownName(err):
+		return "", e.refusal()
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "", fmt.Errorf("the query ran longer than %s", timeout)
 	}
 	return out, err
+}
+
+// unknownName says whether SQLite refused a query for naming a table or column
+// it does not know: told as a refusal, so that a task cannot tell a table it
+// is not granted from one that is not there.
+func unknownName(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "no such column"))
+}
+
+// refusal is ErrNotGranted, saying what the task is granted.
+func (e *Env) refusal() error {
+	names := make([]string, 0, len(e.grant))
+	for name := range e.grant {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return fmt.Errorf("%w; the data sources granted are %s, their columns as list_sources tells", ErrNotGranted, strings.Join(names, ", "))
+}
+
+// take counts one query against the task's, refusing it once they are all
+// run: in the task's usage file if it has one, so that every environment it
+// opens counts them together, else in this environment.
+func (e *Env) take() error {
+	limit := e.pkg.Compute.MaxQueries
+	if e.usage == "" {
+		if e.queries >= limit {
+			return fmt.Errorf("%w (%d)", ErrQuotaUsed, limit)
+		}
+		e.queries++
+		return nil
+	}
+	used, err := readUsage(e.usage)
+	if err != nil {
+		return err
+	}
+	if used >= limit {
+		return fmt.Errorf("%w (%d)", ErrQuotaUsed, limit)
+	}
+	return writeUsage(e.usage, used+1)
+}
+
+// readUsage is how many queries the usage file at path counts; none, while
+// there is no such file.
+func readUsage(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("taskpack: usage file %s holds %q, not a count of queries", path, data)
+	}
+	return n, nil
+}
+
+// writeUsage makes the usage file at path count n, through a file of its own
+// that replaces it only once written.
+func writeUsage(path string, n int) error {
+	part, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := part.WriteString(strconv.Itoa(n))
+	if err := errors.Join(werr, part.Close()); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	if err := os.Rename(part.Name(), path); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	return nil
 }
 
 func (e *Env) run(ctx context.Context, q string, maxRows int) (string, error) {
@@ -310,10 +391,18 @@ func (e *Env) documents() []document {
 	for _, d := range e.pkg.Documents {
 		out = append(out, document{documentName(d.Path), d.Path, d.Description})
 	}
+	dictionaries := map[string]int{} // path -> its place in out
 	for _, s := range e.pkg.DataSources {
-		if s.Dictionary != "" && e.grant[s.Name] {
-			out = append(out, document{documentName(s.Dictionary), s.Dictionary, "表 " + s.Name + " 的字段说明"})
+		if s.Dictionary == "" || !e.grant[s.Name] {
+			continue
 		}
+		if i, ok := dictionaries[s.Dictionary]; ok {
+			// One dictionary for several sources.
+			out[i].description += "、" + s.Name
+			continue
+		}
+		dictionaries[s.Dictionary] = len(out)
+		out = append(out, document{documentName(s.Dictionary), s.Dictionary, "字段说明：表 " + s.Name})
 	}
 	return out
 }

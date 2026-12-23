@@ -22,7 +22,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 第一个参数是工具服务的名字时，host 不提供 HTTP 服务，而是在 stdio 上以 MCP 提供这一组工具，供 agent 的 harness 启动：
 
 - `host kcp-tools -knowledge <知识库>`：语义面板助理的工具，见下文"语义面板助理"。
-- `host taskpack-tools -package <任务包目录> -grant <数据源,…>`：一个任务的外部测试任务包（[entry/taskpack](../entry/)）。只授权 `-grant` 列出的数据源，只读，受任务包的计算配额约束。
+- `host taskpack-tools -package <任务包目录> -grant <数据源,…> [-usage <文件>]`：一个任务的外部测试任务包（[entry/taskpack](../entry/)）。只授权 `-grant` 列出的数据源，只读，受任务包的计算配额约束；给了 `-usage` 时，查询次数记在这个文件里，工具服务重新启动后接着计数。
 
 ## 数据目录
 

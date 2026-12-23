@@ -96,9 +96,9 @@ func write(t *testing.T, dir, name, data string) {
 	}
 }
 
-var everyFixtureSource = taskpack.Grant{Sources: []string{"payments", "rules", "secret"}}
+var everyFixtureSource = taskpack.Task{Sources: []string{"payments", "rules", "secret"}}
 
-func open(t *testing.T, dir string, grant taskpack.Grant) *taskpack.Env {
+func open(t *testing.T, dir string, grant taskpack.Task) *taskpack.Env {
 	t.Helper()
 	env, err := taskpack.Open(context.Background(), dir, grant)
 	if err != nil {
@@ -204,7 +204,11 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	open(t, dir, everyFixtureSource).Close()
-	db := filepath.Join(dir, "taskpack.sqlite")
+	databases, _ := filepath.Glob(filepath.Join(dir, "taskpack-*.sqlite"))
+	if len(databases) != 1 {
+		t.Fatalf("databases %v", databases)
+	}
+	db := databases[0]
 	first, err := os.Stat(db)
 	if err != nil {
 		t.Fatal(err)
@@ -222,8 +226,11 @@ func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("not built again from the new data: %s", got)
 	}
-	if _, err := os.Stat(db + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a partial database was left: %v", err)
+	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack-*.part")); len(left) > 0 {
+		t.Errorf("partial databases were left: %v", left)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "taskpack-*.sqlite")); len(left) != 1 || left[0] == db {
+		t.Errorf("the databases after the data changed: %v, the old one %s", left, db)
 	}
 }
 
@@ -233,7 +240,7 @@ func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 // pragma. It sees only the granted sources and their dictionaries.
 func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	dir := fixture(t, 3, nil)
-	env := open(t, dir, taskpack.Grant{Sources: []string{"payments", "rules"}})
+	env := open(t, dir, taskpack.Task{Sources: []string{"payments", "rules"}})
 	query(t, env, "SELECT p.merchant, r.rate FROM payments p JOIN rules r ON r.id = 1")
 	query(t, env, "SELECT count(*) FROM PAYMENTS") // a table's name, as SQL has it, in any case
 	query(t, env, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT sum(i), upper('x') FROM n")
@@ -277,7 +284,7 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	if text, err := env.Document("manual"); err != nil || !strings.Contains(text, "8.3%") {
 		t.Errorf("the manual: %q, %v", text, err)
 	}
-	for _, grant := range []taskpack.Grant{{}, {Sources: []string{"payments", "orders"}}} {
+	for _, grant := range []taskpack.Task{{}, {Sources: []string{"payments", "orders"}}} {
 		if _, err := taskpack.Open(context.Background(), dir, grant); err == nil {
 			t.Errorf("grant %v opened", grant.Sources)
 		}
@@ -291,7 +298,7 @@ func TestATaskComputesWithinItsQuota(t *testing.T) {
 	dir := fixture(t, 250, func(m map[string]any) {
 		m["compute"] = map[string]any{"query_timeout_seconds": 1, "max_rows": 200, "max_queries": 4}
 	})
-	env := open(t, dir, taskpack.Grant{Sources: []string{"payments", "rules"}})
+	env := open(t, dir, taskpack.Task{Sources: []string{"payments", "rules"}})
 	got := query(t, env, "SELECT merchant FROM payments")
 	if lines := strings.Count(got, "\n"); lines != 1+200+1 {
 		t.Errorf("%d lines, want the header, 200 rows and the count", lines)
@@ -355,5 +362,185 @@ func TestQuestionsAreReadWithTheirAnswers(t *testing.T) {
 	write(t, unanswered, "package.json", string(data))
 	if _, err := taskpack.Questions(unanswered, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "no answer") {
 		t.Errorf("a question without its answer in a set with answers: %v", err)
+	}
+}
+
+// TestAQueryIsOneStatement: a query is one statement, whatever its string
+// literals, quoted names and comments hold; two are refused, not run with all
+// but the last result lost.
+func TestAQueryIsOneStatement(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}})
+	for _, sql := range []string{
+		"SELECT count(*) FROM payments WHERE merchant LIKE '%;%'",
+		"SELECT ';' AS \"a;b\", 1 AS [c;d], 2 AS `e;f` FROM payments -- totals; by merchant",
+		"SELECT /* one; two */ count(*) FROM payments;",
+		"SELECT 'it''s; fine'",
+	} {
+		query(t, env, sql)
+	}
+	for _, sql := range []string{
+		"SELECT merchant FROM payments; SELECT 99",
+		"SELECT 1; -- a comment\nSELECT 2",
+		"SELECT ';'; SELECT 2",
+	} {
+		if _, err := env.Query(context.Background(), sql); err == nil || !strings.Contains(err.Error(), "only one statement") {
+			t.Errorf("%q: %v, want it refused as more than one statement", sql, err)
+		}
+	}
+}
+
+// TestARefusalTellsNothingOfWhatIsNotGranted: refused, a query is told what
+// the task is granted, not what it is not: neither the name of a table or
+// column it was refused nor whether a table it named exists.
+func TestARefusalTellsNothingOfWhatIsNotGranted(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}})
+	exists, err1 := env.Query(context.Background(), "SELECT * FROM secret")
+	missing, err2 := env.Query(context.Background(), "SELECT * FROM nowhere")
+	for _, err := range []error{err1, err2} {
+		if !errors.Is(err, taskpack.ErrNotGranted) {
+			t.Fatalf("%v, want it refused as not granted", err)
+		}
+	}
+	if err1.Error() != err2.Error() || exists != "" || missing != "" {
+		t.Errorf("a table not granted and one that is not there are told apart: %q, %q", err1, err2)
+	}
+	for _, leak := range []string{"secret", "who", "salary", "nowhere"} {
+		if strings.Contains(err1.Error(), leak) {
+			t.Errorf("the refusal names %q: %v", leak, err1)
+		}
+	}
+	if !strings.Contains(err1.Error(), "payments") {
+		t.Errorf("the refusal does not say what is granted: %v", err1)
+	}
+}
+
+// TestCSVValuesAreNumbersOnlyAsDecimals: a CSV column is a number only when
+// every value is a plain decimal; codes with leading zeros, Go's other number
+// syntax and the words for infinity and not-a-number stay text.
+func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
+	dir := t.TempDir()
+	contents := files(3)
+	contents["context/secret.csv"] = "zip,period,odd,rate,big,count\n" +
+		"01234,2024_01,nan,0.5,1e3,-7\n" +
+		"0742,2024_02,Inf,-2.25,2.5E-3,0\n" +
+		"9999,2024_03,0x1p3,10,3,12\n"
+	for name, data := range contents {
+		write(t, dir, name, data)
+	}
+	data, _ := json.Marshal(manifest(contents, nil))
+	write(t, dir, "package.json", string(data))
+	env := open(t, dir, taskpack.Task{Sources: []string{"secret"}})
+	if want := "字段：zip TEXT, period TEXT, odd TEXT, rate REAL, big REAL, count INTEGER\n"; !strings.Contains(env.Sources(), want) {
+		t.Errorf("the types, want %q:\n%s", want, env.Sources())
+	}
+	if got := query(t, env, "SELECT count(*) FROM secret WHERE zip = '01234' AND period = '2024_01' AND odd = 'nan'"); !strings.Contains(got, "\n1\n") {
+		t.Errorf("the values as written: %s", got)
+	}
+}
+
+// TestAJSONSourceWithoutColumnsIsRefused: a JSON data source with no object
+// keys has no table to make, and says so.
+func TestAJSONSourceWithoutColumnsIsRefused(t *testing.T) {
+	for _, rules := range []string{"[]", "[{}, {}]"} {
+		dir := t.TempDir()
+		contents := files(3)
+		contents["context/rules.json"] = rules
+		for name, data := range contents {
+			write(t, dir, name, data)
+		}
+		data, _ := json.Marshal(manifest(contents, nil))
+		write(t, dir, "package.json", string(data))
+		_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
+		if err == nil || !strings.Contains(err.Error(), "context/rules.json") || !strings.Contains(err.Error(), "no columns") {
+			t.Errorf("%s: %v", rules, err)
+		}
+	}
+}
+
+// TestDocumentNamesAreOneEach: two documents, or a document and a dictionary,
+// that would be called by the same name are refused.
+func TestDocumentNamesAreOneEach(t *testing.T) {
+	_, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/manual.md", "description": "another"})
+		m["files"] = append(m["files"].([]any), map[string]any{"path": "tasks/manual.md", "url": "https://example.com/m", "size": 0, "sha256": strings.Repeat("0", 64)})
+	}))
+	if err == nil || !strings.Contains(err.Error(), `"manual"`) {
+		t.Errorf("two documents called manual: %v", err)
+	}
+	_, err = taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/payments-readme.md", "description": "also a document"})
+	}))
+	if err == nil || !strings.Contains(err.Error(), "read with the source's grant alone") {
+		t.Errorf("a dictionary that is also a document, every task's to read: %v", err)
+	}
+	if _, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["data_sources"].([]any)[1].(map[string]any)["dictionary"] = "context/payments-readme.md"
+	})); err != nil {
+		t.Errorf("one dictionary for two sources: %v", err)
+	}
+}
+
+// TestPackagesOpenTogether: tasks opening a package at once, its database not
+// built yet, all open it whole; and one opening it after its data changed
+// opens the new data while another still reads the old.
+func TestPackagesOpenTogether(t *testing.T) {
+	dir := fixture(t, 3, nil)
+	const n = 8
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			env, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
+			if err == nil {
+				var got string
+				got, err = env.Query(context.Background(), "SELECT count(*) FROM payments")
+				if err == nil && !strings.Contains(got, "\n3\n") {
+					err = fmt.Errorf("payments: %s", got)
+				}
+				err = errors.Join(err, env.Close())
+			}
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	old := open(t, dir, everyFixtureSource)
+	contents := files(5)
+	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
+	data, _ := json.Marshal(manifest(contents, nil))
+	write(t, dir, "package.json", string(data))
+	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
+		t.Errorf("the new data: %s", got)
+	}
+	if got := query(t, old, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("the old data, read on: %s", got)
+	}
+}
+
+// TestATaskCountsItsQueriesAcrossEnvironments: with a usage file, a task's
+// queries are counted across every environment it opens, as when its tool
+// server is started again; without one, in the one environment.
+func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
+	dir := fixture(t, 3, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 3}
+	})
+	task := taskpack.Task{Sources: []string{"payments"}, Usage: filepath.Join(t.TempDir(), "usage")}
+	first := open(t, dir, task)
+	query(t, first, "SELECT 1")
+	query(t, first, "SELECT 2")
+	first.Close()
+	again := open(t, dir, task)
+	query(t, again, "SELECT 3")
+	if _, err := again.Query(context.Background(), "SELECT 4"); !errors.Is(err, taskpack.ErrQuotaUsed) {
+		t.Errorf("a fourth query of the task, in another environment: %v", err)
+	}
+	alone := open(t, dir, taskpack.Task{Sources: []string{"payments"}})
+	for i := range 3 {
+		query(t, alone, fmt.Sprintf("SELECT %d", i))
+	}
+	if _, err := alone.Query(context.Background(), "SELECT 4"); !errors.Is(err, taskpack.ErrQuotaUsed) {
+		t.Errorf("a fourth query without a usage file: %v", err)
 	}
 }

@@ -11,20 +11,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite" // the "sqlite" driver, pure Go
 )
 
-// databaseFile is the database build makes in a package's directory, a table
-// a data source. It is made from the data, so it is not kept in the
-// repository either.
-const databaseFile = "taskpack.sqlite"
-
 // format is the version of how data sources are loaded: a database another
 // version built is built again.
-const format = 1
+const format = 2
 
 // built is the table a database records what it was built from in; a data
 // source's name starts with a letter, so none is named so, and none is ever
@@ -46,20 +42,57 @@ func (p Package) fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// build loads every data source of p, whose directory is dir, into the
-// package's database, a table a source, unless it is there already made from
-// the same data. A new database replaces the old one only once it is whole.
+// databaseGlob matches the databases build makes in a package's directory,
+// each named by what it is made from (see databaseFile). They are made from
+// the data, so they are not kept in the repository either.
+const databaseGlob = "taskpack-*.sqlite"
+
+// databaseFile is the name of the database made from what fingerprint names.
+func databaseFile(fingerprint string) string { return "taskpack-" + fingerprint[:16] + ".sqlite" }
+
+// build loads every data source of p, whose directory is dir, into a database
+// a table a source, unless there is one already made from the same data. The
+// database is named by what it is made from and built in a file of its own,
+// which takes the name only once whole: tasks opening the package at once
+// each find it whole or build it, and one still reading an older database
+// reads on. Older databases are removed, those still open where they can be.
 func build(dir string, p Package) (string, error) {
-	target := filepath.Join(dir, databaseFile)
 	want := p.fingerprint()
+	target := filepath.Join(dir, databaseFile(want))
 	if have, err := fingerprintOf(target); err == nil && have == want {
 		return target, nil
 	}
-	part := target + ".part"
-	os.Remove(part)
-	db, err := sql.Open("sqlite", part)
+	part, err := os.CreateTemp(dir, ".taskpack-*.part")
 	if err != nil {
 		return "", err
+	}
+	part.Close()
+	if err := fill(part.Name(), dir, p, want); err != nil {
+		os.Remove(part.Name())
+		return "", err
+	}
+	if err := os.Rename(part.Name(), target); err != nil {
+		os.Remove(part.Name())
+		// Another task built it meanwhile, and has it open.
+		if have, ferr := fingerprintOf(target); ferr != nil || have != want {
+			return "", err
+		}
+	}
+	older, _ := filepath.Glob(filepath.Join(dir, databaseGlob))
+	for _, old := range older {
+		if old != target {
+			os.Remove(old) // in use by a task still reading it, it stays
+		}
+	}
+	return target, nil
+}
+
+// fill loads p's data sources into the empty database at path, and records
+// fingerprint in it.
+func fill(path, dir string, p Package, fingerprint string) error {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
 	}
 	loadErr := func() error {
 		for _, s := range p.DataSources {
@@ -67,18 +100,10 @@ func build(dir string, p Package) (string, error) {
 				return fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 			}
 		}
-		_, err := db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), want)
+		_, err := db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
 		return err
 	}()
-	if err := errors.Join(loadErr, db.Close()); err != nil {
-		os.Remove(part)
-		return "", err
-	}
-	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-		os.Remove(part)
-		return "", err
-	}
-	return target, os.Rename(part, target)
+	return errors.Join(loadErr, db.Close())
 }
 
 // fingerprintOf is what the database at path records it was made from.
@@ -126,9 +151,11 @@ type column struct{ name, kind string }
 
 // readCSV reads a CSV file with a header row. A column whose values are all
 // whole numbers is INTEGER, all numbers REAL, all true or false INTEGER 1 or 0
-// (as in JSON sources), anything else TEXT; an empty value is NULL. A column
-// without a name, such as the index a data frame was saved with, is called
-// unnamed_ and its position.
+// (as in JSON sources), anything else TEXT; an empty value is NULL. A number
+// is a plain decimal, such as -7, 0.5 or 2.5E-3: a code with leading zeros
+// such as 0742 is text, as are Go's other ways of writing numbers and the
+// words for infinity and not-a-number. A column without a name, such as the
+// index a data frame was saved with, is called unnamed_ and its position.
 func readCSV(path string) ([]column, [][]any, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -181,12 +208,17 @@ func csvKind(records [][]string, i int) string {
 			continue
 		}
 		this := "TEXT"
-		if _, err := strconv.ParseInt(v, 10, 64); err == nil {
-			this = "INTEGER"
-		} else if _, err := strconv.ParseFloat(v, 64); err == nil {
+		switch {
+		case wholeNumber.MatchString(v):
+			if _, err := strconv.ParseInt(v, 10, 64); err == nil {
+				this = "INTEGER"
+			}
+		case decimalNumber.MatchString(v):
 			this = "REAL"
-		} else if _, ok := truth(v); ok {
-			this = boolean
+		default:
+			if _, ok := truth(v); ok {
+				this = boolean
+			}
 		}
 		kind = merge(kind, this)
 		if kind == "TEXT" {
@@ -198,6 +230,13 @@ func csvKind(records [][]string, i int) string {
 	}
 	return kind
 }
+
+// Plain decimals: a sign, digits without leading zeros, then for REAL a
+// fraction or an exponent.
+var (
+	wholeNumber   = regexp.MustCompile(`^[+-]?(0|[1-9][0-9]*)$`)
+	decimalNumber = regexp.MustCompile(`^[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+)
 
 // merge is the kind of a column that holds values of kind and of this: whole
 // numbers and numbers are numbers; any other two differ, and are text.
@@ -287,6 +326,9 @@ func readJSON(path string) ([]column, [][]any, error) {
 	}
 	if _, err := dec.Token(); err != nil { // the array's ]
 		return nil, nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil, errors.New("no columns: no object in it has a key")
 	}
 	columns := make([]column, len(names))
 	for i, n := range names {
