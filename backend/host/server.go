@@ -405,6 +405,10 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, errNotJSON):
+		status = http.StatusUnsupportedMediaType
+	case errors.Is(err, errOtherOrigin):
+		status = http.StatusForbidden
 	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable):
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errConflicting):

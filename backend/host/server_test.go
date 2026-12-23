@@ -144,6 +144,9 @@ func (f *fixture) call(method, path string, body, out any) int {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json") // as the frontend sends it
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		f.t.Fatal(err)

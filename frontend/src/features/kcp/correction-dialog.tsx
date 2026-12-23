@@ -8,10 +8,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
-import { type LoggedOp, type Ref, useKcpContracts } from "@/features/kcp/api"
+import { type Kind, type LoggedOp, type Ref, useKcpContracts } from "@/features/kcp/api"
 import { fillTarget, type Keyed, keyFor } from "@/features/kcp/correction"
 import { newID } from "@/features/kcp/id"
-import { correctionTypeLabels, kindLabels, statusLabels } from "@/features/kcp/labels"
+import { browsed, correctionTypeLabels, kindLabels, statusLabels } from "@/features/kcp/labels"
 import { usePerson } from "@/features/kcp/person"
 import { useKcpCorrect } from "@/features/kcp/use-correct"
 
@@ -28,7 +28,10 @@ interface Draft {
  * when deciding, fixed when the dialog opens, and takes effect at once or is
  * refused, a conflict if what it changes was changed since; either way it is
  * on record. revokes, if given, is the correction it takes back. Without a
- * target, it sets a new rule, under an ID the person gives.
+ * target, it sets a new rule, under an ID the person gives. A correction
+ * that makes an object (defining a concept, making an index, recording
+ * evidence) corrects that object: the person names it in place of the one the
+ * dialog opened on.
  */
 export function CorrectionDialog({
   target: given,
@@ -48,9 +51,9 @@ export function CorrectionDialog({
   const correct = useKcpCorrect()
   const [base] = useState(seen)
   const [keyed, setKeyed] = useState<Keyed>(() => ({ key: newID() }))
-  const [ruleID, setRuleID] = useState("")
   const newRule = !given
-  const target: Ref = given ?? { Kind: "rule", ID: ruleID.trim() }
+  const [named, setNamed] = useState<Ref>(given ?? { Kind: "rule", ID: "" })
+  const target: Ref = { Kind: named.Kind, ID: named.ID.trim() }
   const [type, setType] = useState(newRule ? "rule" : (initialType ?? ""))
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [reason, setReason] = useState("")
@@ -126,11 +129,38 @@ export function CorrectionDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          {newRule && (
-            <Field label="规则 ID" hint="新规则的稳定 ID，之后修订、撤销都用它；先填好，再加操作。">
-              <Input value={ruleID} onChange={(event) => setRuleID(event.target.value)} placeholder="例如 RULE-apart-hanna" />
-            </Field>
-          )}
+          <Field
+            label={newRule ? "规则 ID" : "纠正的对象"}
+            hint={
+              newRule
+                ? "新规则的稳定 ID，之后修订、撤销都用它；先填好，再加操作。"
+                : "新建对象（定义概念、建索引、记证据）的纠正，纠正的是新对象：先改成它的种类和 ID，再加操作。"
+            }
+          >
+            <div className="flex gap-2">
+              {!newRule && (
+                <Select value={named.Kind} disabled={!!revokes} onValueChange={(k) => setNamed({ ...named, Kind: k as Kind })}>
+                  <SelectTrigger className="w-36">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {browsed.map((k) => (
+                      <SelectItem key={k} value={k}>
+                        {kindLabels[k]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Input
+                className="font-mono"
+                value={named.ID}
+                disabled={!!revokes}
+                onChange={(event) => setNamed({ ...named, ID: event.target.value })}
+                placeholder={newRule ? "例如 RULE-apart-hanna" : "对象 ID"}
+              />
+            </div>
+          </Field>
           <Field label="纠正类型">
             <Select
               disabled={newRule}

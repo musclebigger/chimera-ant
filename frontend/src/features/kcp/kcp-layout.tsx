@@ -1,6 +1,6 @@
 import { History, UserRound } from "lucide-react"
-import { useState } from "react"
-import { Link, NavLink, Outlet, useLocation } from "react-router"
+import { type FormEvent, useState } from "react"
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
 import { Badge } from "@/components/ui/badge"
@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useKcpOverview } from "@/features/kcp/api"
 import { setPerson, usePerson } from "@/features/kcp/person"
-import { atVersion, useVersion } from "@/features/kcp/version"
+import { atVersion, parseVersion, useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
 
 // The knowledge graph is the way in. It and the list are read at the version
@@ -26,6 +26,7 @@ const tabs = [
 export function KcpLayout() {
   const overview = useKcpOverview()
   const version = useVersion()
+  const location = useLocation()
 
   return (
     <>
@@ -37,7 +38,12 @@ export function KcpLayout() {
           </>
         }
         description="看语义层的每个概念、节点和关系，以及它们来自知识产出层的哪些字段。人在回路中观测，不是审批关口：Agent 的提交直接生效；发现问题时，在这里纠正。"
-        actions={<PersonField />}
+        actions={
+          <>
+            {versioned(location.pathname) && overview.data && <VersionPicker key={version ?? "current"} current={overview.data.Version} />}
+            <PersonField />
+          </>
+        }
       />
       {version !== undefined && <HistoryBanner version={version} />}
       <nav className="mb-6 flex flex-wrap gap-1 border-b">
@@ -59,6 +65,41 @@ export function KcpLayout() {
       </nav>
       <Outlet />
     </>
+  )
+}
+
+/** Whether the page at path reads the version chosen: the graph, the list and an object's page. */
+const versioned = (path: string) => path === "/kcp" || path === "/kcp/list" || path.startsWith("/kcp/objects/")
+
+/** Goes to an earlier version of the page, history, read only; empty is the current one. */
+function VersionPicker({ current }: { current: number }) {
+  const version = useVersion()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [text, setText] = useState(version === undefined ? "" : String(version))
+  const go = (event: FormEvent) => {
+    event.preventDefault()
+    const params = new URLSearchParams(location.search)
+    const v = parseVersion(text.trim())
+    if (v === undefined || v >= current) params.delete("version")
+    else params.set("version", String(v))
+    navigate(`${location.pathname}${params.size ? `?${params}` : ""}`)
+  }
+  return (
+    <form className="flex items-center gap-1.5" onSubmit={go}>
+      <History className="size-4 text-muted-foreground" />
+      <Input
+        className="h-8 w-28"
+        inputMode="numeric"
+        placeholder={`当前 v${current}`}
+        defaultValue={version === undefined ? "" : String(version)}
+        onChange={(event) => setText(event.target.value)}
+        aria-label="查看的语义版本"
+      />
+      <Button size="sm" variant="outline" type="submit">
+        查看
+      </Button>
+    </form>
   )
 }
 

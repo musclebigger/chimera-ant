@@ -79,8 +79,11 @@ function isStamp(value: unknown): value is { At: string; By: { Role: string; Nam
   return Object.keys(v).length === 2 && typeof v.At === "string" && typeof v.By === "object" && v.By !== null
 }
 
-/** A change Knowledge Runtime made to an object: its type, and before against after. */
-export function ChangeView({ change, version, open }: { change: Change; version?: number; open?: boolean }) {
+/**
+ * A change Knowledge Runtime made to an object: its type, and before against
+ * after. Its object opens as the change left it, at the change's version.
+ */
+export function ChangeView({ change, open }: { change: Change; open?: boolean }) {
   return (
     <details open={open} className="overflow-hidden rounded-md border">
       <summary className="flex cursor-pointer flex-wrap items-center gap-2 bg-muted/50 px-3 py-2 text-sm">
@@ -88,7 +91,7 @@ export function ChangeView({ change, version, open }: { change: Change; version?
           {changeLabels[change.Type] ?? change.Type}
         </Badge>
         <KindBadge kind={change.Kind} />
-        <ObjectLink kind={change.Kind} id={change.Object} version={version} />
+        <ObjectLink kind={change.Kind} id={change.Object} version={change.Version} />
         <span className="text-muted-foreground">v{change.Version}</span>
       </summary>
       <DiffLines before={pretty(change.Before)} after={pretty(change.After)} />

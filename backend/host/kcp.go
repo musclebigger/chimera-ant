@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"knowledge/runner"
@@ -25,6 +27,30 @@ var errKCPUnavailable = errors.New("the knowledge control plane is unavailable")
 // errConflicting is wrapped by the error of a request at odds with what is on
 // record, such as a correction under the idempotency key of another.
 var errConflicting = errors.New("at odds with what is on record")
+
+// errNotJSON and errOtherOrigin are wrapped by the errors of a correction
+// another site could have made a browser send: not JSON, which a page may
+// send anywhere without asking, or from another origin.
+var (
+	errNotJSON     = errors.New("a correction is sent as application/json")
+	errOtherOrigin = errors.New("a correction comes from this service's own origin")
+)
+
+// fromPanel reports, as an error, whether r may be a correction another site
+// made a browser send in a person's name: it is taken only as JSON, which a
+// page elsewhere cannot send without the browser asking first, and, when the
+// browser says where it comes from, only from this service's own origin.
+func fromPanel(r *http.Request) error {
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		return errNotJSON
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+			return fmt.Errorf("%w, not %s", errOtherOrigin, origin)
+		}
+	}
+	return nil
+}
 
 // panel returns the control plane, or says why there is none.
 func (s *server) panel() (*kcp.Panel, error) {
@@ -228,6 +254,9 @@ func (s *server) kcpContracts(w http.ResponseWriter, _ *http.Request) error {
 func (s *server) kcpCorrect(w http.ResponseWriter, r *http.Request) error {
 	p, err := s.panel()
 	if err != nil {
+		return err
+	}
+	if err := fromPanel(r); err != nil {
 		return err
 	}
 	var c kcp.Correction

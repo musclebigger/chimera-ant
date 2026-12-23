@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"knowledge/production"
@@ -226,4 +227,46 @@ func TestTheServiceRunsOnWithoutItsKnowledgeDatabase(t *testing.T) {
 	f.expect(http.StatusServiceUnavailable, "GET", "/api/kcp/overview", nil, nil)
 	f.expect(http.StatusServiceUnavailable, "POST", "/api/kcp/corrections", map[string]any{}, nil)
 	f.expect(http.StatusOK, "GET", "/api/kcp/scopes", nil, nil)
+}
+
+// TestACorrectionComesFromThePanelOnly: a correction is taken only as JSON
+// and only from the service's own origin, so that another site cannot make
+// a browser submit one in a person's name.
+func TestACorrectionComesFromThePanelOnly(t *testing.T) {
+	f, organized := kcpFixture(t)
+	body := fmt.Sprintf(`{"Person":"auditor","Key":"k","Type":"verification","Target":{"Kind":"node","ID":"N/1"},"Base":%d,"Reason":"r",`+
+		`"Ops":[{"Verb":"verify node","Op":{"Node":"N/1","Verification":"verified"}}]}`, organized)
+	send := func(contentType, origin string) int {
+		t.Helper()
+		req, err := http.NewRequest("POST", f.url+"/api/kcp/corrections", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := send("text/plain", ""); got != http.StatusUnsupportedMediaType {
+		t.Errorf("as plain text: %d", got)
+	}
+	if got := send("application/json", "http://elsewhere.example"); got != http.StatusForbidden {
+		t.Errorf("from another origin: %d", got)
+	}
+	var records []runtime.CorrectionRecord
+	f.expect(http.StatusOK, "GET", "/api/kcp/corrections", nil, &records)
+	if len(records) != 0 {
+		t.Fatalf("refused corrections were taken: %+v", records)
+	}
+	if got := send("application/json; charset=utf-8", f.url); got != http.StatusOK {
+		t.Errorf("from the service's own origin: %d", got)
+	}
 }

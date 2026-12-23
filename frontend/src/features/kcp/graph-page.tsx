@@ -6,7 +6,7 @@ import { Loading, LoadError } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { useKcpGraph, useKcpObjects, type Vertex } from "@/features/kcp/api"
+import { useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
 import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
 import { OverviewStrip } from "@/features/kcp/overview-strip"
@@ -29,10 +29,15 @@ export function GraphPage() {
   const version = useVersion()
   const focus = params.get("focus") ?? undefined
   const depth = Number(params.get("depth")) || 1
+  // The graph is read at a version named, the one chosen or the current
+  // one, so it is read again only when the layer moves, not on every poll.
+  const current = useKcpOverview().data?.Version
+  const at = version ?? current
   const graph = useKcpGraph(
     focus
-      ? { version, focus, depth }
-      : { version, domain: params.get("domain") ?? undefined, index: params.get("index") ?? undefined, concept: params.get("concept") ?? undefined },
+      ? { version: at, focus, depth }
+      : { version: at, domain: params.get("domain") ?? undefined, index: params.get("index") ?? undefined, concept: params.get("concept") ?? undefined },
+    at !== undefined,
   )
   // The key of the vertex selected: what it says is read from the graph as
   // it is refreshed.

@@ -6,13 +6,13 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { type DiffQuery, type Proposal, useKcpDiff, useKcpRuns } from "@/features/kcp/api"
+import { anyValue, asValue, fromValue } from "@/features/kcp/choice"
 import { browsed, changeLabels, correctionTypeLabels, kindLabels, requestKindLabels, roleLabel, statusLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, ObjectLink, StatusBadge } from "@/features/kcp/parts"
 import { parseVersion } from "@/features/kcp/version"
 import { formatTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-const any = "__any__"
 const pageSize = 50
 
 /**
@@ -149,14 +149,14 @@ function ProposalCard({ proposal: { Request: r, Changes: changes } }: { proposal
 
 function Choice({ label, value, options, onChange }: { label: string; value?: string; options: [string, string][]; onChange: (v?: string) => void }) {
   return (
-    <Select value={value ?? any} onValueChange={(v) => onChange(v === any ? undefined : v)}>
+    <Select value={value === undefined ? anyValue : asValue(value)} onValueChange={(v) => onChange(fromValue(v))}>
       <SelectTrigger className="w-40">
         <SelectValue placeholder={label} />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={any}>所有{label}</SelectItem>
+        <SelectItem value={anyValue}>所有{label}</SelectItem>
         {options.map(([v, text]) => (
-          <SelectItem key={v} value={v}>
+          <SelectItem key={v} value={asValue(v)}>
             {text}
           </SelectItem>
         ))}

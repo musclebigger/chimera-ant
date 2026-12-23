@@ -210,7 +210,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
           ) : (
             d.History.toReversed().map((c) => (
               <div key={c.ID} className="space-y-1">
-                <ChangeView change={c} version={version} />
+                <ChangeView change={c} />
                 <Link to={`/kcp/diff?from=${c.Version}&until=${c.Version}`} className="text-xs text-primary hover:underline">
                   看这次提交的请求
                 </Link>
