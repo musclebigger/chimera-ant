@@ -1,0 +1,45 @@
+import type { Kind, LoggedOp, Ref, TraceEvent } from "@/features/kcp/api"
+
+/** The field an operation names an object of each kind by, when it takes one. */
+const named: Partial<Record<Kind, string>> = {
+  node: "Node",
+  concept: "Concept",
+  index: "Index",
+  evidence: "Evidence",
+  relation: "Relation",
+}
+
+/** The kinds an operation names by its own ID field. */
+const byID = new Set<Kind>(["unresolved", "relation_type", "rule"])
+
+/**
+ * The blank operation, with the object corrected filled in where the
+ * operation names one: as Kind and ID (or Object), as the field of its kind,
+ * or as ID for the kinds named so. The rest is the person's to fill.
+ */
+export function fillTarget(op: LoggedOp, target: Ref): LoggedOp {
+  if (typeof op.Op !== "object" || op.Op === null) return op
+  const fields = { ...(op.Op as Record<string, unknown>) }
+  if ("Kind" in fields && "ID" in fields) {
+    fields.Kind = target.Kind
+    fields.ID = target.ID
+  } else if ("Kind" in fields && "Object" in fields) {
+    fields.Kind = target.Kind
+    fields.Object = target.ID
+  } else if (named[target.Kind] && named[target.Kind]! in fields) {
+    fields[named[target.Kind]!] = target.ID
+  } else if (byID.has(target.Kind) && "ID" in fields) {
+    fields.ID = target.ID
+  }
+  return { Verb: op.Verb, Op: fields }
+}
+
+/**
+ * What the person did, as the behavior trace calls it: took back a
+ * correction or a rule, set or revised a rule, or corrected a result.
+ */
+export function feedback(type: string, revokes: string, ops: LoggedOp[]): TraceEvent["kind"] {
+  if (revokes || ops.some((op) => op.Verb === "revoke rule")) return "revoked"
+  if (type === "rule") return "rule-added"
+  return "corrected"
+}

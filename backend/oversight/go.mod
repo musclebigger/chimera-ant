@@ -2,7 +2,10 @@ module oversight
 
 go 1.26
 
-require modernc.org/sqlite v1.64.0
+require (
+	knowledge v0.0.0
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

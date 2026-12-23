@@ -1,7 +1,8 @@
 // Command host is the fuwalls backend service: it stores orchestration
 // assemblies and prompt fragments, test-runs draft assemblies in a copy of a
 // workspace, keeping what each run leaves, and publishes them. It serves a
-// JSON API on a local address.
+// JSON API on a local address, Knowledge Control Plane's over a knowledge
+// database among it.
 package main
 
 import (
@@ -19,16 +20,17 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "address to serve the API on")
 	data := flag.String("data", "data", "data directory")
+	knowledge := flag.String("knowledge", "", "knowledge database Knowledge Control Plane serves (default knowledge.db in the data directory)")
 	flag.Parse()
-	if err := run(*addr, *data); err != nil {
+	if err := run(*addr, *data, *knowledge); err != nil {
 		log.Fatal(err)
 	}
 }
 
 // run serves until interrupted, then stops taking requests and lets every
 // test run still going cancel and wind down.
-func run(addr, data string) error {
-	s, err := newServer(data, builtinKinds())
+func run(addr, data, knowledge string) error {
+	s, err := newServer(data, knowledge, builtinKinds())
 	if err != nil {
 		return err
 	}

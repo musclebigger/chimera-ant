@@ -112,7 +112,7 @@ func startFixture(t *testing.T, kinds map[string]kind, creds map[string]credenti
 			t.Fatal(err)
 		}
 	}
-	s, err := newServer(data, kinds)
+	s, err := newServer(data, "", kinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestTestRunIsKept(t *testing.T) {
 		t.Fatalf("events file %s, %v: want every event, the end included", events, err)
 	}
 
-	restarted, err := newServer(f.data, testKinds)
+	restarted, err := newServer(f.data, "", testKinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestInterruptedTestRunIsFoundFailed(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "test-runs", newID()), 0o755); err != nil { // never started
 		t.Fatal(err)
 	}
-	s, err := newServer(data, testKinds)
+	s, err := newServer(data, "", testKinds)
 	if err != nil {
 		t.Fatal(err)
 	}

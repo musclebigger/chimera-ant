@@ -1,0 +1,193 @@
+import { Plus, Trash2 } from "lucide-react"
+import { useState } from "react"
+import { toast } from "sonner"
+
+import { Field } from "@/components/field"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
+import { type LoggedOp, type Ref, useKcpContracts, useKcpCorrect, useKcpOverview } from "@/features/kcp/api"
+import { feedback, fillTarget } from "@/features/kcp/correction"
+import { newID } from "@/features/kcp/id"
+import { correctionTypeLabels, kindLabels, statusLabels } from "@/features/kcp/labels"
+import { usePerson } from "@/features/kcp/person"
+import { useTrace } from "@/features/kcp/trace"
+
+/** An operation as the person edits it: its verb, and its fields as JSON text. */
+interface Draft {
+  verb: string
+  text: string
+}
+
+/**
+ * A person's correction of target, through the one way Knowledge Runtime
+ * takes corrections: a type, the operations that type may take, why, and on
+ * what. It is made against the version current when the dialog opened, and
+ * takes effect at once or is refused, a conflict if what it changes was
+ * changed since; either way it is on record. revokes, if given, is the
+ * correction it takes back.
+ */
+export function CorrectionDialog({ target, revokes = "", type: initialType, onClose }: { target: Ref; revokes?: string; type?: string; onClose: () => void }) {
+  const person = usePerson()
+  const contracts = useKcpContracts()
+  const overview = useKcpOverview()
+  const correct = useKcpCorrect()
+  const record = useTrace()
+  // Fixed when the dialog opens: what the person saw, and one key however
+  // often they send it, so sending again after a lost answer is not a second
+  // correction.
+  const [base, setBase] = useState(() => overview.data?.Version)
+  if (base === undefined && overview.data) setBase(overview.data.Version)
+  const [key] = useState(newID)
+  const [type, setType] = useState(initialType ?? "")
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const [reason, setReason] = useState("")
+  const [evidence, setEvidence] = useState("")
+
+  const contract = contracts.data?.[type]
+  const blank = (verb: string): Draft => {
+    const op = contract?.Ops.find((o) => o.Verb === verb)
+    return { verb, text: op ? JSON.stringify(fillTarget(op, target).Op, null, 2) : "{}" }
+  }
+  const parsed = drafts.map((d): LoggedOp | Error => {
+    try {
+      return { Verb: d.verb, Op: JSON.parse(d.text) }
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error))
+    }
+  })
+  const ops = parsed.filter((p): p is LoggedOp => !(p instanceof Error))
+  const ready = base !== undefined && !!type && ops.length > 0 && ops.length === drafts.length && !!reason.trim() && !!person
+
+  const submit = () => {
+    if (base === undefined) return
+    correct.mutate(
+      {
+        Person: person,
+        Key: key,
+        Type: type,
+        Target: target,
+        Revokes: revokes,
+        Base: base,
+        Reason: reason.trim(),
+        Evidence: evidence.split("\n").map((e) => e.trim()).filter(Boolean),
+        Ops: ops,
+      },
+      {
+        onSuccess: (receipt) => {
+          const r = receipt.Request
+          record({
+            kind: feedback(type, revokes, ops),
+            target: { kind: target.Kind, id: target.ID, version: base },
+            reason: reason.trim(),
+            result: { kind: "correction", id: r.ID, version: r.Version },
+          })
+          if (r.Status === "committed" || r.Status === "no_op") {
+            toast.success(r.Status === "committed" ? `纠正已生效，语义版本 v${r.Version}` : "纠正没有改变什么：它要的已经成立")
+            onClose()
+          } else {
+            toast.error(`纠正${statusLabels[r.Status] ?? r.Status}${r.Conflicted ? "：基于的版本之后对象被改过，请回到当前版本重新查看" : ""}`, {
+              description: r.Result,
+            })
+          }
+        },
+        onError: (error) => toast.error("纠正没有被接收", { description: error.message }),
+      },
+    )
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {revokes ? "撤销纠正" : "纠正"} {kindLabels[target.Kind]} <span className="font-mono">{target.ID}</span>
+          </DialogTitle>
+          <DialogDescription>
+            基于版本 v{base ?? "…"} 提交，同步生效，不经审批；受影响的对象由 Semantic Agents 旁路复核。之后对象被改过，按冲突拒绝，不覆盖后来的变更。
+            {revokes && (
+              <>
+                {" "}撤销 <span className="font-mono">{revokes}</span>：至少把它改过的某个字段改回去。
+              </>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <Field label="纠正类型">
+            <Select
+              value={type}
+              onValueChange={(t) => {
+                setType(t)
+                setDrafts([])
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="选择纠正类型" />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.keys(contracts.data ?? {}).map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {correctionTypeLabels[t] ?? t}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          {contract && (
+            <div className="space-y-2">
+              <div className="text-sm font-medium">操作</div>
+              {drafts.map((d, i) => (
+                <div key={i} className="space-y-1 rounded-md border p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-sm">{d.verb}</span>
+                    <Button variant="ghost" size="sm" onClick={() => setDrafts(drafts.filter((_, j) => j !== i))} aria-label="去掉这个操作">
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                  <Textarea
+                    className="font-mono text-xs"
+                    rows={Math.min(12, d.text.split("\n").length + 1)}
+                    value={d.text}
+                    onChange={(event) => setDrafts(drafts.map((x, j) => (j === i ? { ...x, text: event.target.value } : x)))}
+                  />
+                  {parsed[i] instanceof Error && <p className="text-xs text-destructive">不是合法的 JSON：{parsed[i].message}</p>}
+                </div>
+              ))}
+              <Select value="" onValueChange={(verb) => setDrafts([...drafts, blank(verb)])}>
+                <SelectTrigger className="w-64">
+                  <Plus className="size-4" />
+                  <SelectValue placeholder="加一个操作" />
+                </SelectTrigger>
+                <SelectContent>
+                  {contract.Ops.map((op) => (
+                    <SelectItem key={op.Verb} value={op.Verb}>
+                      {op.Verb}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {contract.Invalidates && contract.Invalidates.length > 0 && (
+                <p className="text-xs text-muted-foreground">这类纠正能作废：{contract.Invalidates.map((k) => kindLabels[k] ?? k).join("、")}</p>
+              )}
+            </div>
+          )}
+          <Field label="理由（必填）">
+            <Textarea value={reason} onChange={(event) => setReason(event.target.value)} placeholder="为什么这样纠正" />
+          </Field>
+          <Field label="依据（每行一条，可选）">
+            <Textarea rows={2} value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="证据 ID、Work 或别的依据" />
+          </Field>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button disabled={!ready || correct.isPending} onClick={submit}>
+            提交纠正
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
