@@ -186,11 +186,29 @@ func (p Package) check() error {
 			listed("dictionary", s.Dictionary)
 		}
 	}
+	// The answers of a task set are not for the agents answering it.
+	answers := map[string]string{} // a set's file, folded, and its checksum -> the file
+	for _, t := range p.Tasks {
+		if t.Answers {
+			answers[fold(t.Path)] = t.Path
+			if sum, ok := sums[t.Path]; ok {
+				answers[sum] = t.Path
+			}
+		}
+	}
 	// A document or dictionary is read by its name (see documentName): one
 	// name, one file; and never a data source's data, read with its grant
-	// alone, whether the same file or a copy of it.
+	// alone, nor a task set's answers, whether the same file or a copy of it.
 	named := map[string]string{} // a name, folded -> its file
 	name := func(what, path string) {
+		if set, ok := answers[fold(path)]; ok {
+			bad("%s %q is task set %q, its answers not for the agents answering it", what, path, set)
+			return
+		}
+		if set, ok := answers[sums[path]]; ok {
+			bad("%s %q holds task set %q, its answers not for the agents answering it", what, path, set)
+			return
+		}
 		if source, ok := data[fold(path)]; ok {
 			bad("%s %q is data source %s's data, read with its grant alone", what, path, source)
 			return

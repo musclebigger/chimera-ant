@@ -502,6 +502,40 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 	}
 }
 
+// TestAnswersAreNotDocuments: a task set with its answers is not also a
+// document or a dictionary, which every agent answering it could read, nor
+// is a copy of it.
+func TestAnswersAreNotDocuments(t *testing.T) {
+	for what, c := range map[string]struct {
+		says string
+		edit func(m map[string]any)
+	}{
+		"document": {`"tasks/dev.jsonl" is task set "tasks/dev.jsonl"`, func(m map[string]any) {
+			m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/dev.jsonl"})
+		}},
+		"dictionary": {`"tasks/dev.jsonl" is task set "tasks/dev.jsonl"`, func(m map[string]any) {
+			m["data_sources"].([]any)[1].(map[string]any)["dictionary"] = "tasks/dev.jsonl"
+		}},
+		"copy": {`"context/notes.md" holds task set "tasks/dev.jsonl"`, func(m map[string]any) {
+			dev := m["files"].([]any)[6].(map[string]any)
+			m["files"] = append(m["files"].([]any), map[string]any{"path": "context/notes.md", "url": "https://example.com/n", "size": dev["size"], "sha256": dev["sha256"]})
+			m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/notes.md"})
+		}},
+	} {
+		_, err := taskpack.Load(fixture(t, 3, c.edit))
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("the answers as a %s: %v, want it to say %s", what, err, c.says)
+		}
+	}
+	unanswered := func(m map[string]any) {
+		m["tasks"].([]any)[0].(map[string]any)["answers"] = false
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/dev.jsonl"})
+	}
+	if _, err := taskpack.Load(fixture(t, 3, unanswered)); err != nil {
+		t.Errorf("a task set without its answers, as a document: %v", err)
+	}
+}
+
 // TestAPackageOpensFromAnyDirectory: a package opens wherever it is, whatever
 // its directory's name holds, and its older databases are removed there when
 // its data changes.

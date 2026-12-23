@@ -73,6 +73,22 @@ type Env struct {
 // nothing else, as SQLite itself enforces: the task's connection is an empty
 // database the granted sources' databases alone are attached to, read-only.
 func Open(ctx context.Context, dir string, task Task) (*Env, error) {
+	// Another task opening the package after its data changed builds the new
+	// databases and removes the old, maybe between this one's building and
+	// attaching them: then this one opens it again, on the new data.
+	for tries := 1; ; tries++ {
+		e, err := openOnce(ctx, dir, task)
+		if errors.Is(err, errGone) && tries < 3 {
+			continue
+		}
+		return e, err
+	}
+}
+
+// errGone is what attaching a database fails with that is no longer there.
+var errGone = errors.New("the database was removed before it was attached")
+
+func openOnce(ctx context.Context, dir string, task Task) (*Env, error) {
 	p, err := Load(dir)
 	if err != nil {
 		return nil, err
@@ -130,6 +146,9 @@ func (e *Env) open(ctx context.Context, paths map[string]string) error {
 	e.conn = conn
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
 		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), databaseURI(paths[name], "ro")); err != nil {
+			if _, serr := os.Stat(paths[name]); errors.Is(serr, os.ErrNotExist) {
+				err = errGone
+			}
 			return fmt.Errorf("taskpack: attaching %s: %w", name, err)
 		}
 	}
