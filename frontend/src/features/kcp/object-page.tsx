@@ -8,7 +8,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { type Detail, type GraphQuery, type Item, type Kind, type Unresolved, useKcpDiff, useKcpGraph, useKcpObject } from "@/features/kcp/api"
 import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { NodeTrace, RelationTraceView } from "@/features/kcp/evidence-chain"
-import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
+import { GraphView } from "@/features/kcp/graph-view"
 import { newID } from "@/features/kcp/id"
 import { kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, KindBadge, ObjectFields, ObjectLink, StateBadge } from "@/features/kcp/parts"
@@ -246,13 +246,13 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
         <GraphView
           graph={graph.data}
           focus={d.Kind === "node" ? `node:${d.ID}` : undefined}
-          className="h-80"
+          className="h-96"
+          legend={false}
           onSelect={(v) => v && v.Key !== `${d.Kind}:${d.ID}` && navigate(objectPath(v.Kind, v.ID, version))}
         />
         {graph.data.Truncated && (
           <p className="text-xs text-amber-700">节点太多，只画了一部分：在图谱页缩小范围，或从一个节点展开。</p>
         )}
-        <GraphLegend />
       </CardContent>
     </Card>
   )

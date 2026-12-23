@@ -1,23 +1,22 @@
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape"
 import fcose from "cytoscape-fcose"
 import { Maximize2 } from "lucide-react"
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import type { Graph, Vertex } from "@/features/kcp/api"
 import { signature, toElements } from "@/features/kcp/graph-elements"
+import { GraphLegend } from "@/features/kcp/graph-legend"
+import { conceptStyle, edgeKinds, halos, marks, nodeKinds, type NodeKind } from "@/features/kcp/graph-style"
+import { kindLabels, stateLabel } from "@/features/kcp/labels"
 import { cn } from "@/lib/utils"
 
 cytoscape.use(fcose)
 
-// Colors of the node kinds, the same in the legend.
-const kinds = {
-  fact: { color: "#2563eb", shape: "ellipse", label: "Fact 事实" },
-  entity: { color: "#059669", shape: "round-rectangle", label: "Entity 实体" },
-  claim: { color: "#d97706", shape: "diamond", label: "Claim 说法" },
-  synthesis: { color: "#7c3aed", shape: "hexagon", label: "Synthesis 综合结论" },
-} as const
+/** A dash pattern as Cytoscape takes it. */
+const pattern = (dash: string) => dash.split(" ").map(Number)
 
+// Drawn from the same definitions the legend explains.
 const style: StylesheetJson = [
   {
     selector: "node",
@@ -40,7 +39,7 @@ const style: StylesheetJson = [
       "background-color": "#64748b",
     },
   },
-  ...Object.entries(kinds).map(([kind, k]) => ({
+  ...Object.entries(nodeKinds).map(([kind, k]) => ({
     selector: `node.k-${kind}`,
     style: { "background-color": k.color, shape: k.shape },
   })),
@@ -50,8 +49,8 @@ const style: StylesheetJson = [
       shape: "round-tag",
       width: 92,
       height: 30,
-      "background-color": "#f1f5f9",
-      "border-color": "#334155",
+      "background-color": conceptStyle.fill,
+      "border-color": conceptStyle.border,
       "border-width": 1.5,
       "font-weight": "bold",
       "font-size": 13,
@@ -61,20 +60,21 @@ const style: StylesheetJson = [
       "text-max-width": "84px",
     },
   },
-  { selector: "node.s-unclassified", style: { "border-style": "dashed", "border-color": "#0f172a" } },
-  { selector: "node.s-merged", style: { opacity: 0.55, "border-style": "dotted", "border-color": "#475569" } },
-  { selector: "node.s-invalidated", style: { opacity: 0.3, "border-style": "dashed", "border-color": "#94a3b8" } },
-  { selector: "node.v-verified", style: { "border-color": "#16a34a", "border-width": 3 } },
-  { selector: "node.v-refuted", style: { "border-color": "#dc2626", "border-width": 4 } },
-  { selector: "node.focus", style: { width: 40, height: 40, "underlay-color": "#fbbf24", "underlay-padding": 6, "underlay-opacity": 0.5 } },
-  { selector: "node:selected", style: { "underlay-color": "#0ea5e9", "underlay-padding": 7, "underlay-opacity": 0.45 } },
+  ...marks.map((m) => ({
+    selector: m.selector,
+    style: {
+      "border-color": m.ring,
+      "border-width": m.width,
+      "border-style": m.dash === "" ? "solid" : m.dash.startsWith("1 ") ? "dotted" : "dashed",
+      opacity: m.fade,
+    },
+  })),
+  { selector: "node.focus", style: { width: 40, height: 40 } },
+  ...halos.map((h) => ({ selector: h.selector, style: { "underlay-color": h.color, "underlay-padding": 7, "underlay-opacity": 0.5 } })),
   {
     selector: "edge",
     style: {
-      width: 1.5,
       "curve-style": "bezier",
-      "line-color": "#94a3b8",
-      "target-arrow-color": "#94a3b8",
       "target-arrow-shape": "triangle",
       "arrow-scale": 0.8,
       label: "data(label)",
@@ -86,25 +86,34 @@ const style: StylesheetJson = [
       "text-background-padding": "1px",
     },
   },
-  { selector: "edge.relation", style: { "line-color": "#64748b", "target-arrow-color": "#64748b", width: 2 } },
-  { selector: "edge.classified", style: { "line-style": "dashed", "line-color": "#cbd5e1", "target-arrow-shape": "none", width: 1 } },
-  { selector: "edge.merged", style: { "line-style": "dotted", "line-color": "#475569", "target-arrow-color": "#475569", width: 2.5 } },
-  { selector: "edge.derived", style: { "line-style": "dashed", "line-color": "#7c3aed", "target-arrow-color": "#7c3aed" } },
+  ...Object.entries(edgeKinds).map(([kind, e]) => ({
+    selector: `edge.${kind}`,
+    style: {
+      width: e.width,
+      "line-color": e.color,
+      "target-arrow-color": e.color,
+      "target-arrow-shape": e.arrow ? "triangle" : "none",
+      ...(e.dash === "" ? { "line-style": "solid" } : { "line-style": "dashed", "line-dash-pattern": pattern(e.dash) }),
+    },
+  })),
   { selector: "edge.s-invalidated", style: { opacity: 0.3 } },
   { selector: ".faded", style: { opacity: 0.12 } },
-  { selector: "node.highlight", style: { "underlay-color": "#f59e0b", "underlay-padding": 8, "underlay-opacity": 0.55 } },
   { selector: "edge.highlight", style: { "line-color": "#d97706", "target-arrow-color": "#d97706", width: 3 } },
-]
+] as StylesheetJson
+
+const verifications: Record<string, string> = { verified: "成立", refuted: "被反驳", unverified: "未验证" }
 
 /**
  * A knowledge graph, laid out by force: nodes by kind and state, concepts as
- * tags, relations with their type. Selecting a vertex brings its neighbours
- * forward; it is told to onSelect, and nothing selected as undefined.
+ * tags, relations with their type, its legend laid over it. Hovering a vertex
+ * tells what it is and says it in full; selecting one brings its neighbours
+ * forward, and is told to onSelect, nothing selected as undefined.
  */
 export function GraphView({
   graph,
   focus,
   highlight = [],
+  legend = true,
   onSelect,
   className,
 }: {
@@ -112,10 +121,13 @@ export function GraphView({
   focus?: string
   /** The keys of the vertices to bring forward, the rest faded; none, all as they are. */
   highlight?: string[]
+  /** Whether the legend starts unfolded. */
+  legend?: boolean
   onSelect?: (vertex: Vertex | undefined) => void
   className?: string
 }) {
   const container = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<{ vertex: Vertex; x: number; y: number }>()
   const cy = useRef<Core>(null)
   const select = useRef(onSelect)
   const vertices = useRef(graph.Vertices)
@@ -155,6 +167,13 @@ export function GraphView({
       node.closedNeighborhood().removeClass("faded")
       select.current?.(vertices.current.find((v) => v.Key === node.id()))
     })
+    instance.on("mouseover", "node", (event) => {
+      const vertex = vertices.current.find((v) => v.Key === event.target.id())
+      const at = event.renderedPosition
+      if (vertex) setHover({ vertex, x: at.x, y: at.y })
+    })
+    instance.on("mouseout", "node", () => setHover(undefined))
+    instance.on("viewport", () => setHover(undefined))
     instance.on("tap", (event) => {
       if (event.target !== instance) return
       instance.elements().removeClass("faded")
@@ -184,6 +203,8 @@ export function GraphView({
   return (
     <div className={cn("relative overflow-hidden rounded-lg border bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:16px_16px]", className)}>
       <div ref={container} className="size-full" />
+      <GraphLegend open={legend} />
+      {hover && <Tooltip {...hover} />}
       <Button size="icon" variant="outline" className="absolute top-2 right-2 size-8 bg-background" onClick={() => cy.current?.fit(undefined, 30)} aria-label="适应窗口">
         <Maximize2 className="size-4" />
       </Button>
@@ -191,34 +212,17 @@ export function GraphView({
   )
 }
 
-/** What the colors, shapes and lines of the graph mean. */
-export function GraphLegend() {
+/** What a hovered vertex is, and what it says in full. */
+function Tooltip({ vertex: v, x, y }: { vertex: Vertex; x: number; y: number }) {
+  const kind = v.NodeKind && v.NodeKind in nodeKinds ? nodeKinds[v.NodeKind as NodeKind].label : kindLabels[v.Kind]
   return (
-    <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-muted-foreground">
-      {Object.values(kinds).map((k) => (
-        <span key={k.label} className="flex items-center gap-1.5">
-          <span className="inline-block size-3 rounded-sm" style={{ backgroundColor: k.color }} />
-          {k.label}
-        </span>
-      ))}
-      <span className="flex items-center gap-1.5">
-        <span className="inline-block h-3 w-4 rounded-sm border border-slate-700 bg-slate-100" />
-        概念
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="inline-block size-3 rounded-full border-[3px] border-red-600" />
-        被反驳
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="inline-block size-3 rounded-full border-2 border-green-600" />
-        成立
-      </span>
-      <span className="flex items-center gap-1.5">
-        <span className="inline-block size-3 rounded-full border border-dashed border-slate-900" />
-        未分类
-      </span>
-      <span>淡色：已归并 / 已失效</span>
-      <span>实线箭头：关系 · 点线：归并到 · 紫色虚线：综合依据 · 浅灰虚线：归类</span>
+    <div className="pointer-events-none absolute z-20 max-w-xs rounded-md border bg-background px-3 py-2 text-xs shadow-md" style={{ left: x + 16, top: y + 16 }}>
+      <div className="font-medium">
+        {kind} · {stateLabel(v.State)}
+        {v.Verification && ` · ${verifications[v.Verification] ?? v.Verification}`}
+      </div>
+      <div className="mt-1 leading-relaxed">{v.Label || v.ID}</div>
+      <div className="mt-1 font-mono text-muted-foreground">{v.ID}</div>
     </div>
   )
 }

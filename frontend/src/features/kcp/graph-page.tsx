@@ -9,7 +9,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { type Item, type Kind, useKcpDiff, useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
 import { type Activity, ActivityPanel } from "@/features/kcp/activity-panel"
-import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
+import { GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
 import { OverviewStrip } from "@/features/kcp/overview-strip"
 import { Empty, StateBadge } from "@/features/kcp/parts"
@@ -128,7 +128,6 @@ export function GraphPage() {
               </div>
             </>
           )}
-          <GraphLegend />
         </div>
         <Card className="h-fit max-h-[52rem] overflow-y-auto">
           <CardContent className="py-4">
