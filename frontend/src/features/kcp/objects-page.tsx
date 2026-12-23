@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router"
 import { Loading, LoadError } from "@/components/query-state"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { type Kind, type Scope, useKcpObjects, useKcpScopes } from "@/features/kcp/api"
 import { CorrectionDialog } from "@/features/kcp/correction-dialog"
@@ -17,9 +18,10 @@ import { cn } from "@/lib/utils"
 
 
 /**
- * The objects of a kind, found within a scope narrowed step by step: a
- * domain, an index and the indexes under it, a concept. The whole graph is
- * never drawn at once.
+ * The objects of a kind as a list, found within a scope narrowed step by step:
+ * a domain, an index and the indexes under it, a concept. The graph is the way
+ * in; the list is for what it does not draw, such as rules, evidence and what
+ * is left open, and for searching.
  */
 export function ObjectsPage() {
   const [params, setParams] = useSearchParams()
@@ -46,27 +48,19 @@ export function ObjectsPage() {
   return (
     <div className="space-y-4">
       {settingRule && objects.data && <CorrectionDialog base={objects.data.Version} onClose={() => setSettingRule(false)} />}
-      <div className="flex flex-wrap gap-1">
-        {kind === "rule" && (
-          <Button
-            size="sm"
-            variant="secondary"
-            className="order-last ml-auto"
-            disabled={version !== undefined || !person || !objects.data}
-            title={version !== undefined ? "历史版本只读" : !person ? "先在右上角填上你的名字" : undefined}
-            onClick={() => setSettingRule(true)}
-          >
-            <Plus className="size-4" />
-            设立规则
-          </Button>
-        )}
-        {browsed.map((k) => (
-          <Button key={k} size="sm" variant={k === kind ? "default" : "outline"} onClick={() => set("kind", k)}>
-            {kindLabels[k]}
-          </Button>
-        ))}
-      </div>
       <div className="flex flex-wrap items-center gap-2">
+        <Select value={kind} onValueChange={(k) => set("kind", k)}>
+          <SelectTrigger className="w-40 font-medium">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {browsed.map((k) => (
+              <SelectItem key={k} value={k}>
+                {kindLabels[k]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <ObjectFilter kind="domain" scope="domain" version={version} value={scope("domain")} disabled={!allowed.includes("domain")} onChange={(v) => set("domain", v)} />
         <ObjectFilter kind="index" scope="index" version={version} value={scope("index")} disabled={!allowed.includes("index")} onChange={(v) => set("index", v)} />
         <ObjectFilter kind="concept" scope="concept" version={version} value={scope("concept")} disabled={!allowed.includes("concept")} onChange={(v) => set("concept", v)} />
@@ -77,6 +71,19 @@ export function ObjectsPage() {
           onKeyDown={(event) => event.key === "Enter" && set("q", event.currentTarget.value.trim())}
           onBlur={(event) => set("q", event.currentTarget.value.trim())}
         />
+        {kind === "rule" && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="ml-auto"
+            disabled={version !== undefined || !person || !objects.data}
+            title={version !== undefined ? "历史版本只读" : !person ? "先在右上角填上你的名字" : undefined}
+            onClick={() => setSettingRule(true)}
+          >
+            <Plus className="size-4" />
+            设立规则
+          </Button>
+        )}
       </div>
       {scopes.isError ? (
         <LoadError error={scopes.error} />

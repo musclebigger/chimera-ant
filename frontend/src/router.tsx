@@ -14,7 +14,6 @@ import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
 import { ObjectsPage } from "@/features/kcp/objects-page"
-import { OverviewPage } from "@/features/kcp/overview-page"
 import { RunsPage } from "@/features/kcp/runs-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
 
@@ -37,9 +36,8 @@ export const router = createBrowserRouter([
         path: "kcp",
         element: <KcpLayout />,
         children: [
-          { index: true, element: <OverviewPage /> },
-          { path: "graph", element: <GraphPage /> },
-          { path: "objects", element: <ObjectsPage /> },
+          { index: true, element: <GraphPage /> },
+          { path: "list", element: <ObjectsPage /> },
           { path: "objects/:kind/*", element: <ObjectPage /> },
           { path: "diff", element: <DiffPage /> },
           { path: "corrections", element: <CorrectionsPage /> },

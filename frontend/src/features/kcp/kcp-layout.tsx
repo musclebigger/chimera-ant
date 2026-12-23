@@ -11,15 +11,15 @@ import { setPerson, usePerson } from "@/features/kcp/person"
 import { atVersion, useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
 
-// The graph and the objects are read at the version chosen; the other pages
-// say how things stand now, so going to them leaves the history.
+// The knowledge graph is the way in. It and the list are read at the version
+// chosen; the other pages say how things stand now, so going to them leaves
+// the history.
 const tabs = [
-  { to: "/kcp", label: "概览", end: true },
-  { to: "/kcp/graph", label: "知识图谱", versioned: true },
-  { to: "/kcp/objects", label: "语义对象", versioned: true },
+  { to: "/kcp", label: "知识图谱", end: true, versioned: true },
   { to: "/kcp/diff", label: "语义变更" },
   { to: "/kcp/corrections", label: "纠正记录" },
   { to: "/kcp/runs", label: "Semantic Run" },
+  { to: "/kcp/list", label: "列表", versioned: true },
 ]
 
 /** Knowledge Control Plane: the version being read, who is at the panel, and its pages. */

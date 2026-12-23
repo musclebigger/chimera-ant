@@ -27,7 +27,7 @@ describe("versions", () => {
   })
 
   it("adds the version to a path with or without a query", () => {
-    expect(atVersion("/kcp/graph", undefined)).toBe("/kcp/graph")
-    expect(atVersion("/kcp/objects?kind=node", 3)).toBe("/kcp/objects?kind=node&version=3")
+    expect(atVersion("/kcp", undefined)).toBe("/kcp")
+    expect(atVersion("/kcp/list?kind=node", 3)).toBe("/kcp/list?kind=node&version=3")
   })
 })

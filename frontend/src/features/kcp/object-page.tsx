@@ -228,7 +228,7 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
     d.Kind === "node" ? { version: d.Version, focus: d.ID } : d.Kind in scoped ? { version: d.Version, [scoped[d.Kind as keyof typeof scoped]]: d.ID } : undefined
   const graph = useKcpGraph(query ?? {}, !!query)
   if (!query || !graph.data || graph.data.Vertices.length === 0) return null
-  const whole = d.Kind === "node" ? `/kcp/graph?focus=${encodeURIComponent(d.ID)}` : `/kcp/graph?${d.Kind}=${encodeURIComponent(d.ID)}`
+  const whole = d.Kind === "node" ? `/kcp?focus=${encodeURIComponent(d.ID)}` : `/kcp?${d.Kind}=${encodeURIComponent(d.ID)}`
   return (
     <Card>
       <CardHeader>

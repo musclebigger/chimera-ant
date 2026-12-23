@@ -6,9 +6,10 @@ import { Loading, LoadError } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { useKcpGraph, type Vertex } from "@/features/kcp/api"
+import { useKcpGraph, useKcpObjects, type Vertex } from "@/features/kcp/api"
 import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
+import { OverviewStrip } from "@/features/kcp/overview-strip"
 import { StateBadge } from "@/features/kcp/parts"
 import { ObjectFilter } from "@/features/kcp/scope-filters"
 import { objectPath, useVersion } from "@/features/kcp/version"
@@ -17,10 +18,11 @@ import { cn } from "@/lib/utils"
 const verifications: Record<string, string> = { verified: "成立", refuted: "被反驳", unverified: "未验证" }
 
 /**
- * The knowledge graph: the nodes of a scope, or around one node, with the
- * concepts they are classified under and what ties them. A person narrows it
- * by domain, index and concept, or picks a node and goes out from it step by
- * step; the whole layer is never drawn at once beyond a limit.
+ * The knowledge graph, the panel's way in: the nodes of a scope, or around
+ * one node, with the concepts they are classified under and what ties them.
+ * A person narrows it by domain, index and concept, or picks a node and goes
+ * out from it step by step, and opens what they pick; the whole layer is never
+ * drawn at once beyond a limit. Above it, how the layer stands now.
  */
 export function GraphPage() {
   const [params, setParams] = useSearchParams()
@@ -51,6 +53,7 @@ export function GraphPage() {
 
   return (
     <div className="space-y-3">
+      {version === undefined && <OverviewStrip />}
       <div className="flex flex-wrap items-center gap-2">
         {focus ? (
           <>
@@ -104,17 +107,51 @@ export function GraphPage() {
           )}
           <GraphLegend />
         </div>
-        <SidePanel vertex={selected} version={version} onFocus={(id) => go({ focus: id })} onConcept={(id) => go({ concept: id })} />
+        <SidePanel
+          vertex={selected}
+          version={version}
+          onFocus={(id) => go({ focus: id })}
+          onConcept={(id) => go({ concept: id })}
+          onDomain={(id) => go({ domain: id })}
+        />
       </div>
     </div>
   )
 }
 
-function SidePanel({ vertex: v, version, onFocus, onConcept }: { vertex?: Vertex; version?: number; onFocus: (id: string) => void; onConcept: (id: string) => void }) {
+function SidePanel({
+  vertex: v,
+  version,
+  onFocus,
+  onConcept,
+  onDomain,
+}: {
+  vertex?: Vertex
+  version?: number
+  onFocus: (id: string) => void
+  onConcept: (id: string) => void
+  onDomain: (id: string) => void
+}) {
+  const domains = useKcpObjects({ kind: "domain", version }, !v)
   if (!v) {
     return (
       <Card className="h-fit">
-        <CardContent className="py-6 text-sm text-muted-foreground">在图上点一个节点或概念，这里显示它是什么，可以从它展开，或者打开它的证据链。</CardContent>
+        <CardContent className="space-y-3 py-4 text-sm">
+          <p className="text-muted-foreground">在图上点一个节点或概念，这里显示它是什么，可以从它展开，或者打开它的证据链。也可以从一个语义域开始：</p>
+          {(domains.data?.Items ?? [])
+            .filter((d) => d.State === "active")
+            .map((d) => (
+              <button
+                key={d.ID}
+                type="button"
+                className="block w-full rounded-md border p-2 text-left transition-colors hover:bg-muted/50"
+                onClick={() => onDomain(d.ID)}
+              >
+                <div className="font-medium">{d.Label}</div>
+                <div className="font-mono text-xs text-muted-foreground">{d.ID}</div>
+              </button>
+            ))}
+        </CardContent>
       </Card>
     )
   }
