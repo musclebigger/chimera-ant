@@ -33,7 +33,7 @@ func taskPack(t *testing.T) string {
 			map[string]any{"name": "a", "path": "a.csv", "rows": 2},
 			map[string]any{"name": "b", "path": "b.csv", "rows": 1},
 		},
-		"compute": map[string]any{"query_timeout_seconds": 5, "max_rows": 10, "max_queries": 10},
+		"compute": map[string]any{"query_timeout_seconds": 5, "max_rows": 10, "max_result_bytes": 1000, "max_queries": 10},
 		"files":   list,
 	})
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o644); err != nil {

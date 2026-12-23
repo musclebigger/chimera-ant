@@ -58,7 +58,7 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 		},
 		"documents":  []any{map[string]any{"path": "context/manual.md", "description": "the manual"}},
 		"tasks":      []any{map[string]any{"path": "tasks/dev.jsonl", "count": 2, "answers": true, "scoring": "exact"}},
-		"compute":    map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 100},
+		"compute":    map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 100},
 		"parameters": map[string]any{"significance": 0.05},
 		"source":     "https://example.com", "license": "CC0", "attribution": "nobody",
 		"files": list,
@@ -163,7 +163,10 @@ func TestAPackageMustBeWhole(t *testing.T) {
 			m["data_sources"].([]any)[0].(map[string]any)["name"] = "Payments"
 		}},
 		{"no compute limits", "max_queries must each be set", func(m map[string]any) {
-			m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200}
+			m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 100}
+		}},
+		{"no limit of a result's bytes", "max_result_bytes", func(m map[string]any) {
+			m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 100}
 		}},
 		{"an unknown field", `unknown field "environment"`, func(m map[string]any) { m["environment"] = map[string]any{} }},
 	} {
@@ -317,7 +320,7 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 // runs no more queries than max_queries; each refusal says why.
 func TestATaskComputesWithinItsQuota(t *testing.T) {
 	dir := fixture(t, 250, func(m map[string]any) {
-		m["compute"] = map[string]any{"query_timeout_seconds": 1, "max_rows": 200, "max_queries": 4}
+		m["compute"] = map[string]any{"query_timeout_seconds": 1, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 4}
 	})
 	env := open(t, dir, taskpack.Task{Sources: []string{"payments", "rules"}})
 	got := query(t, env, "SELECT merchant FROM payments")
@@ -327,7 +330,7 @@ func TestATaskComputesWithinItsQuota(t *testing.T) {
 	if !strings.Contains(got, "共 250 行，只返回前 200 行") {
 		t.Errorf("the count is missing: %s", got[len(got)-120:])
 	}
-	if !strings.Contains(env.Sources(), "每条查询限时 1 秒，最多带回 200 行（并告知总行数）；本任务一共可以查询 4 次") {
+	if !strings.Contains(env.Sources(), "每条查询限时 1 秒，最多带回 200 行、20000 字节（并告知总行数）；本任务一共可以查询 4 次") {
 		t.Errorf("the compute a task is told of:\n%s", env.Sources())
 	}
 	start := time.Now()
@@ -528,7 +531,8 @@ func TestAPackageOpensFromADirectoryWithAQuestionMark(t *testing.T) {
 }
 
 // TestASourceHasTheRowsItsManifestSays: the rows a manifest gives a data
-// source are what tasks are told of it, so a source of other rows is refused.
+// source are what tasks are told of it, so a source of other rows is refused,
+// also when only the manifest changed after its database was built.
 func TestASourceHasTheRowsItsManifestSays(t *testing.T) {
 	dir := fixture(t, 3, func(m map[string]any) {
 		m["data_sources"].([]any)[0].(map[string]any)["rows"] = 250
@@ -536,6 +540,39 @@ func TestASourceHasTheRowsItsManifestSays(t *testing.T) {
 	_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
 	if err == nil || !strings.Contains(err.Error(), "3 rows, the manifest says 250") {
 		t.Errorf("payments of 3 rows, its manifest saying 250: %v", err)
+	}
+	built := fixture(t, 3, nil)
+	open(t, built, everyFixtureSource).Close()
+	data, _ := json.Marshal(manifest(files(3), func(m map[string]any) {
+		m["data_sources"].([]any)[0].(map[string]any)["rows"] = 999
+	}))
+	write(t, built, "package.json", string(data))
+	if _, err := taskpack.Open(context.Background(), built, everyFixtureSource); err == nil || !strings.Contains(err.Error(), "the manifest says 999") {
+		t.Errorf("its manifest changed to 999 rows after it was built: %v", err)
+	}
+}
+
+// TestAResultIsAtMostItsBytes: a query brings back at most max_result_bytes,
+// saying how many rows there were and that the rest is left out, however few
+// rows hold them; and no value is made so large as to exhaust the server.
+func TestAResultIsAtMostItsBytes(t *testing.T) {
+	dir := fixture(t, 250, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 300, "max_queries": 100}
+	})
+	env := open(t, dir, everyFixtureSource)
+	for _, sql := range []string{"SELECT group_concat(merchant) FROM payments", "SELECT merchant, amount FROM payments"} {
+		got := query(t, env, sql)
+		body, note, ok := strings.Cut(got, "（")
+		if !ok || len(body) > 300 || !strings.Contains(note, "超过 300 字节") {
+			t.Errorf("%s: %d bytes before the note %q", sql, len(body), note)
+		}
+	}
+	if got := query(t, env, "SELECT merchant, amount FROM payments"); !strings.Contains(got, "共 250 行") {
+		t.Errorf("the rows there were: %s", got)
+	}
+	start := time.Now()
+	if _, err := env.Query(context.Background(), "SELECT length(randomblob(900000000))"); err == nil || !strings.Contains(err.Error(), "too big") || time.Since(start) > 3*time.Second {
+		t.Errorf("a value of 900 MB: %v after %s", err, time.Since(start))
 	}
 }
 
@@ -669,7 +706,7 @@ func TestPackagesOpenTogether(t *testing.T) {
 // server is started again; without one, in the one environment.
 func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
 	dir := fixture(t, 3, func(m map[string]any) {
-		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 3}
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 3}
 	})
 	task := taskpack.Task{Sources: []string{"payments"}, Usage: filepath.Join(t.TempDir(), "usage")}
 	first := open(t, dir, task)

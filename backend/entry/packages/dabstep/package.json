@@ -72,6 +72,7 @@
   "compute": {
     "query_timeout_seconds": 30,
     "max_rows": 200,
+    "max_result_bytes": 20000,
     "max_queries": 500
   },
   "source": "https://huggingface.co/datasets/adyen/DABstep",

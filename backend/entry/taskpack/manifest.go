@@ -72,12 +72,13 @@ type TaskSet struct {
 }
 
 // Compute is how much one task may compute on the data: how long one query
-// may run, how many rows it brings back (the rest are counted, not returned,
-// so that a query brings back results, not the data), and how many queries
-// the task may run in all.
+// may run, how many rows and bytes it brings back (the rest are counted or
+// cut, not returned, so that a query brings back results, not the data), and
+// how many queries the task may run in all.
 type Compute struct {
 	QueryTimeoutSeconds int `json:"query_timeout_seconds"`
 	MaxRows             int `json:"max_rows"`
+	MaxResultBytes      int `json:"max_result_bytes"`
 	MaxQueries          int `json:"max_queries"`
 }
 
@@ -207,8 +208,8 @@ func (p Package) check() error {
 		listed("question file", t.Path)
 	}
 	c := p.Compute
-	if c.QueryTimeoutSeconds <= 0 || c.MaxRows <= 0 || c.MaxQueries <= 0 {
-		bad("compute: query_timeout_seconds, max_rows and max_queries must each be set above 0")
+	if c.QueryTimeoutSeconds <= 0 || c.MaxRows <= 0 || c.MaxResultBytes <= 0 || c.MaxQueries <= 0 {
+		bad("compute: query_timeout_seconds, max_rows, max_result_bytes and max_queries must each be set above 0")
 	}
 	return errors.Join(problems...)
 }

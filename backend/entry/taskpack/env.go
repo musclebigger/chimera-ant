@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Task is what one task is given of a package. It may read the data sources
@@ -38,6 +40,12 @@ var ErrNotGranted = errors.New("the query reads what is not in the data sources 
 // maxSources is how many data sources one task may be granted: SQLite
 // attaches at most ten databases to a connection, one a source.
 const maxSources = 10
+
+// maxValue is the largest string or blob a query may make or read, so that
+// no query exhausts the server's memory (randomblob, printf, group_concat):
+// one larger fails as too big. What a query brings back is far less (the
+// package's max_result_bytes); this only bounds what it may compute with.
+const maxValue = 16 << 20
 
 // ErrQuotaUsed is what a query fails with once the task has run as many as the
 // package's compute allows.
@@ -126,6 +134,9 @@ func (e *Env) open(ctx context.Context, paths map[string]string) error {
 		}
 	}
 	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+		return err
+	}
+	if _, err := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_LENGTH, maxValue); err != nil {
 		return err
 	}
 	if e.sources, err = e.describe(ctx); err != nil {
@@ -218,7 +229,7 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 	}
 	b.WriteString("\n数组和对象字段存成 JSON 文本，用 json_each、json_extract 读取；true / false 一律存成 1 / 0；缺失值为 NULL。\n")
 	c := p.Compute
-	fmt.Fprintf(&b, "\n## 计算配额\n每条查询限时 %d 秒，最多带回 %d 行（并告知总行数）；本任务一共可以查询 %d 次。\n", c.QueryTimeoutSeconds, c.MaxRows, c.MaxQueries)
+	fmt.Fprintf(&b, "\n## 计算配额\n每条查询限时 %d 秒，最多带回 %d 行、%d 字节（并告知总行数）；本任务一共可以查询 %d 次。\n", c.QueryTimeoutSeconds, c.MaxRows, c.MaxResultBytes, c.MaxQueries)
 	if len(p.Parameters) > 0 {
 		b.WriteString("\n## 任务参数\n")
 		for _, name := range sortedKeys(p.Parameters) {
@@ -234,7 +245,7 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 
 // Query runs one statement that reads the granted data sources, and returns
 // its columns and up to the package's max_rows rows as tab-separated text,
-// then how many rows there were in all. It counts against the task's
+// cut at max_result_bytes, then how many rows there were in all. It counts against the task's
 // queries, and runs no longer than the package's query timeout.
 func (e *Env) Query(ctx context.Context, query string) (string, error) {
 	switch n := statements(query); {
@@ -254,7 +265,7 @@ func (e *Env) Query(ctx context.Context, query string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	e.denied = false
-	out, err := e.run(ctx, query, c.MaxRows)
+	out, err := e.run(ctx, query, c.MaxRows, c.MaxResultBytes)
 	switch {
 	case e.denied:
 		return "", e.refusal()
@@ -332,7 +343,7 @@ func writeUsage(path string, n int) error {
 	return nil
 }
 
-func (e *Env) run(ctx context.Context, q string, maxRows int) (string, error) {
+func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string, error) {
 	rows, err := e.conn.QueryContext(ctx, q)
 	if err != nil {
 		return "", err
@@ -350,11 +361,11 @@ func (e *Env) run(ctx context.Context, q string, maxRows int) (string, error) {
 	for i := range values {
 		ptrs[i] = &values[i]
 	}
-	total := 0
+	total, cut := 0, false
 	for rows.Next() {
 		total++
-		if total > maxRows {
-			continue
+		if total > maxRows || cut {
+			continue // counted, not brought back
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return "", err
@@ -363,18 +374,38 @@ func (e *Env) run(ctx context.Context, q string, maxRows int) (string, error) {
 		for i, v := range values {
 			cells[i] = cell(v)
 		}
-		b.WriteString(strings.Join(cells, "\t"))
-		b.WriteByte('\n')
+		line := strings.Join(cells, "\t") + "\n"
+		if b.Len()+len(line) > maxBytes {
+			// Cut, leaving room for the line the note starts on.
+			b.WriteString(prefix(line, maxBytes-b.Len()-1))
+			cut = true
+			continue
+		}
+		b.WriteString(line)
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	if total > maxRows {
+	switch {
+	case cut:
+		fmt.Fprintf(&b, "\n（结果超过 %d 字节，后面的没有给出；共 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", maxBytes, total)
+	case total > maxRows:
 		fmt.Fprintf(&b, "（共 %d 行，只返回前 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", total, maxRows)
-	} else {
+	default:
 		fmt.Fprintf(&b, "（共 %d 行）\n", total)
 	}
 	return b.String(), nil
+}
+
+// prefix is as much of s as n bytes hold, cut where a character begins.
+func prefix(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	for n < len(s) && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:min(n, len(s))]
 }
 
 // Document returns the text of the document named name: one of the package's

@@ -29,8 +29,8 @@ const format = 4
 // reads nothing of a database but its source's table.
 const built = "_taskpack"
 
-// fingerprint is what source s's database is made from: how sources are
-// loaded, and the source's name, file and checksum.
+// fingerprint is what source s's database is made from and checked against:
+// how sources are loaded, and the source's name, file, checksum and rows.
 func (p Package) fingerprint(s Source) string {
 	sum := ""
 	for _, f := range p.Files {
@@ -39,7 +39,7 @@ func (p Package) fingerprint(s Source) string {
 		}
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "format %d\n%s %s %s\n", format, s.Name, s.Path, sum)
+	fmt.Fprintf(h, "format %d\n%s %s %s %d\n", format, s.Name, s.Path, sum, s.Rows)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
