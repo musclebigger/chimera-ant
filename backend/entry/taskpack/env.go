@@ -2,7 +2,9 @@ package taskpack
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
@@ -267,7 +269,8 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 // cut at max_result_bytes, then how many rows there were in all. It counts against the task's
 // queries, and runs no longer than the package's query timeout.
 func (e *Env) Query(ctx context.Context, query string) (string, error) {
-	switch n, parameter := scan(query); {
+	n, statement, parameter := scan(query)
+	switch {
 	case parameter != "":
 		return "", fmt.Errorf("the query names the parameter %s, but a query takes no parameters: write each value in it", parameter)
 	case n == 0:
@@ -286,7 +289,7 @@ func (e *Env) Query(ctx context.Context, query string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	e.denied = false
-	out, err := e.run(ctx, query, c.MaxRows, c.MaxResultBytes)
+	out, err := e.run(ctx, statement, c.MaxRows, c.MaxResultBytes)
 	switch {
 	case e.denied:
 		return "", e.refusal()
@@ -364,59 +367,130 @@ func writeUsage(path string, n int) error {
 	return nil
 }
 
+// run runs statement q, bringing back what result does of its rows.
+//
+// The driver interrupts a statement at its context's end only while the call
+// that starts it runs, so rows read one by one after the first would run on
+// past the timeout. So the statement is run whole within one call: as a
+// common table expression whose every row is handed, as it comes, to the
+// query's result (see rowFunction), counted, and kept while there is room.
 func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string, error) {
-	rows, err := e.conn.QueryContext(ctx, q)
+	columns, err := e.columns(q)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
+	if len(columns) == 0 {
+		return "", errors.New("the statement brings back no rows: a query is a SELECT, WITH or VALUES")
+	}
+	r := &result{maxRows: maxRows, maxBytes: maxBytes}
+	r.b.WriteString(strings.Join(columns, "\t") + "\n")
+	token := rand.Text()
+	results.Store(token, r)
+	defer results.Delete(token)
+	names := make([]string, len(columns))
+	for i := range columns {
+		names[i] = ident(fmt.Sprintf("_c%d", i+1))
+	}
+	// The statement on lines of its own: a comment ending it ends there.
+	whole := fmt.Sprintf("WITH _taskpack_q(%s) AS (\n%s\n) SELECT %s(%s, %s) FROM _taskpack_q",
+		strings.Join(names, ", "), q, rowFunction, quoteText(token), strings.Join(names, ", "))
+	if _, err := e.conn.ExecContext(ctx, whole); err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.WriteString(strings.Join(cols, "\t"))
-	b.WriteByte('\n')
-	values := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range values {
-		ptrs[i] = &values[i]
-	}
-	total, cut := 0, false
-	for rows.Next() {
-		total++
-		if total > maxRows || cut {
-			continue // counted, not brought back
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return "", err
-		}
-		cells := make([]string, len(values))
-		for i, v := range values {
-			cells[i] = cell(v)
-		}
-		line := strings.Join(cells, "\t") + "\n"
-		if b.Len()+len(line) > maxBytes {
-			// Cut, leaving room for the line the note starts on.
-			b.WriteString(prefix(line, maxBytes-b.Len()-1))
-			cut = true
-			continue
-		}
-		b.WriteString(line)
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	switch {
-	case cut:
-		fmt.Fprintf(&b, "\n（结果超过 %d 字节，后面的没有给出；共 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", maxBytes, total)
-	case total > maxRows:
-		fmt.Fprintf(&b, "（共 %d 行，只返回前 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", total, maxRows)
-	default:
-		fmt.Fprintf(&b, "（共 %d 行）\n", total)
-	}
-	return b.String(), nil
+	return r.text(), nil
 }
+
+// columns are the names of the columns statement q brings back, as SQLite
+// prepares it, none for a statement that brings back nothing.
+func (e *Env) columns(q string) ([]string, error) {
+	var names []string
+	err := e.conn.Raw(func(driver any) error {
+		c, ok := driver.(interface {
+			ColumnInfo(string) ([]sqlite.ColumnInfo, error)
+		})
+		if !ok {
+			return errors.New("taskpack: the SQLite driver cannot describe a statement")
+		}
+		info, err := c.ColumnInfo(q)
+		for _, col := range info {
+			names = append(names, col.Name)
+		}
+		return err
+	})
+	return names, err
+}
+
+// rowFunction is the SQL function run hands a query's rows to, each with the
+// token of the result they are for; no task knows another query's token.
+const rowFunction = "_taskpack_row"
+
+// results are the results of the queries running, by token.
+var results sync.Map
+
+func init() {
+	sqlite.MustRegisterFunction(rowFunction, &sqlite.FunctionImpl{NArgs: -1, Scalar: takeRow})
+}
+
+// takeRow hands a row to the result its first argument names.
+func takeRow(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	if len(args) > 0 {
+		if token, ok := args[0].(string); ok {
+			if r, ok := results.Load(token); ok {
+				r.(*result).take(args[1:])
+				return nil, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%s is the service's own", rowFunction)
+}
+
+// result is what a query brings back: its columns' names, then up to maxRows
+// of its rows, all cut at maxBytes, and how many rows there were.
+type result struct {
+	maxRows, maxBytes int
+	b                 strings.Builder
+	total             int
+	cut               bool
+}
+
+// take counts a row, and keeps it while there is room.
+func (r *result) take(values []driver.Value) {
+	r.total++
+	if r.total > r.maxRows || r.cut {
+		return // counted, not brought back
+	}
+	cells := make([]string, len(values))
+	for i, v := range values {
+		cells[i] = cell(v)
+	}
+	line := strings.Join(cells, "\t") + "\n"
+	if r.b.Len()+len(line) > r.maxBytes {
+		// Cut, leaving room for the line the note starts on.
+		r.b.WriteString(prefix(line, r.maxBytes-r.b.Len()-1))
+		r.cut = true
+		return
+	}
+	r.b.WriteString(line)
+}
+
+// text is the result as a task reads it: the columns' names and the rows
+// kept, tab-separated, then how many rows there were, and whether some were
+// left out.
+func (r *result) text() string {
+	b := &r.b
+	switch {
+	case r.cut:
+		fmt.Fprintf(b, "\n（结果超过 %d 字节，后面的没有给出；共 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", r.maxBytes, r.total)
+	case r.total > r.maxRows:
+		fmt.Fprintf(b, "（共 %d 行，只返回前 %d 行：请用聚合、过滤或 LIMIT 缩小结果）\n", r.total, r.maxRows)
+	default:
+		fmt.Fprintf(b, "（共 %d 行）\n", r.total)
+	}
+	return b.String()
+}
+
+// quoteText is s as an SQL string literal.
+func quoteText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // prefix is as much of s as n bytes hold, cut where a character begins.
 func prefix(s string, n int) string {

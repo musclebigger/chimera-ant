@@ -295,6 +295,10 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	if got := query(t, env, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
 		t.Errorf("the data changed: %s", got)
 	}
+	// The function a query's rows are handed through is the service's own.
+	if _, err := env.Query(context.Background(), "SELECT _taskpack_row('a token', 1)"); err == nil || !strings.Contains(err.Error(), "the service's own") {
+		t.Errorf("calling the service's row function: %v", err)
+	}
 	sources := env.Sources()
 	if strings.Contains(sources, "secret") || !strings.Contains(sources, "### 表 payments") || !strings.Contains(sources, "### 表 rules") {
 		t.Errorf("the sources a task sees:\n%s", sources)
@@ -349,6 +353,44 @@ func TestATaskComputesWithinItsQuota(t *testing.T) {
 		if _, err := open(t, dir, everyFixtureSource).Query(context.Background(), sql); err == nil {
 			t.Errorf("%q ran", sql)
 		}
+	}
+}
+
+// TestAQueryStopsAtItsTimeoutWhereverItIsSlow: a query whose first row comes
+// at once and whose next takes long is stopped at the timeout, as one slow
+// from the start is.
+func TestAQueryStopsAtItsTimeoutWhereverItIsSlow(t *testing.T) {
+	dir := fixture(t, 400, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 1, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 100}
+	})
+	env := open(t, dir, everyFixtureSource)
+	start := time.Now()
+	_, err := env.Query(context.Background(), "SELECT 1 UNION ALL SELECT count(*) FROM payments a, payments b, payments c, payments d")
+	if err == nil || !strings.Contains(err.Error(), "longer than 1s") || time.Since(start) > 4*time.Second {
+		t.Errorf("slow after its first row: %v after %s", err, time.Since(start))
+	}
+	if got := query(t, env, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n400\n") {
+		t.Errorf("the next query: %s", got)
+	}
+}
+
+// TestAResultIsAsTheQueryHasIt: what a query brings back is its rows, in its
+// order, under its columns' names, those named alike too.
+func TestAResultIsAsTheQueryHasIt(t *testing.T) {
+	env := open(t, fixture(t, 250, nil), everyFixtureSource)
+	got := query(t, env, "SELECT unnamed_0, amount FROM payments WHERE unnamed_0 < 6 ORDER BY unnamed_0 DESC")
+	if want := "unnamed_0\tamount\n5\t5.5\n4\t4.5\n3\t3.5\n2\t2.5\n1\t1.5\n0\t0.5\n（共 6 行）\n"; got != want {
+		t.Errorf("in its order:\n%s\nwant\n%s", got, want)
+	}
+	got = query(t, env, "SELECT p.merchant, q.merchant, count(*) FROM payments p JOIN payments q ON q.unnamed_0 = p.unnamed_0 + 1 GROUP BY 1, 2 ORDER BY 3 DESC, 1")
+	if want := "merchant\tmerchant\tcount(*)\nm0\tm1\t83\nm1\tm2\t83\nm2\tm0\t83\n（共 3 行）\n"; got != want {
+		t.Errorf("columns named alike:\n%s\nwant\n%s", got, want)
+	}
+	if got := query(t, env, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT i FROM n ORDER BY i DESC;"); got != "i\n3\n2\n1\n（共 3 行）\n" {
+		t.Errorf("a WITH of its own, ending in a semicolon: %q", got)
+	}
+	if got := query(t, env, "VALUES (1, 'a'), (2, NULL) -- the end"); got != "column1\tcolumn2\n1\ta\n2\tNULL\n（共 2 行）\n" {
+		t.Errorf("VALUES, ending in a comment: %q", got)
 	}
 }
 

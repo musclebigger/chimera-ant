@@ -5,14 +5,16 @@ import "unicode"
 // scan reads q as SQLite tokenizes it, as far as telling its statements
 // apart takes: it counts the statements (what lies between semicolons
 // outside string literals, quoted names and comments, and holds more than
-// space and comments), and says the first parameter q names, if any, as ?,
-// ?1, :name, @name, $name or #name. A query is sent with no parameter, and
+// space and comments), gives the first one's text without the semicolon
+// that ends it and what follows, and says the first parameter q names, if
+// any, as ?, ?1, :name, @name, $name or #name. A query is sent with no parameter, and
 // inside a TCL-style one, such as $x(...), SQLite reads no quote: a quote
 // there would hide a semicolon from this count, so such a query is refused
 // on its parameter before it is counted.
-func scan(q string) (statements int, parameter string) {
+func scan(q string) (statements int, first, parameter string) {
 	open := false // the statement read so far holds something
 	r := []rune(q)
+	start, end := 0, len(r) // where the first statement begins and ends
 	for i := 0; i < len(r); i++ {
 		switch c := r[i]; {
 		case c == '-' && i+1 < len(r) && r[i+1] == '-':
@@ -42,14 +44,20 @@ func scan(q string) (statements int, parameter string) {
 			}
 			open = true
 		case c == '?' || c == ':' || c == '@' || c == '$' || c == '#':
-			end := i + 1
-			for end < len(r) && (r[end] == '_' || unicode.IsLetter(r[end]) || unicode.IsDigit(r[end])) {
-				end++
+			stop := i + 1
+			for stop < len(r) && (r[stop] == '_' || unicode.IsLetter(r[stop]) || unicode.IsDigit(r[stop])) {
+				stop++
 			}
-			return statements, string(r[i:end])
+			return statements, "", string(r[i:stop])
 		case c == ';':
-			if open {
+			switch {
+			case open && statements == 0:
+				end = i
 				statements++
+			case open:
+				statements++
+			case statements == 0:
+				start = i + 1 // an empty statement before the first
 			}
 			open = false
 		case !unicode.IsSpace(c):
@@ -59,5 +67,5 @@ func scan(q string) (statements int, parameter string) {
 	if open {
 		statements++
 	}
-	return statements, ""
+	return statements, string(r[start:end]), ""
 }
