@@ -3,7 +3,7 @@
 // them, so field names follow Go's: ID, Kind, State... A list Go leaves empty
 // may come as null.
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 
 import { request } from "@/api/client"
 
@@ -444,12 +444,3 @@ export const useKcpGraph = (q: GraphQuery, enabled = true) =>
 export const useKcpRuns = () => useQuery({ queryKey: ["kcp", "runs"], queryFn: kcpApi.runs, refetchInterval: live })
 export const useKcpCorrections = () =>
   useQuery({ queryKey: ["kcp", "corrections"], queryFn: kcpApi.corrections, refetchInterval: live })
-
-/** Submits a correction; whatever came of it, what is read of the layer is read again. */
-export function useKcpCorrect() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: kcpApi.correct,
-    onSettled: () => client.invalidateQueries({ queryKey: ["kcp"] }),
-  })
-}

@@ -112,7 +112,7 @@ export const references: Partial<Record<Kind, Record<string, Kind>>> = {
   concept: { Domain: "domain", Relations: "relation_type" },
   index: { Domain: "domain", Parent: "index", Concepts: "concept", Nodes: "node" },
   node: { Domain: "domain", Concept: "concept", MergedInto: "node", DerivedFrom: "node" },
-  relation: { Type: "relation_type", From: "node", To: "node", Basis: "node" },
+  relation: { Type: "relation_type", From: "node", To: "node" },
   evidence_link: { Evidence: "evidence", Node: "node", Relation: "relation" },
   unresolved: { Index: "index" },
   rule: { Apart: "node" },

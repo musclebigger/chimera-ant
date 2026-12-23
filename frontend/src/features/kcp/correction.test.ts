@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { feedback, fillTarget, keyFor } from "@/features/kcp/correction"
+import { correctionEvent, feedback, fillTarget, keyFor } from "@/features/kcp/correction"
 
 describe("fillTarget", () => {
   it("fills Kind and ID for invalidating or deprecating", () => {
@@ -67,5 +67,29 @@ describe("keyFor", () => {
 
   it("takes a new key once the content was revised after it was sent", () => {
     expect(keyFor({ key: "k1", sent: "a" }, "b", fresh)).toEqual({ key: "k2", sent: "b" })
+  })
+})
+
+describe("correctionEvent", () => {
+  it("is keyed by the correction on record and points at it", () => {
+    const c = {
+      Person: "auditor",
+      Key: "k1",
+      Type: "rule",
+      Target: { Kind: "rule" as const, ID: "RULE-1" },
+      Revokes: "",
+      Base: 7,
+      Reason: "keep them apart",
+      Evidence: [],
+      Ops: [{ Verb: "set rule", Op: {} }],
+    }
+    const r = { ID: "CR-9", Version: 8 } as Parameters<typeof correctionEvent>[1]
+    expect(correctionEvent(c, r)).toEqual({
+      id: "rule-added:CR-9",
+      kind: "rule-added",
+      target: { kind: "rule", id: "RULE-1", version: 7 },
+      reason: "keep them apart",
+      result: { kind: "correction", id: "CR-9", version: 8 },
+    })
   })
 })

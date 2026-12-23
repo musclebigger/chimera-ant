@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { type LoggedOp, type Ref, useKcpContracts, useKcpCorrect } from "@/features/kcp/api"
-import { feedback, fillTarget, type Keyed, keyFor } from "@/features/kcp/correction"
+import { Input } from "@/components/ui/input"
+import { type LoggedOp, type Ref, useKcpContracts } from "@/features/kcp/api"
+import { fillTarget, type Keyed, keyFor } from "@/features/kcp/correction"
 import { newID } from "@/features/kcp/id"
 import { correctionTypeLabels, kindLabels, statusLabels } from "@/features/kcp/labels"
 import { usePerson } from "@/features/kcp/person"
-import { useTrace } from "@/features/kcp/trace"
+import { useKcpCorrect } from "@/features/kcp/use-correct"
 
 /** An operation as the person edits it: its verb, and its fields as JSON text. */
 interface Draft {
@@ -26,16 +27,17 @@ interface Draft {
  * what. It is made against base, the version of what the person looked at
  * when deciding, fixed when the dialog opens, and takes effect at once or is
  * refused, a conflict if what it changes was changed since; either way it is
- * on record. revokes, if given, is the correction it takes back.
+ * on record. revokes, if given, is the correction it takes back. Without a
+ * target, it sets a new rule, under an ID the person gives.
  */
 export function CorrectionDialog({
-  target,
+  target: given,
   base: seen,
   revokes = "",
   type: initialType,
   onClose,
 }: {
-  target: Ref
+  target?: Ref
   base: number
   revokes?: string
   type?: string
@@ -44,10 +46,12 @@ export function CorrectionDialog({
   const person = usePerson()
   const contracts = useKcpContracts()
   const correct = useKcpCorrect()
-  const record = useTrace()
   const [base] = useState(seen)
   const [keyed, setKeyed] = useState<Keyed>(() => ({ key: newID() }))
-  const [type, setType] = useState(initialType ?? "")
+  const [ruleID, setRuleID] = useState("")
+  const newRule = !given
+  const target: Ref = given ?? { Kind: "rule", ID: ruleID.trim() }
+  const [type, setType] = useState(newRule ? "rule" : (initialType ?? ""))
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [reason, setReason] = useState("")
   const [evidence, setEvidence] = useState("")
@@ -65,7 +69,7 @@ export function CorrectionDialog({
     }
   })
   const ops = parsed.filter((p): p is LoggedOp => !(p instanceof Error))
-  const ready = !!type && ops.length > 0 && ops.length === drafts.length && !!reason.trim() && !!person
+  const ready = !!target.ID && !!type && ops.length > 0 && ops.length === drafts.length && !!reason.trim() && !!person
 
   const submit = () => {
     const content = {
@@ -85,16 +89,6 @@ export function CorrectionDialog({
       {
         onSuccess: (receipt) => {
           const r = receipt.Request
-          const kind = feedback(type, revokes, ops)
-          // One event for one correction on record, however often its
-          // receipt comes back.
-          record({
-            id: `${kind}:${r.ID}`,
-            kind,
-            target: { kind: target.Kind, id: target.ID, version: base },
-            reason: reason.trim(),
-            result: { kind: "correction", id: r.ID, version: r.Version },
-          })
           if (r.Status === "committed" || r.Status === "no_op") {
             toast.success(r.Status === "committed" ? `纠正已生效，语义版本 v${r.Version}` : "纠正没有改变什么：它要的已经成立")
             onClose()
@@ -114,7 +108,13 @@ export function CorrectionDialog({
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {revokes ? "撤销纠正" : "纠正"} {kindLabels[target.Kind]} <span className="font-mono">{target.ID}</span>
+            {newRule ? (
+              "设立一条规则"
+            ) : (
+              <>
+                {revokes ? "撤销纠正" : "纠正"} {kindLabels[target.Kind]} <span className="font-mono">{target.ID}</span>
+              </>
+            )}
           </DialogTitle>
           <DialogDescription>
             基于版本 v{base} 提交，同步生效，不经审批；受影响的对象由 Semantic Agents 旁路复核。之后对象被改过，按冲突拒绝，不覆盖后来的变更。
@@ -126,8 +126,14 @@ export function CorrectionDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
+          {newRule && (
+            <Field label="规则 ID" hint="新规则的稳定 ID，之后修订、撤销都用它；先填好，再加操作。">
+              <Input value={ruleID} onChange={(event) => setRuleID(event.target.value)} placeholder="例如 RULE-apart-hanna" />
+            </Field>
+          )}
           <Field label="纠正类型">
             <Select
+              disabled={newRule}
               value={type}
               onValueChange={(t) => {
                 setType(t)
@@ -166,7 +172,7 @@ export function CorrectionDialog({
                   {parsed[i] instanceof Error && <p className="text-xs text-destructive">不是合法的 JSON：{parsed[i].message}</p>}
                 </div>
               ))}
-              <Select value="" onValueChange={(verb) => setDrafts([...drafts, blank(verb)])}>
+              <Select value="" disabled={!target.ID} onValueChange={(verb) => setDrafts([...drafts, blank(verb)])}>
                 <SelectTrigger className="w-64">
                   <Plus className="size-4" />
                   <SelectValue placeholder="加一个操作" />

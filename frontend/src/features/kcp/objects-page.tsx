@@ -1,3 +1,5 @@
+import { Plus } from "lucide-react"
+import { useState } from "react"
 import { useSearchParams } from "react-router"
 
 import { Loading, LoadError } from "@/components/query-state"
@@ -5,8 +7,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { type Kind, type Scope, useKcpObjects, useKcpScopes } from "@/features/kcp/api"
+import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { browsed, kindLabels } from "@/features/kcp/labels"
 import { Empty, ObjectLink, StateBadge } from "@/features/kcp/parts"
+import { usePerson } from "@/features/kcp/person"
 import { DomainFilter, ObjectFilter } from "@/features/kcp/scope-filters"
 import { useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
@@ -29,6 +33,9 @@ export function ObjectsPage() {
     scopes.isSuccess,
   )
 
+  const person = usePerson()
+  const [settingRule, setSettingRule] = useState(false)
+
   const set = (name: string, value: string | undefined) => {
     const next = new URLSearchParams(params)
     if (value) next.set(name, value)
@@ -38,7 +45,21 @@ export function ObjectsPage() {
 
   return (
     <div className="space-y-4">
+      {settingRule && objects.data && <CorrectionDialog base={objects.data.Version} onClose={() => setSettingRule(false)} />}
       <div className="flex flex-wrap gap-1">
+        {kind === "rule" && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="order-last ml-auto"
+            disabled={version !== undefined || !person || !objects.data}
+            title={version !== undefined ? "历史版本只读" : !person ? "先在右上角填上你的名字" : undefined}
+            onClick={() => setSettingRule(true)}
+          >
+            <Plus className="size-4" />
+            设立规则
+          </Button>
+        )}
         {browsed.map((k) => (
           <Button key={k} size="sm" variant={k === kind ? "default" : "outline"} onClick={() => set("kind", k)}>
             {kindLabels[k]}

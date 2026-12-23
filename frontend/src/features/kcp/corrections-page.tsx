@@ -1,15 +1,14 @@
-import { useState } from "react"
+import { Link } from "react-router"
 
 import { Loading, LoadError } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { type CorrectionRecord, useKcpCorrections } from "@/features/kcp/api"
-import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { correctionStatusLabels, correctionTypeLabels, kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, ObjectLink } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
-import { useVersion } from "@/features/kcp/version"
+import { objectPath } from "@/features/kcp/version"
 
 /**
  * The formal records of people's corrections, latest first, from Knowledge
@@ -19,7 +18,6 @@ import { useVersion } from "@/features/kcp/version"
  */
 export function CorrectionsPage() {
   const corrections = useKcpCorrections()
-  const [revoking, setRevoking] = useState<CorrectionRecord>()
 
   if (corrections.isPending) return <Loading />
   if (corrections.isError) return <LoadError error={corrections.error} />
@@ -27,24 +25,15 @@ export function CorrectionsPage() {
   return (
     <div className="space-y-3">
       {corrections.data.toReversed().map((c) => (
-        <CorrectionCard key={c.ID} record={c} onRevoke={() => setRevoking(c)} />
+        <CorrectionCard key={c.ID} record={c} />
       ))}
-      {revoking && (
-        <CorrectionDialog
-          target={revoking.Target}
-          base={revoking.Result}
-          type={revoking.Type}
-          revokes={revoking.ID}
-          onClose={() => setRevoking(undefined)}
-        />
-      )}
     </div>
   )
 }
 
-function CorrectionCard({ record: c, onRevoke }: { record: CorrectionRecord; onRevoke: () => void }) {
+/** A correction's record; one in effect is taken back from its object's page, seen as it is now. */
+function CorrectionCard({ record: c }: { record: CorrectionRecord }) {
   const person = usePerson()
-  const historical = useVersion() !== undefined
   const bad = c.Status === "conflict" || c.Status === "refused" || c.Status === "failed"
   return (
     <Card>
@@ -76,14 +65,14 @@ function CorrectionCard({ record: c, onRevoke }: { record: CorrectionRecord; onR
           <ChangeView key={ch.ID} change={ch} />
         ))}
         {c.Status === "effective" && c.Type && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!person || historical}
-            title={historical ? "正在看历史版本，只读：回到当前版本再撤销" : !person ? "先在右上角填上你的名字" : undefined}
-            onClick={onRevoke}
-          >
-            撤销这次纠正
+          <Button asChild={!!person} size="sm" variant="outline" disabled={!person} title={!person ? "先在右上角填上你的名字" : undefined}>
+            {person ? (
+              <Link to={`${objectPath(c.Target.Kind, c.Target.ID)}?revoke=${encodeURIComponent(c.ID)}&type=${encodeURIComponent(c.Type)}`}>
+                在对象页撤销这次纠正
+              </Link>
+            ) : (
+              "撤销这次纠正"
+            )}
           </Button>
         )}
       </CardContent>

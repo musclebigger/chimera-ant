@@ -1,6 +1,6 @@
 import { Pencil } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { Link, useNavigate, useParams } from "react-router"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 
 import { Loading, LoadError } from "@/components/query-state"
 import { Button } from "@/components/ui/button"
@@ -30,11 +30,12 @@ export function ObjectPage() {
 
 /** Records that the person looked at the object at the version: once in a page load, however often it is shown. */
 function useObserved(kind: Kind, id: string, version: number | undefined) {
+  const person = usePerson()
   const record = useTrace()
   useEffect(() => {
-    if (version === undefined) return
-    record({ id: `observed:${kind}:${id}:${version}:${sessionID}`, kind: "observed", target: { kind, id, version } })
-  }, [record, kind, id, version])
+    if (version === undefined || !person) return
+    record({ id: `observed:${person}:${kind}:${id}:${version}:${sessionID}`, kind: "observed", target: { kind, id, version } })
+  }, [record, person, kind, id, version])
 }
 
 /** The page load observations belong to. */
@@ -43,11 +44,24 @@ const sessionID = newID()
 function DetailView({ detail: d, version }: { detail: Detail; version?: number }) {
   const person = usePerson()
   const record = useTrace()
-  const [correcting, setCorrecting] = useState(false)
-  const investigated = useRef(false)
   const historical = version !== undefined
+  // Revoking a correction starts here, from the corrections page: the person
+  // sees the object as it is now, and the revocation is made against that.
+  const [params, setParams] = useSearchParams()
+  const revokes = historical ? "" : (params.get("revoke") ?? "")
+  const [correcting, setCorrecting] = useState(!!revokes)
+  const close = () => {
+    setCorrecting(false)
+    if (params.has("revoke")) {
+      const next = new URLSearchParams(params)
+      next.delete("revoke")
+      next.delete("type")
+      setParams(next, { replace: true })
+    }
+  }
+  const investigated = useRef(false)
   const investigate = (open: boolean) => {
-    if (!open || investigated.current) return
+    if (!open || investigated.current || !person) return
     investigated.current = true
     record({ kind: "investigated", target: { kind: d.Kind, id: d.ID, version: d.Version }, context: [{ kind: "trace", id: d.ID, version: d.Version }] })
   }
@@ -79,7 +93,15 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
           </Button>
         </div>
       </div>
-      {correcting && <CorrectionDialog target={{ Kind: d.Kind, ID: d.ID }} base={d.Version} onClose={() => setCorrecting(false)} />}
+      {correcting && (
+        <CorrectionDialog
+          target={{ Kind: d.Kind, ID: d.ID }}
+          base={d.Version}
+          revokes={revokes}
+          type={revokes ? (params.get("type") ?? undefined) : undefined}
+          onClose={close}
+        />
+      )}
 
       {d.Trace && (
         <Card>

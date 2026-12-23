@@ -8,29 +8,29 @@ import { usePerson } from "@/features/kcp/person"
 export type Done = Omit<TraceEvent, "id" | "actor" | "plane" | "at" | "reason"> & { reason?: string; id?: string }
 
 /**
- * Records what the person at the panel does in Human Behavior Trace. It never
- * gets in their way: nothing is recorded before they say who they are, and a
- * failure to record is the trace's to count, not the person's to see. An
- * event given an ID is recorded once however often it is sent.
+ * Records in Human Behavior Trace what person did. It never gets in their
+ * way: nothing is recorded for no one, and a failure to record is the
+ * trace's to count, not the person's to see. An event given an ID is recorded
+ * once however often it is sent.
  */
+export function record(person: string, done: Done) {
+  if (!person) return
+  const { reason, id, ...rest } = done
+  const event: TraceEvent = {
+    ...rest,
+    id: id ?? newID(),
+    actor: person,
+    plane: "kcp",
+    reason: reason ? { stated: true, text: reason } : { stated: false },
+    at: new Date().toISOString(),
+  }
+  kcpApi.record(event).catch(() => {
+    // The probe must not interfere with what it records.
+  })
+}
+
+/** Records what the person at the panel does; nothing before they say who they are. */
 export function useTrace() {
   const person = usePerson()
-  return useCallback(
-    (done: Done) => {
-      if (!person) return
-      const { reason, id, ...rest } = done
-      const event: TraceEvent = {
-        ...rest,
-        id: id ?? newID(),
-        actor: person,
-        plane: "kcp",
-        reason: reason ? { stated: true, text: reason } : { stated: false },
-        at: new Date().toISOString(),
-      }
-      kcpApi.record(event).catch(() => {
-        // The probe must not interfere with what it records.
-      })
-    },
-    [person],
-  )
+  return useCallback((done: Done) => record(person, done), [person])
 }

@@ -1,4 +1,5 @@
-import type { Kind, LoggedOp, Ref, TraceEvent } from "@/features/kcp/api"
+import type { ChangeRequest, Correction, Kind, LoggedOp, Ref, TraceEvent } from "@/features/kcp/api"
+import type { Done } from "@/features/kcp/trace"
 
 /** The field an operation names an object of each kind by, when it takes one. */
 const named: Partial<Record<Kind, string>> = {
@@ -59,4 +60,20 @@ export interface Keyed {
 export function keyFor(keyed: Keyed, content: string, fresh: () => string): Keyed {
   if (keyed.sent === undefined || keyed.sent === content) return { key: keyed.key, sent: content }
   return { key: fresh(), sent: content }
+}
+
+/**
+ * The behavior trace's event of the correction c, on record as request r:
+ * keyed by the correction, so that a receipt coming back again records
+ * nothing twice, and pointing at its formal record.
+ */
+export function correctionEvent(c: Correction, r: ChangeRequest): Done {
+  const kind = feedback(c.Type, c.Revokes, c.Ops)
+  return {
+    id: `${kind}:${r.ID}`,
+    kind,
+    target: { kind: c.Target.Kind, id: c.Target.ID, version: c.Base },
+    reason: c.Reason,
+    result: { kind: "correction", id: r.ID, version: r.Version },
+  }
 }

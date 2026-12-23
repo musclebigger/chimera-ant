@@ -11,10 +11,12 @@ import { setPerson, usePerson } from "@/features/kcp/person"
 import { atVersion, useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
 
+// The graph and the objects are read at the version chosen; the other pages
+// say how things stand now, so going to them leaves the history.
 const tabs = [
   { to: "/kcp", label: "概览", end: true },
-  { to: "/kcp/graph", label: "知识图谱" },
-  { to: "/kcp/objects", label: "语义对象" },
+  { to: "/kcp/graph", label: "知识图谱", versioned: true },
+  { to: "/kcp/objects", label: "语义对象", versioned: true },
   { to: "/kcp/diff", label: "语义变更" },
   { to: "/kcp/corrections", label: "纠正记录" },
   { to: "/kcp/runs", label: "Semantic Run" },
@@ -39,10 +41,10 @@ export function KcpLayout() {
       />
       {version !== undefined && <HistoryBanner version={version} />}
       <nav className="mb-6 flex flex-wrap gap-1 border-b">
-        {tabs.map(({ to, label, end }) => (
+        {tabs.map(({ to, label, end, versioned }) => (
           <NavLink
             key={to}
-            to={atVersion(to, version)}
+            to={versioned ? atVersion(to, version) : to}
             end={end}
             className={({ isActive }) =>
               cn(

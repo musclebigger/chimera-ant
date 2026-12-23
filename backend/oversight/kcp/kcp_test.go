@@ -69,7 +69,7 @@ func newLayer(t *testing.T) *layer {
 		semantic.CreateIndex{ID: "X2", Domain: "D-pay", Parent: "X1", Scope: "merchant payments"},
 		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1"}},
 		semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N2"}},
-		semantic.Relate{ID: "R-1", Type: "RT-about", From: "N2", To: "N1", Basis: []string{"N2", "N1"}},
+		semantic.Relate{ID: "R-1", Type: "RT-about", From: "N2", To: "N1", Basis: []string{"the payments are the merchant's"}},
 		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit_Hanna"},
 		semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports, Degree: semantic.Strong},
 		// Recorded, and linked to nothing yet.
