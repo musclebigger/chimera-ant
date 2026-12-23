@@ -621,7 +621,9 @@ func cellWithin(v any, n int) string {
 		}
 		return flat(string(x))
 	case string:
-		return flat(prefix(x, n))
+		// SQLite's own memory, as takeRow reads it, reused once the call
+		// returns: kept beyond it, as a row's part is, it is copied.
+		return strings.Clone(flat(prefix(x, n)))
 	}
 	return prefix(cell(v), n)
 }

@@ -411,6 +411,33 @@ func TestAResultMayHaveEveryColumnSQLiteAllows(t *testing.T) {
 	}
 }
 
+// TestARowOfManyTextsIsKeptWhole: a row of more columns than one function
+// call takes, of texts SQLite computes row by row, comes back as it is, its
+// earlier parts unchanged by the later ones.
+func TestARowOfManyTextsIsKeptWhole(t *testing.T) {
+	env := open(t, fixture(t, 3, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 1 << 20, "max_queries": 100}
+	}), everyFixtureSource)
+	const n = 1200
+	columns := make([]string, n)
+	for i := range n {
+		columns[i] = fmt.Sprintf("printf('r%%d-c%d', unnamed_0) AS c%d", i, i)
+	}
+	got := query(t, env, "SELECT "+strings.Join(columns, ", ")+" FROM payments ORDER BY unnamed_0")
+	lines := strings.Split(got, "\n")
+	for row := range 3 {
+		cells := strings.Split(lines[1+row], "\t")
+		if len(cells) != n {
+			t.Fatalf("row %d: %d cells", row, len(cells))
+		}
+		for i, c := range cells {
+			if want := fmt.Sprintf("r%d-c%d", row, i); c != want {
+				t.Fatalf("row %d, column %d: %q, want %q", row, i, c, want)
+			}
+		}
+	}
+}
+
 // TestAResultIsAsTheQueryHasIt: what a query brings back is its rows, in its
 // order, under its columns' names, those named alike too.
 func TestAResultIsAsTheQueryHasIt(t *testing.T) {
