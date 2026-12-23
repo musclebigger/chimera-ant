@@ -2,11 +2,16 @@ package taskpack
 
 import "unicode"
 
-// statements counts the statements in q as SQLite reads them: what lies
-// between semicolons outside string literals, quoted names and comments, and
-// holds more than space and comments.
-func statements(q string) int {
-	n, open := 0, false // open: the statement read so far holds something
+// scan reads q as SQLite tokenizes it, as far as telling its statements
+// apart takes: it counts the statements (what lies between semicolons
+// outside string literals, quoted names and comments, and holds more than
+// space and comments), and says the first parameter q names, if any, as ?,
+// ?1, :name, @name, $name or #name. A query is sent with no parameter, and
+// inside a TCL-style one, such as $x(...), SQLite reads no quote: a quote
+// there would hide a semicolon from this count, so such a query is refused
+// on its parameter before it is counted.
+func scan(q string) (statements int, parameter string) {
+	open := false // the statement read so far holds something
 	r := []rune(q)
 	for i := 0; i < len(r); i++ {
 		switch c := r[i]; {
@@ -36,9 +41,15 @@ func statements(q string) int {
 				}
 			}
 			open = true
+		case c == '?' || c == ':' || c == '@' || c == '$' || c == '#':
+			end := i + 1
+			for end < len(r) && (r[end] == '_' || unicode.IsLetter(r[end]) || unicode.IsDigit(r[end])) {
+				end++
+			}
+			return statements, string(r[i:end])
 		case c == ';':
 			if open {
-				n++
+				statements++
 			}
 			open = false
 		case !unicode.IsSpace(c):
@@ -46,7 +57,7 @@ func statements(q string) int {
 		}
 	}
 	if open {
-		n++
+		statements++
 	}
-	return n
+	return statements, ""
 }

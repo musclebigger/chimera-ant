@@ -413,6 +413,27 @@ func TestAQueryIsOneStatement(t *testing.T) {
 	}
 }
 
+// TestAQueryTakesNoParameters: a query is sent with no parameter, so one it
+// names is refused, saying to write the value in; inside a TCL-style one, as
+// $x(...), SQLite reads no quote, so one could otherwise hide a semicolon.
+func TestAQueryTakesNoParameters(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}})
+	for _, sql := range []string{
+		"SELECT $x(') ; SELECT count(*) FROM payments -- '",
+		"SELECT count(*) FROM payments WHERE merchant = ?",
+		"SELECT count(*) FROM payments WHERE merchant = ?1",
+		"SELECT :m",
+		"SELECT @m",
+		"SELECT $m",
+		"SELECT #m",
+	} {
+		if _, err := env.Query(context.Background(), sql); err == nil || !strings.Contains(err.Error(), "takes no parameters") {
+			t.Errorf("%q: %v, want it refused for its parameter", sql, err)
+		}
+	}
+	query(t, env, "SELECT json_extract('{\"a\": 1}', '$.a'), '?', ':m' FROM payments -- $x ?")
+}
+
 // TestATableNotGrantedIsNotThere: to a task, a data source it is not granted
 // is as a table that is not there, however a query names it: every error is
 // the one a table of no data source gives, and tells nothing of its columns.

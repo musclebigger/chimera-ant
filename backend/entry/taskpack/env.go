@@ -267,7 +267,9 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 // cut at max_result_bytes, then how many rows there were in all. It counts against the task's
 // queries, and runs no longer than the package's query timeout.
 func (e *Env) Query(ctx context.Context, query string) (string, error) {
-	switch n := statements(query); {
+	switch n, parameter := scan(query); {
+	case parameter != "":
+		return "", fmt.Errorf("the query names the parameter %s, but a query takes no parameters: write each value in it", parameter)
 	case n == 0:
 		return "", errors.New("the query is empty")
 	case n > 1:
