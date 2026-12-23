@@ -92,6 +92,8 @@ const style: StylesheetJson = [
   { selector: "edge.derived", style: { "line-style": "dashed", "line-color": "#7c3aed", "target-arrow-color": "#7c3aed" } },
   { selector: "edge.s-invalidated", style: { opacity: 0.3 } },
   { selector: ".faded", style: { opacity: 0.12 } },
+  { selector: "node.highlight", style: { "underlay-color": "#f59e0b", "underlay-padding": 8, "underlay-opacity": 0.55 } },
+  { selector: "edge.highlight", style: { "line-color": "#d97706", "target-arrow-color": "#d97706", width: 3 } },
 ]
 
 /**
@@ -102,11 +104,14 @@ const style: StylesheetJson = [
 export function GraphView({
   graph,
   focus,
+  highlight = [],
   onSelect,
   className,
 }: {
   graph: Graph
   focus?: string
+  /** The keys of the vertices to bring forward, the rest faded; none, all as they are. */
+  highlight?: string[]
   onSelect?: (vertex: Vertex | undefined) => void
   className?: string
 }) {
@@ -161,6 +166,20 @@ export function GraphView({
       cy.current = null
     }
   }, [elements])
+
+  // Brought forward without laying the graph out again.
+  const lit = JSON.stringify([...new Set(highlight)].sort())
+  useEffect(() => {
+    const instance = cy.current
+    if (!instance) return
+    const keys = new Set<string>(JSON.parse(lit))
+    instance.elements().removeClass("highlight faded")
+    if (keys.size === 0) return
+    const on = instance.nodes().filter((n) => keys.has(n.id()))
+    on.addClass("highlight")
+    on.edgesWith(on).addClass("highlight")
+    instance.elements().not(on.union(on.edgesWith(on))).addClass("faded")
+  }, [lit, elements])
 
   return (
     <div className={cn("relative overflow-hidden rounded-lg border bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:16px_16px]", className)}>

@@ -1,6 +1,6 @@
 import type { ElementDefinition } from "cytoscape"
 
-import type { Graph } from "@/features/kcp/api"
+import type { Change, Graph } from "@/features/kcp/api"
 
 // A graph from the control plane as Cytoscape elements: classes say what a
 // vertex or an edge is and the state it is in, so the stylesheet alone
@@ -45,3 +45,11 @@ export function toElements(graph: Graph, focus?: string): ElementDefinition[] {
 export function signature(graph: Graph, focus?: string): string {
   return JSON.stringify([focus, graph.Vertices.map((v) => [v.Key, v.Label, v.State, v.Verification]), graph.Edges])
 }
+
+/**
+ * The graph keys of the objects changes touched, each once. A recheck stands
+ * for the object it verifies again, and its ID is that object's kind and ID
+ * already (semantic.RecheckID).
+ */
+export const touched = (changes: Change[] | null) =>
+  [...new Set((changes ?? []).map((c) => (c.Kind === "recheck" ? c.Object : `${c.Kind}:${c.Object}`)))]

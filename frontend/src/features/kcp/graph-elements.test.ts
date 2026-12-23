@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { Graph } from "@/features/kcp/api"
-import { shortLabel, signature, toElements } from "@/features/kcp/graph-elements"
+import { shortLabel, signature, toElements, touched } from "@/features/kcp/graph-elements"
 
 const graph: Graph = {
   Version: 3,
@@ -47,5 +47,14 @@ describe("signature", () => {
     again.Vertices[0].State = "merged"
     expect(signature(again)).not.toBe(signature(graph))
     expect(signature(graph, "node:N2")).not.toBe(signature(graph))
+  })
+})
+
+describe("touched", () => {
+  it("keys each object changes touched once, by kind and ID", () => {
+    const change = (Kind: "node" | "index" | "recheck", Object: string) => ({ ID: 1, Version: 2, Request: "R", Kind, Object, Type: "modified" as const, Before: null, After: {} })
+    expect(touched([change("node", "N1"), change("index", "X1"), change("node", "N1")])).toEqual(["node:N1", "index:X1"])
+    expect(touched([change("recheck", "node:N3"), change("node", "N3")])).toEqual(["node:N3"])
+    expect(touched(null)).toEqual([])
   })
 })

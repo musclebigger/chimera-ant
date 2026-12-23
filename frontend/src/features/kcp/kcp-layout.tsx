@@ -1,6 +1,6 @@
 import { History, UserRound } from "lucide-react"
 import { type FormEvent, useState } from "react"
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router"
+import { Link, Outlet, useLocation, useNavigate } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
 import { Badge } from "@/components/ui/badge"
@@ -8,19 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useKcpOverview } from "@/features/kcp/api"
 import { setPerson, usePerson } from "@/features/kcp/person"
-import { atVersion, parseVersion, useVersion } from "@/features/kcp/version"
-import { cn } from "@/lib/utils"
-
-// The knowledge graph is the way in. It and the list are read at the version
-// chosen; the other pages say how things stand now, so going to them leaves
-// the history.
-const tabs = [
-  { to: "/kcp", label: "知识图谱", end: true, versioned: true },
-  { to: "/kcp/diff", label: "语义变更" },
-  { to: "/kcp/corrections", label: "纠正记录" },
-  { to: "/kcp/runs", label: "Semantic Run" },
-  { to: "/kcp/list", label: "列表", versioned: true },
-]
+import { parseVersion, useVersion } from "@/features/kcp/version"
 
 /** Knowledge Control Plane: the version being read, who is at the panel, and its pages. */
 export function KcpLayout() {
@@ -46,30 +34,13 @@ export function KcpLayout() {
         }
       />
       {version !== undefined && <HistoryBanner version={version} />}
-      <nav className="mb-6 flex flex-wrap gap-1 border-b">
-        {tabs.map(({ to, label, end, versioned }) => (
-          <NavLink
-            key={to}
-            to={versioned ? atVersion(to, version) : to}
-            end={end}
-            className={({ isActive }) =>
-              cn(
-                "-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
-                isActive && "border-primary font-medium text-foreground",
-              )
-            }
-          >
-            {label}
-          </NavLink>
-        ))}
-      </nav>
       <Outlet />
     </>
   )
 }
 
-/** Whether the page at path reads the version chosen: the graph, the list and an object's page. */
-const versioned = (path: string) => path === "/kcp" || path === "/kcp/list" || path.startsWith("/kcp/objects/")
+/** Whether the page at path reads the version chosen: the graph and an object's page. */
+const versioned = (path: string) => path === "/kcp" || path.startsWith("/kcp/objects/")
 
 /** Goes to an earlier version of the page, history, read only; empty is the current one. */
 function VersionPicker({ current }: { current: number }) {

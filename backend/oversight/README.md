@@ -17,7 +17,7 @@ HTTP 入口在 [host](../host/)（`/api/trace/...`）。
 
 ## Knowledge Control Plane（#12）
 
-[kcp](kcp/) 是人看语义层的面板：帮人理解、发现并纠正 Semantic Agents 的语义判断问题。它不是知识库的增删改查页面，也没有自己的存储：读给它的 Knowledge Runtime，纠正走 Knowledge Runtime 唯一的纠正入口。界面在 [frontend/src/features/kcp](../../frontend/src/features/kcp/)。
+[kcp](kcp/) 是人看语义层的面板：帮人理解、发现并纠正 Semantic Agents 的语义判断问题。它不是知识库的增删改查页面，也没有自己的存储：读给它的 Knowledge Runtime，纠正走 Knowledge Runtime 唯一的纠正入口。界面在 [frontend/src/features/kcp](../../frontend/src/features/kcp/)：面板就是知识图谱，Semantic Diff、纠正记录、Semantic Run 和待处理的事都在图旁，选中一条就在图上标出它涉及的对象；对象页是从图谱下钻进去的详情。
 
 - **人在回路中观测，不是审批关口**：Agent 的合法提交直接生效，面板什么都不挡；它只看语义，看 Semantic Run 的记录，但不派发任务、不推进或结束 Evaluation。开着的未解决项和待复核对象由 Semantic Agents 旁路处理，不需要人操作。
 - **一次读一个版本**：每次读取都在一个语义版本上（默认最新），返回写明版本；历史版本按原样读出（#11），只读。

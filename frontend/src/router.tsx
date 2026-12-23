@@ -8,13 +8,9 @@ import { NewAssemblyPage } from "@/features/assemblies/new-assembly-page"
 import { ComponentsPage } from "@/features/components/components-page"
 import { DeploymentPage } from "@/features/deployments/deployment-page"
 import { DeploymentsPage } from "@/features/deployments/deployments-page"
-import { CorrectionsPage } from "@/features/kcp/corrections-page"
-import { DiffPage } from "@/features/kcp/diff-page"
 import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
-import { ObjectsPage } from "@/features/kcp/objects-page"
-import { RunsPage } from "@/features/kcp/runs-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
 
 export const router = createBrowserRouter([
@@ -37,11 +33,7 @@ export const router = createBrowserRouter([
         element: <KcpLayout />,
         children: [
           { index: true, element: <GraphPage /> },
-          { path: "list", element: <ObjectsPage /> },
           { path: "objects/:kind", element: <ObjectPage /> },
-          { path: "diff", element: <DiffPage /> },
-          { path: "corrections", element: <CorrectionsPage /> },
-          { path: "runs", element: <RunsPage /> },
         ],
       },
       { path: "*", element: <NotFound /> },

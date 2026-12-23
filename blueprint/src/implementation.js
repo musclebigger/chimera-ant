@@ -261,7 +261,7 @@ const objectProgress = {
   ],
   32: [
     ['语义层面板', [
-      ['展示概念、节点、关系', 'done', '#12，backend/oversight/kcp 与 frontend/src/features/kcp：六类语义对象按语义域、索引（含下级）、概念逐层筛选，不画全量图谱；节点带局部关系'],
+      ['展示概念、节点、关系', 'done', '#12，backend/oversight/kcp 与 frontend/src/features/kcp：面板就是知识图谱（Cytoscape.js），按语义域、索引（含下级）、概念逐层筛选或从节点逐步展开，有节点上限；变更、纠正、运行、待处理都在图旁，选中即在图上标出'],
       ['每条语义显示对应的产出层字段（evidence）', 'done', '#12，证据链：语义结论 → Work 与候选节点 → 证据（支持或反驳及程度、有效性、来源可读性）→ 字段、位置与来源版本；综合结论逐层展开所依据的节点'],
       ['Semantic Diff 作为观测入口', 'done', '#12，按 Semantic Run、结果、版本区间、对象、种类、变化类型看提案与实际 Diff；无变化和被拒的提案也在内'],
       ['当前与历史版本', 'done', '#12，任何已提交的版本都能按原样读，历史只读；Index 组织状态在所读版本上按 Runtime.IndexState 的口径计数'],
@@ -339,7 +339,7 @@ objectProgress[63] = [
   ]],
   ['被消费', [
     ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；testbed 的替身已用它给 Knowledge Runner 提供每层的变更，Semantic Agents 正式消费还没有'],
-    ['供 KCP 按运行、对象、变更类型观测', 'done', 'KCP 的语义变更页（#12）'],
+    ['供 KCP 按运行、对象、变更类型观测', 'done', 'KCP 图谱旁的变更面板：按 Semantic Run、结果看提案，选中即在图上标出改过的对象（#12）'],
   ]],
 ]
 

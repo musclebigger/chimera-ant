@@ -1,4 +1,4 @@
-import { Crosshair, ExternalLink, Undo2 } from "lucide-react"
+import { Crosshair, ExternalLink, Search, Undo2, X } from "lucide-react"
 import { useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
@@ -6,11 +6,15 @@ import { Loading, LoadError } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
+import { Input } from "@/components/ui/input"
+import { type Item, type Kind, useKcpDiff, useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
+import { type Activity, ActivityPanel } from "@/features/kcp/activity-panel"
 import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
 import { OverviewStrip } from "@/features/kcp/overview-strip"
-import { StateBadge } from "@/features/kcp/parts"
+import { Empty, StateBadge } from "@/features/kcp/parts"
+import { touched } from "@/features/kcp/graph-elements"
+import { ProposalEntry } from "@/features/kcp/records"
 import { ObjectFilter } from "@/features/kcp/scope-filters"
 import { objectPath, useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
@@ -18,11 +22,14 @@ import { cn } from "@/lib/utils"
 const verifications: Record<string, string> = { verified: "成立", refuted: "被反驳", unverified: "未验证" }
 
 /**
- * The knowledge graph, the panel's way in: the nodes of a scope, or around
- * one node, with the concepts they are classified under and what ties them.
- * A person narrows it by domain, index and concept, or picks a node and goes
- * out from it step by step, and opens what they pick; the whole layer is never
- * drawn at once beyond a limit. Above it, how the layer stands now.
+ * The panel itself: the knowledge graph, and beside it everything about the
+ * layer. The graph shows the nodes of a scope, or around one node, with the
+ * concepts they are classified under and what ties them; a person narrows it
+ * by domain, index and concept, searches for an object, or goes out from a
+ * node step by step. Beside it, what happened and what is left open
+ * (proposals, corrections, Semantic Runs, open items), each brought forward on
+ * the graph when picked; or, a vertex selected, what it is and how it came to
+ * be. Above, how the layer stands now.
  */
 export function GraphPage() {
   const [params, setParams] = useSearchParams()
@@ -43,6 +50,8 @@ export function GraphPage() {
   // it is refreshed.
   const [selectedKey, setSelectedKey] = useState<string>()
   const selected = graph.data?.Vertices.find((v) => v.Key === selectedKey)
+  const [activity, setActivity] = useState<Activity>("changes")
+  const [highlight, setHighlight] = useState<string[]>([])
 
   const go = (next: Record<string, string | undefined>) => {
     const search = new URLSearchParams()
@@ -58,7 +67,7 @@ export function GraphPage() {
 
   return (
     <div className="space-y-3">
-      {version === undefined && <OverviewStrip />}
+      {version === undefined && <OverviewStrip onPick={setActivity} />}
       <div className="flex flex-wrap items-center gap-2">
         {focus ? (
           <>
@@ -84,8 +93,9 @@ export function GraphPage() {
             <ObjectFilter kind="concept" scope="concept" version={version} value={params.get("concept") ?? undefined} disabled={false} onChange={(v) => scope("concept", v)} />
           </>
         )}
+        <SearchBox version={version} onNode={(id) => go({ focus: id })} onConcept={(id) => go({ concept: id })} />
       </div>
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="space-y-2">
           {at === undefined && overview.isError ? (
             <LoadError error={overview.error} />
@@ -94,19 +104,25 @@ export function GraphPage() {
           ) : graph.isError ? (
             <LoadError error={graph.error} />
           ) : graph.data.Vertices.length === 0 ? (
-            <div className="flex h-[36rem] items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">这个范围里没有节点。</div>
+            <div className="flex h-[40rem] items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">这个范围里没有节点。</div>
           ) : (
             <>
               <GraphView
                 graph={graph.data}
                 focus={focus ? `node:${focus}` : undefined}
+                highlight={highlight}
                 onSelect={(v) => setSelectedKey(v?.Key)}
-                className={cn("h-[36rem]", graph.isPlaceholderData && "opacity-60")}
+                className={cn("h-[40rem]", graph.isPlaceholderData && "opacity-60")}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
                   {graph.data.Vertices.filter((v) => v.Kind === "node").length} 个节点、{graph.data.Edges.length} 条边，读自版本 v{graph.data.Version}
                   {graph.data.Truncated && "；节点太多，只画了一部分，缩小范围或从一个节点展开"}
+                  {highlight.length > 0 && (
+                    <button type="button" className="ml-2 text-primary hover:underline" onClick={() => setHighlight([])}>
+                      清除标出
+                    </button>
+                  )}
                 </span>
                 <span>点选节点看详情，拖动画布、滚轮缩放</span>
               </div>
@@ -114,94 +130,159 @@ export function GraphPage() {
           )}
           <GraphLegend />
         </div>
-        <SidePanel
-          vertex={selected}
-          version={version}
-          onFocus={(id) => go({ focus: id })}
-          onConcept={(id) => go({ concept: id })}
-          onDomain={(id) => go({ domain: id })}
-        />
+        <Card className="h-fit max-h-[52rem] overflow-y-auto">
+          <CardContent className="py-4">
+            {selected ? (
+              <VertexPanel
+                vertex={selected}
+                version={version}
+                onClose={() => setSelectedKey(undefined)}
+                onFocus={(id) => go({ focus: id })}
+                onConcept={(id) => go({ concept: id })}
+                onHighlight={setHighlight}
+              />
+            ) : (
+              <ActivityPanel tab={activity} onTab={setActivity} onHighlight={setHighlight} />
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   )
 }
 
-function SidePanel({
-  vertex: v,
-  version,
-  onFocus,
-  onConcept,
-  onDomain,
-}: {
-  vertex?: Vertex
-  version?: number
-  onFocus: (id: string) => void
-  onConcept: (id: string) => void
-  onDomain: (id: string) => void
-}) {
-  const domains = useKcpObjects({ kind: "domain", version }, !v)
-  if (!v) {
-    return (
-      <Card className="h-fit">
-        <CardContent className="space-y-3 py-4 text-sm">
-          <p className="text-muted-foreground">在图上点一个节点或概念，这里显示它是什么，可以从它展开，或者打开它的证据链。也可以从一个语义域开始：</p>
-          {(domains.data?.Items ?? [])
-            .filter((d) => d.State === "active")
-            .map((d) => (
-              <button
-                key={d.ID}
-                type="button"
-                className="block w-full rounded-md border p-2 text-left transition-colors hover:bg-muted/50"
-                onClick={() => onDomain(d.ID)}
-              >
-                <div className="font-medium">{d.Label}</div>
-                <div className="font-mono text-xs text-muted-foreground">{d.ID}</div>
-              </button>
-            ))}
-        </CardContent>
-      </Card>
-    )
+/** Finds a node, a concept or an index by its ID or what it says, and goes to it on the graph. */
+function SearchBox({ version, onNode, onConcept }: { version?: number; onNode: (id: string) => void; onConcept: (id: string) => void }) {
+  const [text, setText] = useState("")
+  const [q, setQ] = useState("")
+  const nodes = useKcpObjects({ kind: "node", version, q }, q !== "")
+  const concepts = useKcpObjects({ kind: "concept", version, q }, q !== "")
+  const indexes = useKcpObjects({ kind: "index", version, q }, q !== "")
+  const found: Item[] = q ? [...(concepts.data?.Items ?? []), ...(indexes.data?.Items ?? []), ...(nodes.data?.Items ?? [])].slice(0, 12) : []
+  const close = () => {
+    setQ("")
+    setText("")
+  }
+  const open = (it: Item) => {
+    close()
+    if (it.Kind === "node") onNode(it.ID)
+    else if (it.Kind === "concept") onConcept(it.ID)
   }
   return (
-    <Card className="h-fit">
-      <CardContent className="space-y-3 py-4 text-sm">
+    <form
+      className="relative ml-auto"
+      onSubmit={(event) => {
+        event.preventDefault()
+        setQ(text.trim())
+      }}
+    >
+      <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+      <Input className="w-72 pl-8" placeholder="搜索节点、概念、索引，回车" value={text} onChange={(event) => setText(event.target.value)} />
+      {q && (
+        <div className="absolute right-0 z-20 mt-1 w-96 rounded-md border bg-background p-1 shadow-lg">
+          <div className="flex items-center justify-between px-2 py-1 text-xs text-muted-foreground">
+            <span>「{q}」</span>
+            <button type="button" onClick={close} aria-label="关闭">
+              <X className="size-3.5" />
+            </button>
+          </div>
+          {found.length === 0 && <p className="px-2 py-2 text-sm text-muted-foreground">没有找到。</p>}
+          {found.map((it) =>
+            it.Kind === "index" ? (
+              <Link key={`${it.Kind}:${it.ID}`} to={objectPath(it.Kind, it.ID, version)} className="flex gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
+                <ResultLine item={it} />
+              </Link>
+            ) : (
+              <button key={`${it.Kind}:${it.ID}`} type="button" className="flex w-full gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onClick={() => open(it)}>
+                <ResultLine item={it} />
+              </button>
+            ),
+          )}
+        </div>
+      )}
+    </form>
+  )
+}
+
+function ResultLine({ item }: { item: Item }) {
+  return (
+    <>
+      <span className="w-12 shrink-0 text-xs text-muted-foreground">{kindLabels[item.Kind]}</span>
+      <span className="min-w-0 flex-1 truncate">{item.Label || item.ID}</span>
+      <span className="shrink-0 font-mono text-xs text-muted-foreground">{item.ID}</span>
+    </>
+  )
+}
+
+/** A vertex selected: what it is, the ways on from it, and the proposals that touched it. */
+function VertexPanel({
+  vertex: v,
+  version,
+  onClose,
+  onFocus,
+  onConcept,
+  onHighlight,
+}: {
+  vertex: Vertex
+  version?: number
+  onClose: () => void
+  onFocus: (id: string) => void
+  onConcept: (id: string) => void
+  onHighlight: (keys: string[]) => void
+}) {
+  const diff = useKcpDiff({ object: v.ID, limit: 10 })
+  const [picked, setPicked] = useState<string>()
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="flex items-start justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">{kindLabels[v.Kind]}</Badge>
+          <Badge variant="outline">{kindLabels[v.Kind as Kind]}</Badge>
           {v.NodeKind && <Badge variant="outline">{v.NodeKind}</Badge>}
           <StateBadge state={v.State} />
           {v.Verification && (
             <Badge variant={v.Verification === "refuted" ? "destructive" : "secondary"}>验证：{verifications[v.Verification] ?? v.Verification}</Badge>
           )}
         </div>
-        <div className="font-mono text-xs break-all text-muted-foreground">{v.ID}</div>
-        <p className="leading-relaxed">{v.Label}</p>
-        {v.Domain && (
-          <p className="text-xs text-muted-foreground">
-            语义域 <span className="font-mono">{v.Domain}</span>
-          </p>
-        )}
-        <div className="flex flex-col gap-2">
-          {v.Kind === "node" ? (
-            <Button size="sm" variant="outline" onClick={() => onFocus(v.ID)}>
-              <Crosshair className="size-4" />
-              以它为中心展开
-            </Button>
-          ) : (
-            <Button size="sm" variant="outline" onClick={() => onConcept(v.ID)}>
-              只看这个概念的节点
-            </Button>
-          )}
-          <Button asChild size="sm">
-            <Link to={objectPath(v.Kind, v.ID, version)}>
-              <ExternalLink className="size-4" />
-              {v.Kind === "node" ? "打开详情与证据链" : "打开详情"}
-            </Link>
-          </Button>
-          <Link to={`/kcp/diff?object=${encodeURIComponent(v.ID)}`} className="text-center text-xs text-primary hover:underline">
-            它相关的变更
+        <Button size="icon" variant="ghost" className="size-7" onClick={onClose} aria-label="回到动态">
+          <X className="size-4" />
+        </Button>
+      </div>
+      <div className="font-mono text-xs break-all text-muted-foreground">{v.ID}</div>
+      <p className="leading-relaxed">{v.Label}</p>
+      <div className="flex flex-col gap-2">
+        <Button asChild size="sm">
+          <Link to={objectPath(v.Kind, v.ID, version)}>
+            <ExternalLink className="size-4" />
+            {v.Kind === "node" ? "打开详情与证据链，在那里纠正" : "打开详情，在那里纠正"}
           </Link>
-        </div>
-      </CardContent>
-    </Card>
+        </Button>
+        {v.Kind === "node" ? (
+          <Button size="sm" variant="outline" onClick={() => onFocus(v.ID)}>
+            <Crosshair className="size-4" />
+            以它为中心展开
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" onClick={() => onConcept(v.ID)}>
+            只看这个概念的节点
+          </Button>
+        )}
+      </div>
+      <div className="space-y-2">
+        <div className="text-xs font-medium text-muted-foreground">提到它的提案</div>
+        {diff.data?.Proposals.length === 0 && <Empty>没有提案提到它。</Empty>}
+        {diff.data?.Proposals.map((p) => (
+          <ProposalEntry
+            key={p.Request.ID}
+            proposal={p}
+            picked={picked === p.Request.ID}
+            onPick={() => {
+              const again = picked === p.Request.ID
+              setPicked(again ? undefined : p.Request.ID)
+              onHighlight(again ? [] : touched(p.Changes))
+            }}
+          />
+        ))}
+      </div>
+    </div>
   )
 }

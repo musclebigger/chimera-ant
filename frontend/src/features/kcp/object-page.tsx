@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { Loading, LoadError } from "@/components/query-state"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { type Detail, type GraphQuery, type Item, type Kind, type Unresolved, useKcpGraph, useKcpObject } from "@/features/kcp/api"
+import { type Detail, type GraphQuery, type Item, type Kind, type Unresolved, useKcpDiff, useKcpGraph, useKcpObject } from "@/features/kcp/api"
 import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { NodeTrace, RelationTraceView } from "@/features/kcp/evidence-chain"
 import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
@@ -13,6 +13,7 @@ import { newID } from "@/features/kcp/id"
 import { kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, KindBadge, ObjectFields, ObjectLink, StateBadge } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
+import { ProposalEntry } from "@/features/kcp/records"
 import { useTrace } from "@/features/kcp/trace"
 import { atVersion, objectPath, useVersion } from "@/features/kcp/version"
 
@@ -87,7 +88,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm">
-            <Link to={`/kcp/diff?object=${encodeURIComponent(d.ID)}`}>相关变更</Link>
+            <Link to={atVersion(inGraph(d.Kind, d.ID), version)}>在图谱中看它</Link>
           </Button>
           <Button
             size="sm"
@@ -201,6 +202,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
         </CardContent>
       </Card>
 
+      <Proposals id={d.ID} />
       <Card>
         <CardHeader>
           <CardTitle>历史</CardTitle>
@@ -211,12 +213,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
             <Empty>变更日志里没有它的变化。</Empty>
           ) : (
             d.History.toReversed().map((c) => (
-              <div key={c.ID} className="space-y-1">
-                <ChangeView change={c} />
-                <Link to={`/kcp/diff?from=${c.Version}&until=${c.Version}`} className="text-xs text-primary hover:underline">
-                  看这次提交的请求
-                </Link>
-              </div>
+              <ChangeView key={c.ID} change={c} />
             ))
           )}
         </CardContent>
@@ -256,6 +253,38 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
           <p className="text-xs text-amber-700">节点太多，只画了一部分：在图谱页缩小范围，或从一个节点展开。</p>
         )}
         <GraphLegend />
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Where on the graph an object of kind is seen: around a node, or the scope a domain, a concept or an index is. */
+function inGraph(kind: Kind, id: string): string {
+  if (kind === "node") return `/kcp?${new URLSearchParams({ focus: id })}`
+  if (kind === "domain" || kind === "concept" || kind === "index") return `/kcp?${new URLSearchParams({ [kind]: id })}`
+  return "/kcp"
+}
+
+/** The proposals that touched the object or named it, latest first, with what came of them. */
+function Proposals({ id }: { id: string }) {
+  const diff = useKcpDiff({ object: id, limit: 20 })
+  const [open, setOpen] = useState<string>()
+  if (!diff.data || diff.data.Proposals.length === 0) return null
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>提到它的提案</CardTitle>
+        <CardDescription>改过它或在操作里点名它的变更请求，包括无变化和被拒的，最新的在前。</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {diff.data.Proposals.map((p) => (
+          <ProposalEntry
+            key={p.Request.ID}
+            proposal={p}
+            picked={open === p.Request.ID}
+            onPick={() => setOpen(open === p.Request.ID ? undefined : p.Request.ID)}
+          />
+        ))}
       </CardContent>
     </Card>
   )
