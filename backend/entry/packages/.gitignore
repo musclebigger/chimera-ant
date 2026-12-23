@@ -1,0 +1,4 @@
+# A package's data is downloaded next to its manifest (go run ./cmd/fetch),
+# and its database built from the data: only the manifests are kept here.
+/*/*
+!/*/package.json

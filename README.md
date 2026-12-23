@@ -29,6 +29,7 @@ chimera-ant/
 │   │   ├── runner/     运行层
 │   │   └── semanticagents/  Semantic Agents 空间
 │   ├── knowledge/      Knowledge Runtime 域
+│   ├── entry/          外部测试任务域（外部测试任务包）
 │   ├── oversight/      人类监控域（Human Behavior Trace、Knowledge Control Plane）
 │   └── components/     组件管理域
 │       ├── factory/    组装层
@@ -43,14 +44,15 @@ chimera-ant/
 
 ## 后端架构
 
-Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge` 是 Knowledge Runtime 域，`oversight` 是人类监控域，`components` 是组件管理域，`host` 是 HTTP 服务。代码分四层，每层是独立的 Go module，由 `backend/go.work` 串起来。
+Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge` 是 Knowledge Runtime 域，`entry` 是外部测试任务域，`oversight` 是人类监控域，`components` 是组件管理域，`host` 是 HTTP 服务。代码分四层，每层是独立的 Go module，由 `backend/go.work` 串起来。
 
 | 目录 | 职责 | 依赖 |
 |---|---|---|
-| [host](backend/host/) | HTTP 服务：草稿、测试运行、发布、部署；人类行为事件和语义面板的入口 | runner、factory、knowledge、oversight、全部 components |
+| [host](backend/host/) | HTTP 服务：草稿、测试运行、发布、部署；人类行为事件和语义面板的入口；给 agent 的工具服务 | runner、factory、knowledge、entry、oversight、全部 components |
 | [agents/runner](backend/agents/runner/) | 运行：协调 Unit 每一轮执行；写冲突排队，支持取消与超时 | factory、collaboration、permission |
 | [agents/semanticagents](backend/agents/semanticagents/) | Semantic Agents 空间：为 Knowledge Runner 运行语义空间（总线入口） | runner、factory、collaboration、harness、knowledge |
 | [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner | 仅标准库 |
+| [entry](backend/entry/) | 外部测试任务域：外部测试任务包，带来任务类型、数据源与字段字典、按任务授权的只读查询接口（MCP）、计算配额、任务参数和题目 | MCP 官方 Go SDK、SQLite 驱动 |
 | [oversight](backend/oversight/) | 人类监控域：Human Behavior Trace，记录人在两个控制平面上的观察与干预；Knowledge Control Plane，人看语义层、纠正语义的面板 | knowledge、SQLite 驱动 |
 | [components/factory](backend/components/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |
@@ -102,6 +104,7 @@ cd backend/components/factory && go test ./...
 cd backend/agents/runner && go test -skip E2E ./...
 cd backend/agents/semanticagents && go test ./...
 cd backend/knowledge && go test ./...
+cd backend/entry && go test -skip E2E ./...
 cd backend/oversight && go test ./...
 cd backend/host && go test -skip E2E ./...
 ```

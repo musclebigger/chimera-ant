@@ -42,15 +42,16 @@ const work = [
 const objectProgress = {
   52: [
     ['任务定义', [
-      ['接收任务输入', 'partial', '测试运行接受一个 workspace 目录和一段输入文本（backend/host/testrun.go），但不是外部测试任务。'],
-      ['任务类型（必填）', 'todo', ''],
+      ['接收任务输入', 'partial', '任务包带来题目与标准答案（#37，backend/entry/taskpack 的 Questions）；经 Task Board 接收任务还没有（对象 58）'],
+      ['任务类型（必填）', 'done', '清单没有任务类型就拒绝加载（#37）'],
+      ['题目与标准答案', 'done', '题目文件一行一题，带答案的题目文件每题都要有答案，题数和清单一致；判分归 Evaluation（#37）'],
     ]],
     ['任务包带来的执行环境', [
-      ['数据源目录与字段字典', 'todo', ''],
-      ['查询接口', 'todo', ''],
-      ['弹性计算配额', 'todo', ''],
-      ['访问权限（只读，按任务授权）', 'todo', ''],
-      ['任务参数（如重要性水平）', 'todo', ''],
+      ['数据源目录与字段字典', 'done', '每个数据源一张表，字段字典是一份文档；数据、字典、文档都要在清单的文件里，打开前逐个校验 SHA-256（#37）'],
+      ['查询接口', 'done', 'MCP 的 list_sources、query、read_document，由 host taskpack-tools 在 agent 的 stdio 上提供（#37）'],
+      ['弹性计算配额', 'partial', '配额由清单给出：每条查询的时限、带回行数，一个任务的查询次数，查询在数据所在处执行（#37）；按需扩缩计算还没有'],
+      ['访问权限（只读，按任务授权）', 'done', '任务只读被授权的数据源，由 SQLite 的 authorizer 在引擎层逐条语句把关（#37）'],
+      ['任务参数（如重要性水平）', 'done', '清单的 parameters，经 list_sources 告诉任务（#37）'],
     ]],
   ],
   58: [
@@ -368,6 +369,9 @@ export const issues = [
   [17, '语义质量看板', 'P0 · 迭代二', { 32: '语义质量指标的定义、计算与展示' }],
   [18, 'Semantic Diff 语义变更记录', 'P0 · MVP（待架构评审）', { [SCL]: '变更请求、实际 Diff 与纠正记录', 42: '原子提交并生成 Diff', 39: '提交变更请求', 32: '观测差异、发起纠正', [KR]: '运行协调，提供 Run ID' }],
   [19, '语义质量指标数据接口', 'P0 · MVP', { [KR]: '运行事实接口', 9: '知识事实接口' }],
+  [37, '外部测试任务包', 'P0 · MVP', { 52: '任务包的格式、加载与按任务授权的查询接口' }],
+  [38, 'Worker 运行组', 'P0 · MVP', { 44: '用任务包的查询接口产出 Work', 17: '用任务包的查询接口产出 Work', 19: '用任务包的查询接口产出 Work', ...toWorks('验收通过后写入自己的产出位置') }],
+  [39, 'Task Agents', 'P0 · MVP', { 48: '问数、派发、验收与任务追踪', 9: '供问数读取的语义层（带版本）' }],
 ].map(([number, title, priority, roles]) => ({ number, title, priority, roles, state: 'open' }))
 
 // The issues of an object, with the part each plays for it.
@@ -476,6 +480,10 @@ export const sediment = {
       ['查询接口要在数据所在处计算、只带回结果：数据载入 SQLite，agent 用一条只读 SQL 聚合过滤，每条最多带回 200 行并告知总行数。单个 agent 用 8 次查询、十几秒答出 dev 题，从没有把明细拉进上下文。', toolRuns + '20261220-134152'],
       ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
       ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],
+      ['按任务授权要在数据库引擎里把关，不能看语句的文字：testbed 只检查语句以 SELECT 开头，可子查询、CTE 照样能读别的表。正式组件用 SQLite 的 authorizer 逐条语句只放行读取已授权的表。实现时发现：CTE 的读取以空数据库名报告，JSON 表函数以读表报告，函数被拒时 SQLite 给的不是授权错误码，所以「是否被拒」要由 authorizer 自己记下，不能看错误码。', '2026-12-23 #37 单元测试 TestATaskReadsWhatItIsGranted'],
+      ['agent 会先读说明再查：三道题都先 list_sources、再读字段字典或手册，之后才查询；欺诈那道题按手册的定义用金额比率算出 BE，答对了。testbed 时同一道题曾按笔数答错，这次的不同是工具描述里说明了术语以文档为准，手册就在 list_sources 列出的文档里。', run],
+      ['该答「不适用」的题，agent 不会自己弃答：DABstep 第 70 题（某商户是否面临高欺诈罚款）标准答案是 Not Applicable，题目的 guidelines 也写了无从回答时答 Not Applicable，agent 查了 7 次、算出月度欺诈率后答 Yes。Worker 和 Task Agents 的提示词要讲清什么时候证据不足以作答，且这要靠语义层里沉淀下来的术语定义（手册里没有这种罚款）来判断。', run],
+      ['拒绝要说清原因，agent 才能自己改：agent 一次在 query 里写了两条语句，被拒并告知只能一条，它随即分开查询，没有卡住。', run],
       ['工具由任务带来，不是 harness 的权限：agent 只拿到任务包的三个工具（list_sources、query、read_document），不需要开放 shell 或写文件。harness 要做的只是把任务带来的工具接给 agent，并只允许这些工具（Claude Code 用 --strict-mcp-config，不读用户自己配置的 MCP）。', '2026-12-20 实现 harness 的 Request.Tools'],
     ],
   },

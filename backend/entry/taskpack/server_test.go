@@ -1,0 +1,115 @@
+package taskpack_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"entry/taskpack"
+)
+
+// serve serves the package in dir to a task granted grant, and connects an
+// MCP client to it, as an agent's harness would.
+func serve(t *testing.T, dir string, grant taskpack.Grant) *mcp.ClientSession {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	toServer, fromClient := io.Pipe()
+	toClient, fromServer := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- taskpack.Serve(ctx, dir, grant, toServer, fromServer) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: toClient, Writer: fromClient}, nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		session.Close()
+		cancel()
+		<-done
+	})
+	return session
+}
+
+func call(t *testing.T, s *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", tool, err)
+	}
+	var b strings.Builder
+	for _, c := range res.Content {
+		b.WriteString(c.(*mcp.TextContent).Text)
+	}
+	return b.String(), res.IsError
+}
+
+// TestTheToolsAreServedOverMCP: a task's harness gets the three tools, each
+// with a well-formed input schema (a client refuses all the tools for one
+// whose properties are not an object), and with them finds out what it may
+// use, queries it and reads the documents; what it is not granted, it is
+// told it may not.
+func TestTheToolsAreServedOverMCP(t *testing.T) {
+	s := serve(t, fixture(t, 3, nil), taskpack.Grant{Sources: []string{"payments"}})
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		data, _ := json.Marshal(tool.InputSchema)
+		var schema struct {
+			Type       string          `json:"type"`
+			Properties json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(data, &schema); err != nil || schema.Type != "object" || (schema.Properties != nil && schema.Properties[0] != '{') {
+			t.Errorf("%s: input schema %s", tool.Name, data)
+		}
+	}
+	slices.Sort(names)
+	if strings.Join(names, ",") != "list_sources,query,read_document" {
+		t.Errorf("tools %v", names)
+	}
+	if got, isErr := call(t, s, "list_sources", nil); isErr || !strings.Contains(got, "任务类型：测试") || !strings.Contains(got, "### 表 payments") || strings.Contains(got, "### 表 rules") || !strings.Contains(got, "significance：0.05") {
+		t.Errorf("list_sources: %s", got)
+	}
+	if got, isErr := call(t, s, "query", map[string]any{"sql": "SELECT merchant, count(*) FROM payments GROUP BY 1 ORDER BY 1"}); isErr || !strings.Contains(got, "m0\t1\nm1\t1\nm2\t1\n") {
+		t.Errorf("query: %s", got)
+	}
+	if got, isErr := call(t, s, "query", map[string]any{"sql": "SELECT * FROM rules"}); !isErr || !strings.Contains(got, "granted") {
+		t.Errorf("a source not granted: %s, error %v", got, isErr)
+	}
+	if got, isErr := call(t, s, "read_document", map[string]any{"name": "manual"}); isErr || !strings.Contains(got, "8.3%") {
+		t.Errorf("read_document: %s", got)
+	}
+}
+
+// TestDABstep: on the real data, when it has been downloaded (go run
+// ./cmd/fetch dabstep), the package opens and its first development question
+// is answered by a query, as its answer says.
+func TestDABstep(t *testing.T) {
+	dir := filepath.Join("..", "packages", "dabstep")
+	if _, err := os.Stat(filepath.Join(dir, "context", "payments.csv")); err != nil {
+		t.Skip("DABstep is not downloaded: go run ./cmd/fetch dabstep")
+	}
+	qs, err := taskpack.Questions(dir, "tasks/dev.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qs) != 10 || qs[0].ID != "5" || qs[0].Answer != "NL" {
+		t.Fatalf("the development questions: %d, first %+v", len(qs), qs[0])
+	}
+	env := open(t, dir, taskpack.Grant{Sources: []string{"payments"}})
+	got := query(t, env, "SELECT issuing_country, count(*) AS n FROM payments GROUP BY 1 ORDER BY n DESC LIMIT 1")
+	if !strings.Contains(got, "\nNL\t") {
+		t.Errorf("which issuing country has the most transactions: %s", got)
+	}
+}

@@ -2,7 +2,10 @@
 // assemblies and prompt fragments, test-runs draft assemblies in a copy of a
 // workspace, keeping what each run leaves, and publishes them. It serves a
 // JSON API on a local address, Knowledge Control Plane's over a knowledge
-// database among it.
+// database among it. Started with a tool server's name first, it serves the
+// tools of that name over MCP on its stdio instead, for the agents it runs:
+// kcp-tools, the Knowledge Control Plane assistant's; taskpack-tools, a
+// task's external test task package.
 package main
 
 import (
@@ -15,7 +18,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
+
+	"entry/taskpack"
 
 	"knowledge/runtime"
 	knowledgesql "knowledge/runtime/sqlite"
@@ -23,12 +29,21 @@ import (
 	"oversight/kcp/tools"
 )
 
+// toolServers are the tool servers the service is, started with one's name
+// first: each serves on the stdio of the agent that starts it.
+var toolServers = map[string]func(args []string) error{
+	"kcp-tools":      func(args []string) error { return serveTools(args, os.Stdin, os.Stdout) },
+	"taskpack-tools": func(args []string) error { return serveTaskPack(args, os.Stdin, os.Stdout) },
+}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "kcp-tools" {
-		if err := serveTools(os.Args[2:], os.Stdin, os.Stdout); err != nil {
-			log.Fatal(err)
+	if len(os.Args) > 1 {
+		if serve, ok := toolServers[os.Args[1]]; ok {
+			if err := serve(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			return
 		}
-		return
 	}
 	addr := flag.String("addr", "127.0.0.1:8787", "address to serve the API on")
 	data := flag.String("data", "data", "data directory")
@@ -99,4 +114,22 @@ func serveTools(args []string, in io.Reader, out io.Writer) error {
 	rt := runtime.New(store)
 	defer rt.Close()
 	return tools.Serve(context.Background(), kcp.New(rt), in, out)
+}
+
+// serveTaskPack serves a task the tools of its external test task package
+// over MCP, reading in and answering on out: the package in the directory
+// args name with -package, granting the task the data sources -grant lists,
+// comma-separated, and no other. The agent working on the task starts it on
+// its stdio, as the service's own executable, with "taskpack-tools" first.
+func serveTaskPack(args []string, in io.ReadCloser, out io.WriteCloser) error {
+	fs := flag.NewFlagSet("taskpack-tools", flag.ContinueOnError)
+	dir := fs.String("package", "", "the task package's directory")
+	grant := fs.String("grant", "", "the data sources the task may read, comma-separated")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dir == "" || *grant == "" {
+		return errors.New("taskpack-tools: -package names the task package's directory, -grant the data sources the task may read")
+	}
+	return taskpack.Serve(context.Background(), *dir, taskpack.Grant{Sources: strings.Split(*grant, ",")}, in, out)
 }

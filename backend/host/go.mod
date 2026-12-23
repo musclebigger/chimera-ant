@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	collaboration v0.0.0
+	entry v0.0.0
 	factory v0.0.0
 	harness v0.0.0
 	knowledge v0.0.0
