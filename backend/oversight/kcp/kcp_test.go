@@ -72,6 +72,8 @@ func newLayer(t *testing.T) *layer {
 		semantic.Relate{ID: "R-1", Type: "RT-about", From: "N2", To: "N1", Basis: []string{"N2", "N1"}},
 		semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit_Hanna"},
 		semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports, Degree: semantic.Strong},
+		// Recorded, and linked to nothing yet.
+		semantic.RecordEvidence{ID: "E2", Source: semantic.Source{Work: "W2", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit Hanna"},
 		semantic.RaiseUnresolved{ID: "U1", Index: "X2", Kind: semantic.UnclassifiedNodes, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N2"}}, Note: "a fact with no concept yet"},
 	)
 	// The name is the concept's already: judged so, it changes nothing.
@@ -166,6 +168,7 @@ func TestObjectsAreFoundWithinAScope(t *testing.T) {
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindRelation, Index: "X2"}, []string{"R-1"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindRelation, Concept: "C-merchant"}, []string{"R-1"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindEvidence, Index: "X1"}, []string{"E1"}},
+		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindEvidence}, []string{"E1", "E2"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindEvidence, Index: "X2"}, nil},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindRelationType, Concept: "C-merchant"}, []string{"RT-about"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindUnresolved, Index: "X1"}, []string{"U1"}},

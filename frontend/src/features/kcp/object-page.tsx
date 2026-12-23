@@ -79,7 +79,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
           </Button>
         </div>
       </div>
-      {correcting && <CorrectionDialog target={{ Kind: d.Kind, ID: d.ID }} onClose={() => setCorrecting(false)} />}
+      {correcting && <CorrectionDialog target={{ Kind: d.Kind, ID: d.ID }} base={d.Version} onClose={() => setCorrecting(false)} />}
 
       {d.Trace && (
         <Card>
@@ -142,7 +142,11 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
         <ItemsCard
           title="这条证据关联到的"
           description="同一条证据可以支持一个对象、反驳另一个。"
-          items={d.Links.map((l) => ({ ...l.To, Label: `${l.Link.Stance === "contradicts" ? "反驳" : "支持"} · ${l.To.Label}` }))}
+          items={d.Links.map((l) => ({
+            ...l.To,
+            Label: `${l.Link.State === "active" ? "" : "（关联已失效）"}${l.Link.Stance === "contradicts" ? "反驳" : "支持"} · ${l.To.Label}`,
+            State: l.Link.State === "active" ? l.To.State : l.Link.State,
+          }))}
           version={version}
         />
       )}
@@ -197,7 +201,7 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
   const navigate = useNavigate()
   const scoped = { domain: "domain", concept: "concept", index: "index" } as const
   const query: GraphQuery | undefined =
-    d.Kind === "node" ? { version, focus: d.ID } : d.Kind in scoped ? { version, [scoped[d.Kind as keyof typeof scoped]]: d.ID } : undefined
+    d.Kind === "node" ? { version: d.Version, focus: d.ID } : d.Kind in scoped ? { version: d.Version, [scoped[d.Kind as keyof typeof scoped]]: d.ID } : undefined
   const graph = useKcpGraph(query ?? {}, !!query)
   if (!query || !graph.data || graph.data.Vertices.length === 0) return null
   const whole = d.Kind === "node" ? `/kcp/graph?focus=${encodeURIComponent(d.ID)}` : `/kcp/graph?${d.Kind}=${encodeURIComponent(d.ID)}`

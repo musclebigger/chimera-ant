@@ -32,13 +32,16 @@ export function GraphPage() {
       ? { version, focus, depth }
       : { version, domain: params.get("domain") ?? undefined, index: params.get("index") ?? undefined, concept: params.get("concept") ?? undefined },
   )
-  const [selected, setSelected] = useState<Vertex>()
+  // The key of the vertex selected: what it says is read from the graph as
+  // it is refreshed.
+  const [selectedKey, setSelectedKey] = useState<string>()
+  const selected = graph.data?.Vertices.find((v) => v.Key === selectedKey)
 
   const go = (next: Record<string, string | undefined>) => {
     const search = new URLSearchParams()
     if (version !== undefined) search.set("version", String(version))
     for (const [name, value] of Object.entries(next)) if (value) search.set(name, value)
-    setSelected(undefined)
+    setSelectedKey(undefined)
     setParams(search, { replace: true })
   }
   const scope = (name: string, value?: string) => {
@@ -87,7 +90,7 @@ export function GraphPage() {
               <GraphView
                 graph={graph.data}
                 focus={focus ? `node:${focus}` : undefined}
-                onSelect={setSelected}
+                onSelect={(v) => setSelectedKey(v?.Key)}
                 className={cn("h-[36rem]", graph.isPlaceholderData && "opacity-60")}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

@@ -9,6 +9,7 @@ import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { correctionStatusLabels, correctionTypeLabels, kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, ObjectLink } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
+import { useVersion } from "@/features/kcp/version"
 
 /**
  * The formal records of people's corrections, latest first, from Knowledge
@@ -29,7 +30,13 @@ export function CorrectionsPage() {
         <CorrectionCard key={c.ID} record={c} onRevoke={() => setRevoking(c)} />
       ))}
       {revoking && (
-        <CorrectionDialog target={revoking.Target} type={revoking.Type} revokes={revoking.ID} onClose={() => setRevoking(undefined)} />
+        <CorrectionDialog
+          target={revoking.Target}
+          base={revoking.Result}
+          type={revoking.Type}
+          revokes={revoking.ID}
+          onClose={() => setRevoking(undefined)}
+        />
       )}
     </div>
   )
@@ -37,6 +44,7 @@ export function CorrectionsPage() {
 
 function CorrectionCard({ record: c, onRevoke }: { record: CorrectionRecord; onRevoke: () => void }) {
   const person = usePerson()
+  const historical = useVersion() !== undefined
   const bad = c.Status === "conflict" || c.Status === "refused" || c.Status === "failed"
   return (
     <Card>
@@ -68,7 +76,13 @@ function CorrectionCard({ record: c, onRevoke }: { record: CorrectionRecord; onR
           <ChangeView key={ch.ID} change={ch} />
         ))}
         {c.Status === "effective" && c.Type && (
-          <Button size="sm" variant="outline" disabled={!person} onClick={onRevoke}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!person || historical}
+            title={historical ? "正在看历史版本，只读：回到当前版本再撤销" : !person ? "先在右上角填上你的名字" : undefined}
+            onClick={onRevoke}
+          >
             撤销这次纠正
           </Button>
         )}

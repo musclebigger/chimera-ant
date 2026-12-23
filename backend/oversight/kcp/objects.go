@@ -246,6 +246,9 @@ func (in *scope) holds(it Item) (bool, error) {
 	case *semantic.Relation:
 		return in.holdsAny(o.From, o.To)
 	case *semantic.Evidence:
+		if in.nodes == nil && in.domain == "" && in.concept == "" {
+			return true, nil // evidence linked to nothing yet is evidence too
+		}
 		links, err := in.s.LinksFrom(o.ID)
 		if err != nil {
 			return false, err

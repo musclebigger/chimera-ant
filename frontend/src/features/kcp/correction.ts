@@ -43,3 +43,20 @@ export function feedback(type: string, revokes: string, ops: LoggedOp[]): TraceE
   if (type === "rule") return "rule-added"
   return "corrected"
 }
+
+/** The idempotency key a correction is sent under, and the content last sent under it. */
+export interface Keyed {
+  key: string
+  sent?: string
+}
+
+/**
+ * The key to send content under: the same key for the same content, so that
+ * sending again after a lost answer is not a second correction; a new key,
+ * from fresh, once the content was revised after it was sent, since a key
+ * belongs for good to the first content sent under it.
+ */
+export function keyFor(keyed: Keyed, content: string, fresh: () => string): Keyed {
+  if (keyed.sent === undefined || keyed.sent === content) return { key: keyed.key, sent: content }
+  return { key: fresh(), sent: content }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { feedback, fillTarget } from "@/features/kcp/correction"
+import { feedback, fillTarget, keyFor } from "@/features/kcp/correction"
 
 describe("fillTarget", () => {
   it("fills Kind and ID for invalidating or deprecating", () => {
@@ -53,5 +53,19 @@ describe("feedback", () => {
   it("is a rule added for setting a rule, and a correction otherwise", () => {
     expect(feedback("rule", "", [{ Verb: "set rule", Op: {} }])).toBe("rule-added")
     expect(feedback("classification", "", [{ Verb: "classify node", Op: {} }])).toBe("corrected")
+  })
+})
+
+describe("keyFor", () => {
+  const fresh = () => "k2"
+
+  it("keeps the key for the first content and for the same content sent again", () => {
+    const first = keyFor({ key: "k1" }, "a", fresh)
+    expect(first).toEqual({ key: "k1", sent: "a" })
+    expect(keyFor(first, "a", fresh)).toEqual({ key: "k1", sent: "a" })
+  })
+
+  it("takes a new key once the content was revised after it was sent", () => {
+    expect(keyFor({ key: "k1", sent: "a" }, "b", fresh)).toEqual({ key: "k2", sent: "b" })
   })
 })
