@@ -27,7 +27,9 @@ export function ObjectPage() {
 
   if (detail.isPending) return <Loading />
   if (detail.isError) return <LoadError error={detail.error} />
-  return <DetailView detail={detail.data} version={version} />
+  // A view of its own for each object and version chosen: a dialog opened on
+  // one does not stay open on another, nor on a version read only.
+  return <DetailView key={JSON.stringify([kind, id, version])} detail={detail.data} version={version} />
 }
 
 /** Records that the person looked at the object at the version: once in a page load, however often it is shown. */
@@ -36,7 +38,7 @@ function useObserved(kind: Kind, id: string, version: number | undefined) {
   const record = useTrace()
   useEffect(() => {
     if (version === undefined || !person) return
-    record({ id: `observed:${person}:${kind}:${id}:${version}:${sessionID}`, kind: "observed", target: { kind, id, version } })
+    record({ id: JSON.stringify(["observed", person, kind, id, version, sessionID]), kind: "observed", target: { kind, id, version } })
   }, [record, person, kind, id, version])
 }
 

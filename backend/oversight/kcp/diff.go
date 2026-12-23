@@ -68,20 +68,18 @@ func (p *Panel) Diff(ctx context.Context, q DiffQuery) (Diff, error) {
 		if err != nil {
 			return err
 		}
-		since := max(q.From-1, 0)
-		changes, err := r.Changes(runtime.ChangeFilter{Since: since, Run: q.Run})
-		if err != nil {
-			return err
-		}
-		byRequest := map[string][]runtime.Change{}
-		for _, c := range changes {
-			byRequest[c.Request] = append(byRequest[c.Request], c)
-		}
+		// Changes are read for each proposal walked through, latest first,
+		// until the limit is reached: never the whole log's.
 		for _, req := range slices.Backward(requests) {
 			if req.Version < q.From || req.Version > until {
 				continue
 			}
-			p := Proposal{Request: req, Changes: byRequest[req.ID]}
+			p := Proposal{Request: req}
+			if req.Status == runtime.Committed {
+				if p.Changes, err = r.Changes(runtime.ChangeFilter{Request: req.ID}); err != nil {
+					return err
+				}
+			}
 			ok, err := q.bears(p)
 			if err != nil {
 				return err

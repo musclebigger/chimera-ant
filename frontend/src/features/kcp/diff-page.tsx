@@ -55,7 +55,7 @@ export function DiffPage() {
         <Choice label="结果" value={q.status} options={Object.entries(statusLabels)} onChange={(v) => set("status", v)} />
         <Choice label="对象种类" value={q.kind} options={browsed.map((k) => [k, kindLabels[k]])} onChange={(v) => set("kind", v)} />
         <Choice label="变化类型" value={q.type} options={Object.entries(changeLabels)} onChange={(v) => set("type", v)} />
-        <TextFilter placeholder="对象 ID" value={q.object} onChange={(v) => set("object", v)} />
+        <TextFilter placeholder="对象 ID" value={q.object} onChange={(v) => set("object", v)} exact />
         <TextFilter placeholder="从版本" value={params.get("from") ?? undefined} onChange={(v) => set("from", v)} narrow />
         <TextFilter placeholder="到版本" value={params.get("until") ?? undefined} onChange={(v) => set("until", v)} narrow />
       </div>
@@ -165,15 +165,29 @@ function Choice({ label, value, options, onChange }: { label: string; value?: st
   )
 }
 
-function TextFilter({ placeholder, value, onChange, narrow }: { placeholder: string; value?: string; onChange: (v?: string) => void; narrow?: boolean }) {
+/** A filter typed in; exact keeps the text as typed, spaces and all, as an object's ID is. */
+function TextFilter({
+  placeholder,
+  value,
+  onChange,
+  narrow,
+  exact,
+}: {
+  placeholder: string
+  value?: string
+  onChange: (v?: string) => void
+  narrow?: boolean
+  exact?: boolean
+}) {
+  const read = (text: string) => (exact ? text : text.trim()) || undefined
   return (
     <Input
       key={value}
       className={narrow ? "w-24" : "w-44"}
       placeholder={placeholder}
       defaultValue={value ?? ""}
-      onKeyDown={(event) => event.key === "Enter" && onChange(event.currentTarget.value.trim() || undefined)}
-      onBlur={(event) => onChange(event.currentTarget.value.trim() || undefined)}
+      onKeyDown={(event) => event.key === "Enter" && onChange(read(event.currentTarget.value))}
+      onBlur={(event) => onChange(read(event.currentTarget.value))}
     />
   )
 }

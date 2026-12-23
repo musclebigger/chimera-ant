@@ -911,3 +911,28 @@ func TestWhatWaitsIsFoundByIndex(t *testing.T) {
 		t.Errorf("found by %q; want the index on the candidate", plan)
 	}
 }
+
+// TestARequestsChangesAreFoundByIndex: the changes of one request are read
+// by an index on the request, not by going through the whole log, as the
+// control plane reads them proposal by proposal.
+func TestARequestsChangesAreFoundByIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var id, parent, unused int
+	var plan string
+	if err := db.QueryRow(`EXPLAIN QUERY PLAN SELECT 1 FROM changes WHERE request = 'CR-1'`).Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "changes_by_request") {
+		t.Errorf("found by %q; want the index on the request", plan)
+	}
+}

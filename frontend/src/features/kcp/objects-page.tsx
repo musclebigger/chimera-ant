@@ -36,7 +36,10 @@ export function ObjectsPage() {
   )
 
   const person = usePerson()
-  const [settingRule, setSettingRule] = useState(false)
+  // Where the rule dialog was opened: it is shown only there, at the current
+  // version of the rules' list, and gone once the person goes elsewhere.
+  const here = JSON.stringify([kind, version])
+  const [settingRuleAt, setSettingRuleAt] = useState<string>()
 
   const set = (name: string, value: string | undefined) => {
     const next = new URLSearchParams(params)
@@ -47,7 +50,9 @@ export function ObjectsPage() {
 
   return (
     <div className="space-y-4">
-      {settingRule && objects.data && <CorrectionDialog base={objects.data.Version} onClose={() => setSettingRule(false)} />}
+      {settingRuleAt === here && version === undefined && objects.data && (
+        <CorrectionDialog base={objects.data.Version} onClose={() => setSettingRuleAt(undefined)} />
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Select value={kind} onValueChange={(k) => set("kind", k)}>
           <SelectTrigger className="w-40 font-medium">
@@ -78,7 +83,7 @@ export function ObjectsPage() {
             className="ml-auto"
             disabled={version !== undefined || !person || !objects.data}
             title={version !== undefined ? "历史版本只读" : !person ? "先在右上角填上你的名字" : undefined}
-            onClick={() => setSettingRule(true)}
+            onClick={() => setSettingRuleAt(here)}
           >
             <Plus className="size-4" />
             设立规则
