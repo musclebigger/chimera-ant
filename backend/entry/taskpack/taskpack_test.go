@@ -654,6 +654,14 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 	if _, err := taskpack.Load(fixture(t, 3, sameData("context/copy.txt"))); err == nil || !strings.Contains(err.Error(), "holds data source secret's data") {
 		t.Errorf("a copy of the data, as a document: %v", err)
 	}
+	dictionaryCopy := func(m map[string]any) {
+		dict := m["files"].([]any)[4].(map[string]any) // context/secret-dict.md
+		m["files"] = append(m["files"].([]any), map[string]any{"path": "docs/fields.md", "url": "https://example.com/f", "size": dict["size"], "sha256": dict["sha256"]})
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "docs/fields.md"})
+	}
+	if _, err := taskpack.Load(fixture(t, 3, dictionaryCopy)); err == nil || !strings.Contains(err.Error(), "holds data source secret's dictionary") {
+		t.Errorf("a copy of a dictionary, as a document: %v", err)
+	}
 	if _, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
 		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/MANUAL.md"})
 		m["files"] = append(m["files"].([]any), map[string]any{"path": "tasks/MANUAL.md", "url": "https://example.com/m", "size": 0, "sha256": strings.Repeat("0", 64)})

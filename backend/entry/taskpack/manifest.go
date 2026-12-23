@@ -236,6 +236,10 @@ func (p Package) check() error {
 			bad("document %q is a data source's dictionary, read with the source's grant alone", d.Path)
 			continue
 		}
+		if i := slices.IndexFunc(p.DataSources, func(s Source) bool { return s.Dictionary != "" && sums[s.Dictionary] == sums[d.Path] }); i >= 0 {
+			bad("document %q holds data source %s's dictionary, read with the source's grant alone", d.Path, p.DataSources[i].Name)
+			continue
+		}
 		name("document", d.Path)
 	}
 	for _, t := range p.Tasks {
