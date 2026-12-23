@@ -130,12 +130,17 @@ func (p Package) check() error {
 	if strings.TrimSpace(p.TaskType) == "" {
 		bad("task_type is required")
 	}
-	files := map[string]bool{}
+	// Paths that differ in case alone name one file where file systems do not
+	// tell case apart, as on Windows and macOS: they are compared folded.
+	fold := strings.ToLower
+	files := map[string]bool{}  // as listed
+	folded := map[string]bool{} // as file systems may take them
+	sums := map[string]string{} // a file's path -> its checksum
 	for _, f := range p.Files {
 		switch {
 		case !inside(f.Path):
 			bad("file %q must be a path inside the package", f.Path)
-		case files[f.Path]:
+		case folded[fold(f.Path)]:
 			bad("file %q is listed twice", f.Path)
 		case f.URL == "":
 			bad("file %q has no url", f.Path)
@@ -145,6 +150,8 @@ func (p Package) check() error {
 			bad("file %q: sha256 must be 64 lower-case hex digits", f.Path)
 		}
 		files[f.Path] = true
+		folded[fold(f.Path)] = true
+		sums[f.Path] = f.SHA256
 	}
 	listed := func(what, p string) {
 		if !files[p] {
@@ -155,7 +162,8 @@ func (p Package) check() error {
 		bad("there is no data source")
 	}
 	names := map[string]bool{}
-	data := map[string]string{} // a data source's file -> the source
+	data := map[string]string{} // a data source's file, folded -> the source
+	held := map[string]string{} // a data source's checksum -> the source
 	for _, s := range p.DataSources {
 		switch {
 		case !tableName.MatchString(s.Name):
@@ -166,7 +174,10 @@ func (p Package) check() error {
 			bad("data source %q is named twice", s.Name)
 		}
 		names[s.Name] = true
-		data[s.Path] = s.Name
+		data[fold(s.Path)] = s.Name
+		if sum, ok := sums[s.Path]; ok {
+			held[sum] = s.Name
+		}
 		if ext := strings.ToLower(path.Ext(s.Path)); ext != ".csv" && ext != ".json" {
 			bad("data source %q: %q is neither CSV nor JSON", s.Name, s.Path)
 		}
@@ -176,18 +187,23 @@ func (p Package) check() error {
 		}
 	}
 	// A document or dictionary is read by its name (see documentName): one
-	// name, one file; and never a data source's data, read with its grant.
-	named := map[string]string{}
+	// name, one file; and never a data source's data, read with its grant
+	// alone, whether the same file or a copy of it.
+	named := map[string]string{} // a name, folded -> its file
 	name := func(what, path string) {
-		if source, ok := data[path]; ok {
+		if source, ok := data[fold(path)]; ok {
 			bad("%s %q is data source %s's data, read with its grant alone", what, path, source)
 			return
 		}
+		if source, ok := held[sums[path]]; ok {
+			bad("%s %q holds data source %s's data, read with its grant alone", what, path, source)
+			return
+		}
 		n := documentName(path)
-		if other, ok := named[n]; ok && other != path {
+		if other, ok := named[fold(n)]; ok && !strings.EqualFold(other, path) {
 			bad("%s %q is called %q, as %q is", what, path, n, other)
 		}
-		named[n] = path
+		named[fold(n)] = path
 	}
 	for _, s := range p.DataSources {
 		if s.Dictionary != "" {
@@ -198,7 +214,7 @@ func (p Package) check() error {
 		listed("document", d.Path)
 		// A document is every task's to read; a dictionary only with its
 		// source's grant.
-		if slices.ContainsFunc(p.DataSources, func(s Source) bool { return s.Dictionary == d.Path }) {
+		if slices.ContainsFunc(p.DataSources, func(s Source) bool { return s.Dictionary != "" && strings.EqualFold(s.Dictionary, d.Path) }) {
 			bad("document %q is a data source's dictionary, read with the source's grant alone", d.Path)
 			continue
 		}

@@ -479,6 +479,27 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 			t.Errorf("a data file as a %s: %v", what, err)
 		}
 	}
+	// The same file, named otherwise where names are told apart by case
+	// alone, or the same data, copied.
+	sameData := func(path string) func(m map[string]any) {
+		return func(m map[string]any) {
+			secret := m["files"].([]any)[3].(map[string]any)
+			m["files"] = append(m["files"].([]any), map[string]any{"path": path, "url": "https://example.com/" + path, "size": secret["size"], "sha256": secret["sha256"]})
+			m["documents"] = append(m["documents"].([]any), map[string]any{"path": path})
+		}
+	}
+	if _, err := taskpack.Load(fixture(t, 3, sameData("context/Secret.csv"))); err == nil || !strings.Contains(err.Error(), `"context/Secret.csv" is listed twice`) {
+		t.Errorf("the data file in other case, as a document: %v", err)
+	}
+	if _, err := taskpack.Load(fixture(t, 3, sameData("context/copy.txt"))); err == nil || !strings.Contains(err.Error(), "holds data source secret's data") {
+		t.Errorf("a copy of the data, as a document: %v", err)
+	}
+	if _, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/MANUAL.md"})
+		m["files"] = append(m["files"].([]any), map[string]any{"path": "tasks/MANUAL.md", "url": "https://example.com/m", "size": 0, "sha256": strings.Repeat("0", 64)})
+	})); err == nil || !strings.Contains(err.Error(), `called "MANUAL"`) {
+		t.Errorf("two documents whose names differ in case alone: %v", err)
+	}
 }
 
 // TestAPackageOpensFromAnyDirectory: a package opens wherever it is, whatever
