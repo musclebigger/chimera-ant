@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"knowledge/runner"
@@ -30,26 +32,43 @@ var errConflicting = errors.New("at odds with what is on record")
 
 // errNotJSON and errOtherOrigin are wrapped by the errors of a correction
 // another site could have made a browser send: not JSON, which a page may
-// send anywhere without asking, or from another origin.
+// send anywhere without asking, or from an origin not trusted.
 var (
 	errNotJSON     = errors.New("a correction is sent as application/json")
-	errOtherOrigin = errors.New("a correction comes from this service's own origin")
+	errOtherOrigin = errors.New("a correction comes from a trusted origin")
 )
 
 // fromPanel reports, as an error, whether r may be a correction another site
 // made a browser send in a person's name: it is taken only as JSON, which a
 // page elsewhere cannot send without the browser asking first, and, when the
-// browser says where it comes from, only from this service's own origin.
-func fromPanel(r *http.Request) error {
+// browser says where it comes from, only from an origin trusted. Comparing
+// the origin with the request's Host would not do: a site pointing a name of
+// its own at this service (DNS rebinding) makes the two agree.
+func (s *server) fromPanel(r *http.Request) error {
 	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
 		return errNotJSON
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
-			return fmt.Errorf("%w, not %s", errOtherOrigin, origin)
-		}
+	if origin := r.Header.Get("Origin"); origin != "" && !s.trusted(origin) {
+		return fmt.Errorf("%w, not %s", errOtherOrigin, origin)
 	}
 	return nil
+}
+
+// trusted reports whether origin is one the panel is served from: on this
+// machine, by name or loopback address, or one the service was told to trust.
+func (s *server) trusted(origin string) bool {
+	if slices.Contains(s.origins, origin) {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	if u.Hostname() == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
 }
 
 // panel returns the control plane, or says why there is none.
@@ -256,7 +275,7 @@ func (s *server) kcpCorrect(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := fromPanel(r); err != nil {
+	if err := s.fromPanel(r); err != nil {
 		return err
 	}
 	var c kcp.Correction

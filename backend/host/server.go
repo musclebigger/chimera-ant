@@ -40,6 +40,9 @@ type server struct {
 	kcp      *kcp.Panel
 	kcpDown  error
 	kcpClose func() error
+	// origins are the origins, beside this machine's, a correction is taken
+	// from: those the panel is served from elsewhere.
+	origins []string
 }
 
 // newServer returns the service keeping its data in data and serving

@@ -427,11 +427,13 @@ export const useKcpObject = (kind: Kind, id: string, version?: number) =>
     queryFn: () => kcpApi.object(kind, id, version),
     refetchInterval: every(version),
   })
+// Proposals keep coming at a version without moving it on (refused ones,
+// ones that changed nothing), so a diff is read again whatever it is bounded by.
 export const useKcpDiff = (q: DiffQuery) =>
   useQuery({
     queryKey: ["kcp", "diff", q],
     queryFn: () => kcpApi.diff(q),
-    refetchInterval: every(q.until),
+    refetchInterval: live,
     placeholderData: keepPreviousData,
   })
 export const useKcpGraph = (q: GraphQuery, enabled = true) =>

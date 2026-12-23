@@ -58,8 +58,8 @@ func knowledgeAt(t *testing.T, path string) runtime.Version {
 }
 
 // kcpFixture serves Knowledge Control Plane over a knowledge database kept
-// apart from the service's data.
-func kcpFixture(t *testing.T) (*fixture, runtime.Version) {
+// apart from the service's data, trusting the origins given beside loopback.
+func kcpFixture(t *testing.T, origins ...string) (*fixture, runtime.Version) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "knowledge.db")
 	organized := knowledgeAt(t, path)
@@ -68,6 +68,7 @@ func kcpFixture(t *testing.T) (*fixture, runtime.Version) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.origins = origins
 	shutDown(t, s)
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
@@ -230,17 +231,21 @@ func TestTheServiceRunsOnWithoutItsKnowledgeDatabase(t *testing.T) {
 }
 
 // TestACorrectionComesFromThePanelOnly: a correction is taken only as JSON
-// and only from the service's own origin, so that another site cannot make
-// a browser submit one in a person's name.
+// and only from an origin the service trusts, loopback or one it was told,
+// so that another site cannot make a browser submit one in a person's name,
+// even by pointing a name of its own at this service (DNS rebinding).
 func TestACorrectionComesFromThePanelOnly(t *testing.T) {
-	f, organized := kcpFixture(t)
-	body := fmt.Sprintf(`{"Person":"auditor","Key":"k","Type":"verification","Target":{"Kind":"node","ID":"N/1"},"Base":%d,"Reason":"r",`+
-		`"Ops":[{"Verb":"verify node","Op":{"Node":"N/1","Verification":"verified"}}]}`, organized)
-	send := func(contentType, origin string) int {
+	f, organized := kcpFixture(t, "https://panel.example")
+	send := func(key, contentType, origin, host string) int {
 		t.Helper()
+		body := fmt.Sprintf(`{"Person":"auditor","Key":%q,"Type":"verification","Target":{"Kind":"node","ID":"N/1"},"Base":%d,"Reason":"r",`+
+			`"Ops":[{"Verb":"verify node","Op":{"Node":"N/1","Verification":"verified"}}]}`, key, organized)
 		req, err := http.NewRequest("POST", f.url+"/api/kcp/corrections", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if host != "" {
+			req.Host = host
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
@@ -255,18 +260,28 @@ func TestACorrectionComesFromThePanelOnly(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if got := send("text/plain", ""); got != http.StatusUnsupportedMediaType {
-		t.Errorf("as plain text: %d", got)
-	}
-	if got := send("application/json", "http://elsewhere.example"); got != http.StatusForbidden {
-		t.Errorf("from another origin: %d", got)
+	for _, refused := range []struct {
+		contentType, origin, host string
+		want                      int
+	}{
+		{"text/plain", "", "", http.StatusUnsupportedMediaType},
+		{"application/json", "http://elsewhere.example", "", http.StatusForbidden},
+		// A name of the attacker's pointed at this service: Origin and Host agree.
+		{"application/json", "http://rebound.example:8787", "rebound.example:8787", http.StatusForbidden},
+		{"application/json", "null", "", http.StatusForbidden},
+	} {
+		if got := send("refused", refused.contentType, refused.origin, refused.host); got != refused.want {
+			t.Errorf("%+v: %d", refused, got)
+		}
 	}
 	var records []runtime.CorrectionRecord
 	f.expect(http.StatusOK, "GET", "/api/kcp/corrections", nil, &records)
 	if len(records) != 0 {
 		t.Fatalf("refused corrections were taken: %+v", records)
 	}
-	if got := send("application/json; charset=utf-8", f.url); got != http.StatusOK {
-		t.Errorf("from the service's own origin: %d", got)
+	for i, origin := range []string{"", f.url, "http://localhost:5173", "http://[::1]:5173", "https://panel.example"} {
+		if got := send(fmt.Sprintf("k%d", i), "application/json; charset=utf-8", origin, ""); got != http.StatusOK {
+			t.Errorf("from %q, trusted: %d", origin, got)
+		}
 	}
 }

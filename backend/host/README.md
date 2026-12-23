@@ -11,6 +11,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 - `-addr`：监听地址，默认 `127.0.0.1:8787`。
 - `-data`：数据目录，默认是当前目录下的 `data`。
+- `-origin`：除本机（`localhost` 和回环地址）之外，语义面板从哪个来源提交的纠正也接受，比如 `https://panel.example`；可以写多次。
 - `-knowledge`：Knowledge Control Plane 观测的知识库（Knowledge Runtime 的 SQLite 数据库），默认是数据目录下的 `knowledge.db`，没有就建一个空的。可以指向别处的库，比如一次运行留下的 `knowledge.db`。
 
 按 Ctrl+C 停止：不再接收请求，正在进行的测试运行会被取消并清理干净。
@@ -227,7 +228,7 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 
 `Base` 是人看到的版本，`Key` 是幂等键：同一个键再发一次返回第一次的结果，换了内容返回 409。被记录下来的纠正一律返回 200 和回执，生效、无变化、被拒还是冲突，看回执里请求的 `Status`、`Conflicted` 和 `Result`，纠正记录里也有。没能记录的（没写人、操作不认识或字段不对）返回 400。
 
-纠正只接受 `Content-Type: application/json`（否则 415），浏览器带了 `Origin` 时必须是本服务自己的来源（否则 403）：别的网站不能借人的浏览器以人的名义提交纠正。
+纠正只接受 `Content-Type: application/json`（否则 415），浏览器带了 `Origin` 时必须是受信任的来源（否则 403）：本机（`localhost` 和回环地址，任意端口），或者用 `-origin` 指定的来源。别的网站不能借人的浏览器以人的名义提交纠正，把自己的域名解析到本机（DNS rebinding）也不行。
 
 `knowledge.db` 打不开时服务照常启动，只是语义面板不可用：`/api/kcp/...` 返回 503 并写明原因。
 

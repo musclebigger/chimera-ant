@@ -21,19 +21,25 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "address to serve the API on")
 	data := flag.String("data", "data", "data directory")
 	knowledge := flag.String("knowledge", "", "knowledge database Knowledge Control Plane serves (default knowledge.db in the data directory)")
+	var origins []string
+	flag.Func("origin", "an origin, beside this machine's, Knowledge Control Plane takes corrections from, such as https://panel.example (repeatable)", func(o string) error {
+		origins = append(origins, o)
+		return nil
+	})
 	flag.Parse()
-	if err := run(*addr, *data, *knowledge); err != nil {
+	if err := run(*addr, *data, *knowledge, origins); err != nil {
 		log.Fatal(err)
 	}
 }
 
 // run serves until interrupted, then stops taking requests and lets every
 // test run still going cancel and wind down.
-func run(addr, data, knowledge string) error {
+func run(addr, data, knowledge string, origins []string) error {
 	s, err := newServer(data, knowledge, builtinKinds())
 	if err != nil {
 		return err
 	}
+	s.origins = origins
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	srv := &http.Server{

@@ -252,6 +252,9 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
           className="h-80"
           onSelect={(v) => v && v.Key !== `${d.Kind}:${d.ID}` && navigate(objectPath(v.Kind, v.ID, version))}
         />
+        {graph.data.Truncated && (
+          <p className="text-xs text-amber-700">节点太多，只画了一部分：在图谱页缩小范围，或从一个节点展开。</p>
+        )}
         <GraphLegend />
       </CardContent>
     </Card>

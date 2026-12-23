@@ -237,7 +237,7 @@ func (in *scope) holds(it Item) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		return slices.Contains(c.Relations, o.ID), nil
+		return c.Allows(o) == nil, nil
 	case *semantic.Index:
 		return (in.indexes == nil || in.indexes[o.ID] != nil) && (in.domain == "" || o.Domain == in.domain) &&
 			(in.concept == "" || slices.Contains(o.Concepts, in.concept)), nil

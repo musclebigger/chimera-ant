@@ -59,7 +59,10 @@ func newLayer(t *testing.T) *layer {
 	l.organized = l.submit(t, "R1", "organize the first round",
 		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
 		semantic.DefineRelationType{ID: "RT-about", Name: "about", Definition: "a fact about an entity"},
+		semantic.DefineRelationType{ID: "RT-near", Name: "near", Definition: "close by"},
 		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid", Relations: []string{"RT-about"}},
+		// Says nothing of relation types: its members may take part in any.
+		semantic.DefineConcept{ID: "C-place", Domain: "D-pay", Name: "place", Definition: "where paid"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
 		semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
@@ -171,6 +174,7 @@ func TestObjectsAreFoundWithinAScope(t *testing.T) {
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindEvidence}, []string{"E1", "E2"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindEvidence, Index: "X2"}, nil},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindRelationType, Concept: "C-merchant"}, []string{"RT-about"}},
+		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindRelationType, Concept: "C-place"}, []string{"RT-about", "RT-near"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindUnresolved, Index: "X1"}, []string{"U1"}},
 		{kcp.Query{Version: runtime.Latest, Kind: semantic.KindDomain, Domain: "D-pay"}, []string{"D-pay"}},
 	}
@@ -254,7 +258,7 @@ func TestANodeIsFollowedToTheFieldsItWasReadFrom(t *testing.T) {
 		t.Errorf("the merchant concept's nodes: %v, %v", ids(c.Members), err)
 	}
 	dom, err := l.panel.Object(ctx, semantic.KindDomain, "D-pay", runtime.Latest)
-	if err != nil || !slices.Equal(ids(dom.Members), []string{"C-merchant", "X1"}) {
+	if err != nil || !slices.Equal(ids(dom.Members), []string{"C-merchant", "C-place", "X1"}) {
 		t.Errorf("the payments domain's concepts and root indexes: %v, %v", ids(dom.Members), err)
 	}
 }
