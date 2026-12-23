@@ -60,7 +60,7 @@ func TestPeoplesBehaviorIsTraced(t *testing.T) {
 		t.Fatalf("what made CR-9: %+v", made)
 	}
 
-	restarted, err := newServer(f.data, testKinds)
+	restarted, err := newServer(f.data, "", testKinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestTheServiceRunsOnWithoutItsTrace(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(data, "trace.db"), 0o755); err != nil { // no database can be there
 		t.Fatal(err)
 	}
-	s, err := newServer(data, testKinds)
+	s, err := newServer(data, "", testKinds)
 	if err != nil {
 		t.Fatalf("the service did not start without its trace: %v", err)
 	}

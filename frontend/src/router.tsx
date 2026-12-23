@@ -8,7 +8,11 @@ import { NewAssemblyPage } from "@/features/assemblies/new-assembly-page"
 import { ComponentsPage } from "@/features/components/components-page"
 import { DeploymentPage } from "@/features/deployments/deployment-page"
 import { DeploymentsPage } from "@/features/deployments/deployments-page"
+import { GraphPage } from "@/features/kcp/graph-page"
+import { KcpLayout } from "@/features/kcp/kcp-layout"
+import { ObjectPage } from "@/features/kcp/object-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
+import type { RouteHandle } from "@/lib/workspace"
 
 export const router = createBrowserRouter([
   {
@@ -25,6 +29,14 @@ export const router = createBrowserRouter([
       { path: "components/prompts", element: <PromptsPage /> },
       { path: "components/:module", element: <ComponentsPage /> },
       { path: "prompts", element: <Navigate to="/components/prompts" replace /> },
+      {
+        path: "kcp",
+        element: <KcpLayout />,
+        children: [
+          { index: true, element: <GraphPage />, handle: { workspace: true } satisfies RouteHandle },
+          { path: "objects/:kind", element: <ObjectPage /> },
+        ],
+      },
       { path: "*", element: <NotFound /> },
     ],
   },

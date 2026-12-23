@@ -13,12 +13,16 @@ import (
 	"slices"
 	"time"
 
+	"knowledge/runtime"
+	knowledgesql "knowledge/runtime/sqlite"
+	"oversight/kcp"
 	"oversight/trace"
 	tracesql "oversight/trace/sqlite"
 )
 
 // server is the backend service: it stores assemblies and prompt fragments,
-// test-runs drafts and publishes them.
+// test-runs drafts and publishes them, and serves Knowledge Control Plane over
+// a knowledge database.
 type server struct {
 	data       string // data directory
 	kinds      map[string]kind
@@ -31,9 +35,26 @@ type server struct {
 	// could not: the service runs on, the trace keeping nothing.
 	traceDown  error
 	traceClose func() error
+	// kcp is Knowledge Control Plane over the knowledge database, nil if
+	// it could not be opened, kcpDown saying why: the service runs on.
+	kcp      *kcp.Panel
+	kcpDown  error
+	kcpClose func() error
+	// origins are the origins, beside this machine's, a correction is taken
+	// from: those the panel is served from elsewhere.
+	origins []string
+	// knowledgePath is the knowledge database's absolute path, which the
+	// assistant's tools open; assistant keeps its conversations, run as
+	// assistantConfig says.
+	knowledgePath   string
+	assistant       *assistant
+	assistantConfig assistantConfig
 }
 
-func newServer(data string, kinds map[string]kind) (*server, error) {
+// newServer returns the service keeping its data in data and serving
+// Knowledge Control Plane over the knowledge database at knowledge, the one in
+// data if that is empty.
+func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 	s := &server{
 		data:       data,
 		kinds:      kinds,
@@ -58,15 +79,34 @@ func newServer(data string, kinds map[string]kind) (*server, error) {
 		s.traceStore, s.traceClose = store, store.Close
 	}
 	s.trace = trace.NewRecorder(s.traceStore, traceCapacity)
+	if knowledge == "" {
+		knowledge = filepath.Join(data, "knowledge.db")
+	}
+	if s.knowledgePath, err = filepath.Abs(knowledge); err != nil {
+		return nil, err
+	}
+	if s.assistant, err = newAssistant(filepath.Join(data, "kcp-assistant")); err != nil {
+		return nil, err
+	}
+	if store, err := knowledgesql.Open(knowledge); err != nil {
+		s.kcpDown = err
+		log.Printf("the knowledge control plane is unavailable, the service runs on without it: %v", err)
+	} else {
+		rt := runtime.New(store)
+		s.kcp, s.kcpClose = kcp.New(rt), rt.Close
+	}
 	return s, nil
 }
 
 // shutdown cancels every test run still going and waits until each has wound
 // down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	err := errors.Join(s.runs.shutdown(ctx), s.trace.Close(ctx))
+	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx))
 	if s.traceClose != nil {
 		err = errors.Join(err, s.traceClose())
+	}
+	if s.kcpClose != nil {
+		err = errors.Join(err, s.kcpClose())
 	}
 	return err
 }
@@ -108,6 +148,24 @@ func (s *server) routes() http.Handler {
 	handle("POST /api/trace/events", s.recordEvent)
 	handle("GET /api/trace/events", s.listEvents)
 	handle("GET /api/trace/health", s.traceHealth)
+
+	handle("GET /api/kcp/overview", s.kcpOverview)
+	handle("GET /api/kcp/scopes", s.kcpScopes)
+	handle("GET /api/kcp/objects", s.kcpObjects)
+	handle("GET /api/kcp/object", s.kcpObject)
+	handle("GET /api/kcp/graph", s.kcpGraph)
+	handle("GET /api/kcp/diff", s.kcpDiff)
+	handle("GET /api/kcp/runs", s.kcpRuns)
+	handle("GET /api/kcp/corrections", s.kcpCorrections)
+	handle("POST /api/kcp/corrections", s.kcpCorrect)
+	handle("GET /api/kcp/contracts", s.kcpContracts)
+
+	handle("GET /api/kcp/assistant", s.assistantStatus)
+	handle("GET /api/kcp/assistant/conversations", s.listConversations)
+	handle("POST /api/kcp/assistant/conversations", s.startConversation)
+	handle("GET /api/kcp/assistant/conversations/{id}/events", s.conversationEvents)
+	handle("POST /api/kcp/assistant/conversations/{id}/questions", s.askAssistant)
+	handle("POST /api/kcp/assistant/conversations/{id}/cancel", s.cancelAssistant)
 	return mux
 }
 
@@ -369,9 +427,13 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errTraceUnavailable):
+	case errors.Is(err, errNotJSON):
+		status = http.StatusUnsupportedMediaType
+	case errors.Is(err, errOtherOrigin):
+		status = http.StatusForbidden
+	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable), errors.Is(err, errAssistantUnavailable):
 		status = http.StatusServiceUnavailable
-	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning):
+	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errConflicting), errors.Is(err, errAnswering):
 		status = http.StatusConflict
 	}
 	writeJSON(w, status, body)

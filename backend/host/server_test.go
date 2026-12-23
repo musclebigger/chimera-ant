@@ -112,7 +112,7 @@ func startFixture(t *testing.T, kinds map[string]kind, creds map[string]credenti
 			t.Fatal(err)
 		}
 	}
-	s, err := newServer(data, kinds)
+	s, err := newServer(data, "", kinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +143,9 @@ func (f *fixture) call(method, path string, body, out any) int {
 	req, err := http.NewRequest(method, f.url+path, reader)
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json") // as the frontend sends it
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -455,7 +458,7 @@ func TestTestRunIsKept(t *testing.T) {
 		t.Fatalf("events file %s, %v: want every event, the end included", events, err)
 	}
 
-	restarted, err := newServer(f.data, testKinds)
+	restarted, err := newServer(f.data, "", testKinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +507,7 @@ func TestInterruptedTestRunIsFoundFailed(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "test-runs", newID()), 0o755); err != nil { // never started
 		t.Fatal(err)
 	}
-	s, err := newServer(data, testKinds)
+	s, err := newServer(data, "", testKinds)
 	if err != nil {
 		t.Fatal(err)
 	}

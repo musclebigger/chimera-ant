@@ -15,9 +15,10 @@ type Harness interface {
 - `req.Env`：这次运行的执行环境，必填。harness 只能通过它启动进程（`Run`）、读写自己的私有文件（`WriteFile` / `ReadFile` / `Path`），不直接碰宿主机。没有它时返回 `ErrNoEnv`，属于永久失败。
 - `req.Dirs`：工作目录之外、这次运行可以使用的目录，路径是命令在执行环境里看到的位置，`Write` 表示可写。agent 自己会把访问范围限制在工作目录里的，适配器负责把这些目录登记给它：Claude Code 每个目录都加 `--add-dir`；Codex 只把可写目录写进配置的 `sandbox_workspace_write.writable_roots`，因为它的沙箱本来就能读任何地方（`codex exec resume` 不接受 `--add-dir`，所以统一写在配置里）；pi 没有自己的沙箱，不需要处理。
 - `req.Tools`：agent 自带工具之外、这次运行还能用的工具，每项是一个通过 stdio 说 MCP 的工具服务：`Name`（只能用 ASCII 字母、数字、`-`、`_`，同一次运行里不能重名，`harness.ValidToolName` 校验）、`Command`、`Args`、`Env`，路径是命令在执行环境里看到的位置。比如外部测试任务包带来的查询接口：执行环境属于任务，不属于 harness。Claude Code 把它们写成私有文件 `mcp.json`，加 `--mcp-config <它> --strict-mcp-config`（只用这些，不读用户和项目里配置的 MCP），并用 `--allowedTools mcp__<名字>` 允许调用这些服务的全部工具；名字不合法或重名时不启动、返回永久失败。Codex 和 pi 还不支持，请求里带工具就返回包了 `harness.ErrToolsUnsupported` 的错误（属于永久失败），不会不带工具悄悄运行。
+- `req.ExclusiveTools`：只给 agent `req.Tools` 里的工具，不给它自带的工具（执行命令、读写文件等），用于只该做工具允许的事的 agent。Claude Code 加 `--tools ""`；Codex 和 pi 拿不掉自带工具，请求里带它就返回包了 `harness.ErrToolsUnsupported` 的错误（永久失败），不会带着自带工具运行。
 - `req.Conversation`：会话是丢弃、保留还是接着上次的继续，见下文。
 
-三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。
+三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。claude 除了 `BaseURL` 还会经代理访问 api.anthropic.com（遥测、更新检查这类运行用不到的流量），所以 `Direct` 时适配器同时设置 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`，让它什么都不经代理（已实测：经代理的请求从 2 次变为 0 次，回答照常）。
 - `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器不上报 CLI 的原始输出，而是把其中有意义的部分整理成这几种事件实时上报：
 
   | 事件 | 内容 |

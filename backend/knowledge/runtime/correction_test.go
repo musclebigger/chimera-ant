@@ -616,3 +616,26 @@ func TestACorrectionIsRecordedOnceAtItsVersion(t *testing.T) {
 		t.Errorf("N2's recheck %+v: want it opened once, by the correction", n2)
 	}
 }
+
+// TestCorrectionContractsAreTheOnesCheckedAndCopies: the contracts given out
+// are the ones a correction is checked against, and changing what was given
+// changes nothing of them.
+func TestCorrectionContractsAreTheOnesCheckedAndCopies(t *testing.T) {
+	contracts := runtime.CorrectionContracts()
+	if len(contracts) != 8 {
+		t.Fatalf("the contracts of %d types of correction", len(contracts))
+	}
+	classification := contracts[runtime.CorrectsClassification]
+	if !slices.Equal(classification.Verbs, []string{"classify node", "add node", "invalidate"}) ||
+		!slices.Equal(classification.Invalidates, []semantic.ObjectKind{semantic.KindNode}) {
+		t.Errorf("a classification correction may %+v", classification)
+	}
+	classification.Verbs[0], classification.Invalidates[0] = "merge nodes", semantic.KindRelation
+	again := runtime.CorrectionContracts()[runtime.CorrectsClassification]
+	if again.Verbs[0] != "classify node" || again.Invalidates[0] != semantic.KindNode {
+		t.Errorf("changing what was given changed the contract: %+v", again)
+	}
+	if rule := contracts[runtime.CorrectsRule]; len(rule.Invalidates) != 0 {
+		t.Errorf("a rule correction may invalidate %v", rule.Invalidates)
+	}
+}

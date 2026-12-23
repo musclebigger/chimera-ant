@@ -134,6 +134,11 @@ func TestDirectBypassesTheProxy(t *testing.T) {
 		if direct != set || direct && got != "ark.example.com" {
 			t.Errorf("direct %v: NO_PROXY %q (set: %v)", direct, got, set)
 		}
+		// Claude Code reaches api.anthropic.com too, through the proxy, for
+		// what a run does not need; going direct, it does not.
+		if off := env.Calls[0].Vars["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; direct != (off == "1") {
+			t.Errorf("direct %v: nonessential traffic off %q", direct, off)
+		}
 	}
 }
 
@@ -199,6 +204,27 @@ func TestMalformedToolsFail(t *testing.T) {
 		_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{Env: env, Tools: tools})
 		if !errors.Is(err, harness.ErrPermanent) || len(env.Calls) != 0 {
 			t.Errorf("%s: %v after %d calls: want a permanent failure before running", what, err, len(env.Calls))
+		}
+	}
+}
+
+// TestExclusiveToolsTakeTheAgentsOwnAway: a run given its tools exclusively
+// has none of Claude Code's built-in tools; one without keeps them.
+func TestExclusiveToolsTakeTheAgentsOwnAway(t *testing.T) {
+	for _, exclusive := range []bool{true, false} {
+		env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+		_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{
+			Env: env, Tools: []harness.Tool{{Name: "kcp", Command: "/bin/kcp"}}, ExclusiveTools: exclusive,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := envtest.Values(env.Calls[0].Args, "--tools")
+		if exclusive && !slices.Equal(got, []string{""}) {
+			t.Errorf("exclusive: --tools %q, want none of the built-in tools", got)
+		}
+		if !exclusive && got != nil {
+			t.Errorf("not exclusive: --tools %q", got)
 		}
 	}
 }

@@ -143,3 +143,13 @@ func TestToolsAreRefused(t *testing.T) {
 		t.Fatalf("%v after %d calls: want ErrToolsUnsupported, permanent, before running", err, len(env.Calls))
 	}
 }
+
+// TestExclusiveToolsAreRefused: the agent's own tools cannot be taken away, so
+// a run asking for that fails before running rather than keep them.
+func TestExclusiveToolsAreRefused(t *testing.T) {
+	env := &envtest.Env{}
+	_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{Env: env, ExclusiveTools: true})
+	if !errors.Is(err, harness.ErrToolsUnsupported) || !errors.Is(err, harness.ErrPermanent) || len(env.Calls) != 0 {
+		t.Fatalf("%v after %d calls: want ErrToolsUnsupported, permanent, before running", err, len(env.Calls))
+	}
+}

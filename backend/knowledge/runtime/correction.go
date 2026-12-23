@@ -60,6 +60,23 @@ var correctionKinds = map[CorrectionType][]semantic.ObjectKind{
 	CorrectsEvidence:       {semantic.KindEvidence, semantic.KindEvidenceLink},
 }
 
+// CorrectionContract is what a type of correction may do: the operations it
+// takes, by verb, and the kinds of objects it may invalidate.
+type CorrectionContract struct {
+	Verbs       []string
+	Invalidates []semantic.ObjectKind `json:",omitempty"`
+}
+
+// CorrectionContracts returns the contract of every type of correction, which
+// a correction is checked against.
+func CorrectionContracts() map[CorrectionType]CorrectionContract {
+	out := make(map[CorrectionType]CorrectionContract, len(correctionOps))
+	for t, verbs := range correctionOps {
+		out[t] = CorrectionContract{Verbs: slices.Clone(verbs), Invalidates: slices.Clone(correctionKinds[t])}
+	}
+	return out
+}
+
 // Corrected is what a person's change request corrects: its type, the object
 // it corrects, which is there once it took effect, and the correction it
 // takes back, if any.

@@ -128,3 +128,44 @@
     @apply font-sans;
     }
 }
+
+/* The assistant's answers, written in Markdown. */
+@layer components {
+  .answer > * + * {
+    @apply mt-2;
+  }
+  .answer h1,
+  .answer h2,
+  .answer h3 {
+    @apply font-semibold;
+  }
+  .answer h1,
+  .answer h2 {
+    @apply text-sm;
+  }
+  .answer ul {
+    @apply list-disc pl-5;
+  }
+  .answer ol {
+    @apply list-decimal pl-5;
+  }
+  .answer code {
+    @apply rounded bg-muted px-1 font-mono text-xs;
+  }
+  .answer pre {
+    @apply overflow-x-auto rounded bg-muted p-2;
+  }
+  .answer pre code {
+    @apply bg-transparent p-0;
+  }
+  .answer table {
+    @apply block overflow-x-auto text-xs;
+  }
+  .answer th,
+  .answer td {
+    @apply border px-1.5 py-1 text-left align-top;
+  }
+  .answer th {
+    @apply bg-muted/60 font-medium;
+  }
+}

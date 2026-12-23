@@ -152,6 +152,22 @@ func loadEventLog(path string) (*eventLog, error) {
 	return l, nil
 }
 
+// appendEventLog returns the open log of the events in the file at path,
+// none if there is no file, writing those to come after them: for what goes
+// on across runs, such as a conversation with the panel's assistant.
+func appendEventLog(path string) (*eventLog, error) {
+	l, err := loadEventLog(path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	l.file, l.closed, l.changed = f, false, make(chan struct{})
+	return l, nil
+}
+
 func (l *eventLog) add(e event) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

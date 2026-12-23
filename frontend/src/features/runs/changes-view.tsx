@@ -31,7 +31,8 @@ export function ChangesView({ changes, empty = "没有改动任何文件。" }: 
   )
 }
 
-function DiffLines({ before, after }: { before?: string; after?: string }) {
+/** A line diff from before to after, unchanged runs folded. */
+export function DiffLines({ before, after }: { before?: string; after?: string }) {
   const rows = diffRows(before, after)
   return (
     <pre className="overflow-x-auto py-1 font-mono text-xs leading-5">
