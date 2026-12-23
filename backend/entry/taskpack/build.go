@@ -22,7 +22,7 @@ import (
 
 // format is the version of how data sources are loaded: a database another
 // version built is built again.
-const format = 4
+const format = 5
 
 // built is the table a source's database records what it was built from in;
 // a data source's name starts with a letter, so none is named so, and a task
@@ -181,6 +181,39 @@ func load(db *sql.DB, path, table string) (int, error) {
 	return len(rows), insert(db, table, columns, rows)
 }
 
+// columnNames are the columns named as a source names them, made each a
+// name of its own as SQLite tells names apart, regardless of case: one with
+// no name is called unnamed_ and its position; of those named alike, the
+// first keeps its name and each later one has a number after it, the least
+// from 2 up that no column is named.
+func columnNames(names []string) []string {
+	out := make([]string, len(names))
+	taken := map[string]bool{}
+	for i, n := range names {
+		if n == "" {
+			n = fmt.Sprintf("unnamed_%d", i)
+		}
+		out[i] = n
+		taken[strings.ToLower(n)] = true
+	}
+	first := map[string]bool{}
+	for i, n := range out {
+		key := strings.ToLower(n)
+		if !first[key] {
+			first[key] = true
+			continue
+		}
+		for k := 2; ; k++ {
+			if candidate := fmt.Sprintf("%s_%d", n, k); !taken[strings.ToLower(candidate)] {
+				out[i] = candidate
+				taken[strings.ToLower(candidate)] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
 // column is a column of a table and its SQLite type.
 type column struct{ name, kind string }
 
@@ -216,13 +249,14 @@ func readCSV(path string) ([]column, [][]any, error) {
 	// Spreadsheets save CSV with a byte order mark: it is not the first
 	// column's name.
 	header[0] = strings.TrimPrefix(header[0], "\ufeff")
-	columns := make([]column, len(header))
+	names := make([]string, len(header))
 	for i, h := range header {
-		name := strings.TrimSpace(h)
-		if name == "" {
-			name = fmt.Sprintf("unnamed_%d", i)
-		}
-		columns[i] = column{name: name, kind: csvKind(records, i)}
+		names[i] = strings.TrimSpace(h)
+	}
+	names = columnNames(names)
+	columns := make([]column, len(header))
+	for i := range header {
+		columns[i] = column{name: names[i], kind: csvKind(records, i)}
 	}
 	rows := make([][]any, len(records))
 	for n, rec := range records {
@@ -368,13 +402,14 @@ func readJSON(path string) ([]column, [][]any, error) {
 	if len(names) == 0 {
 		return nil, nil, errors.New("no columns: no object in it has a key")
 	}
+	columnNamed := columnNames(names)
 	columns := make([]column, len(names))
 	for i, n := range names {
 		kind := kinds[n]
 		if kind == "" {
 			kind = "INTEGER" // nothing but nulls
 		}
-		columns[i] = column{name: n, kind: kind}
+		columns[i] = column{name: columnNamed[i], kind: kind}
 	}
 	rows := make([][]any, len(objects))
 	for n, obj := range objects {

@@ -394,6 +394,62 @@ func TestAResultIsAsTheQueryHasIt(t *testing.T) {
 	}
 }
 
+// TestAResultKeepsItsShape: a result is a line a row and a field a column,
+// whatever a value or a column's name holds: tabs and line breaks in them,
+// blobs too, are written as spaces.
+func TestAResultKeepsItsShape(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), everyFixtureSource)
+	for sql, want := range map[string]string{
+		"SELECT x'410a42' AS b, 1":                         "b\t1\nA B\t1\n（共 1 行）\n",
+		"SELECT CAST('a' || char(9) || 'b' AS BLOB), 2":    "CAST('a' || char(9) || 'b' AS BLOB)\t2\na b\t2\n（共 1 行）\n",
+		"SELECT 1 AS \"x\ty\", 2 AS \"line\nbreak\"":       "x y\tline break\n1\t2\n（共 1 行）\n",
+		"SELECT 'one' || char(13) || char(10) || 'two', 3": "'one' || char(13) || char(10) || 'two'\t3\none  two\t3\n（共 1 行）\n",
+	} {
+		if got := query(t, env, sql); got != want {
+			t.Errorf("%s:\n%q\nwant\n%q", sql, got, want)
+		}
+	}
+}
+
+// TestAQueryMayEndInAnOpenComment: a query ending in a comment never closed,
+// as SQLite takes one, runs as it would without it.
+func TestAQueryMayEndInAnOpenComment(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), everyFixtureSource)
+	for _, sql := range []string{"SELECT count(*) FROM payments /* trailing", "SELECT count(*) FROM payments; /* trailing", "SELECT count(*) FROM payments /* open; SELECT 2"} {
+		if got := query(t, env, sql); !strings.Contains(got, "\n3\n") {
+			t.Errorf("%q: %s", sql, got)
+		}
+	}
+}
+
+// TestColumnsNamedAlikeButForCaseAreKept: SQLite tells no case apart in
+// columns' names, so of those a source names alike but for case, the later
+// are named with a number after them; a JSON key with no name is named as a
+// CSV column with none is.
+func TestColumnsNamedAlikeButForCaseAreKept(t *testing.T) {
+	dir := t.TempDir()
+	contents := files(3)
+	contents["context/rules.json"] = `[{"Id": 1, "id": 2, "ID": 3, "id_2": 4, "": 5}]`
+	contents["context/secret.csv"] = "a,A,b\n1,2,3\n"
+	for name, data := range contents {
+		write(t, dir, name, data)
+	}
+	data, _ := json.Marshal(manifest(contents, nil))
+	write(t, dir, "package.json", string(data))
+	env := open(t, dir, everyFixtureSource)
+	for _, want := range []string{
+		"字段：Id INTEGER, id_3 INTEGER, ID_4 INTEGER, id_2 INTEGER, unnamed_4 INTEGER\n",
+		"字段：a INTEGER, A_2 INTEGER, b INTEGER\n",
+	} {
+		if !strings.Contains(env.Sources(), want) {
+			t.Errorf("the sources lack %q:\n%s", want, env.Sources())
+		}
+	}
+	if got := query(t, env, "SELECT Id, id_3, ID_4, id_2, unnamed_4 FROM rules"); !strings.Contains(got, "\n1\t2\t3\t4\t5\n") {
+		t.Errorf("rules: %s", got)
+	}
+}
+
 func TestQuestionsAreReadWithTheirAnswers(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	qs, err := taskpack.Questions(dir, "tasks/dev.jsonl")

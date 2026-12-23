@@ -383,7 +383,11 @@ func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string,
 		return "", errors.New("the statement brings back no rows: a query is a SELECT, WITH or VALUES")
 	}
 	r := &result{maxRows: maxRows, maxBytes: maxBytes}
-	r.b.WriteString(strings.Join(columns, "\t") + "\n")
+	header := make([]string, len(columns))
+	for i, c := range columns {
+		header[i] = flat(c)
+	}
+	r.b.WriteString(strings.Join(header, "\t") + "\n")
 	token := rand.Text()
 	results.Store(token, r)
 	defer results.Delete(token)
@@ -550,17 +554,22 @@ func documentName(path string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
+// cell is a value as a field of a result: on one line, holding no tab.
 func cell(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "NULL"
 	case []byte:
-		return string(x)
+		return flat(string(x))
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(v), "\t", " "), "\n", " ")
+	return flat(fmt.Sprint(v))
 }
+
+// flat is s with its tabs and line breaks written as spaces, so that it
+// stays one field of one line of a result.
+var flat = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace
 
 func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))

@@ -22,11 +22,22 @@ func scan(q string) (statements int, first, parameter string) {
 				i++
 			}
 		case c == '/' && i+1 < len(r) && r[i+1] == '*':
+			from := i
 			i += 2
 			for i+1 < len(r) && !(r[i] == '*' && r[i+1] == '/') {
 				i++
 			}
-			i++ // onto the comment's closing /, or past the end
+			if i+1 >= len(r) {
+				// Never closed, it runs to the query's end, as SQLite reads
+				// it: the first statement's text ends before it, so that
+				// what is written after that text is no comment of its.
+				if statements == 0 {
+					end = from
+				}
+				i = len(r)
+				continue
+			}
+			i++ // onto the comment's closing /
 		case c == '\'' || c == '"' || c == '`' || c == '[':
 			end := c
 			if c == '[' {
