@@ -22,9 +22,13 @@ export function atVersion(path: string, version: number | undefined): string {
 }
 
 /**
- * The panel's path of an object: its ID one path segment, escaped whole, so
- * that slashes, empty and dot segments in it are not taken for path
- * structure and normalized away.
+ * The panel's path of an object: its ID in the query, where any string comes
+ * back exactly as it went in. In the path, ".", ".." and escapes in an ID
+ * would be normalized or decoded into another.
  */
 export const objectPath = (kind: string, id: string, version?: number) =>
-  atVersion(`/kcp/objects/${kind}/${encodeURIComponent(id)}`, version)
+  atVersion(`/kcp/objects/${kind}?${new URLSearchParams({ id })}`, version)
+
+/** The page of an object, opening the revocation of the correction of it, of type. */
+export const revokePath = (kind: string, id: string, correction: string, type: string) =>
+  `${objectPath(kind, id)}&${new URLSearchParams({ revoke: correction, type })}`

@@ -43,8 +43,10 @@ func knowledgeAt(t *testing.T, path string) runtime.Version {
 			semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
 			semantic.AddNode{ID: "N/1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 			semantic.ClassifyNode{Node: "N/1", Concept: "C-merchant"},
-			// An ID URL path normalization would take for another.
+			// IDs a URL path would take for other ones, or for none.
 			semantic.AddNode{ID: "x/../y//z", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+			semantic.AddNode{ID: "..", Domain: "D-pay", Kind: semantic.Entity, Statement: "dots", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+			semantic.AddNode{ID: "N%2F1", Domain: "D-pay", Kind: semantic.Entity, Statement: "escaped", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 			semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit_Hanna"},
 			semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N/1", Stance: semantic.Supports},
 		}})
@@ -98,18 +100,16 @@ func TestTheControlPlaneServesTheKnowledgeDatabaseItIsGiven(t *testing.T) {
 		Trace   *runtime.Trace
 		History []runtime.Change
 	}
-	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/N/1", nil, &d)
+	f.expect(http.StatusOK, "GET", "/api/kcp/object?kind=node&id=N/1", nil, &d)
 	if d.ID != "N/1" || d.Trace == nil || len(d.Trace.Evidence) != 1 || d.Trace.Evidence[0].Field.Version != "v1" || len(d.History) != 1 {
 		t.Errorf("N/1: %+v", d)
 	}
-	var odd struct{ ID string }
-	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/"+url.PathEscape("x/../y//z"), nil, &odd)
-	if odd.ID != "x/../y//z" {
-		t.Errorf("the node whose ID has dot and empty segments: %q", odd.ID)
-	}
-	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/"+url.PathEscape("N/1"), nil, &odd)
-	if odd.ID != "N/1" {
-		t.Errorf("N/1 with its slash escaped: %q", odd.ID)
+	for _, id := range []string{"x/../y//z", "..", "N%2F1", "N/1"} {
+		var odd struct{ ID string }
+		f.expect(http.StatusOK, "GET", "/api/kcp/object?"+url.Values{"kind": {"node"}, "id": {id}}.Encode(), nil, &odd)
+		if odd.ID != id {
+			t.Errorf("the node %q came back as %q", id, odd.ID)
+		}
 	}
 	var diff kcp.Diff
 	f.expect(http.StatusOK, "GET", "/api/kcp/diff?run=R1&limit=5", nil, &diff)
@@ -143,6 +143,7 @@ func TestTheControlPlaneServesTheKnowledgeDatabaseItIsGiven(t *testing.T) {
 		t.Errorf("an empty list is [], not null: %v, %v", runs, corrections)
 	}
 	for _, path := range []string{
+		"/api/kcp/object?kind=node",
 		"/api/kcp/objects?kind=candidate",
 		"/api/kcp/objects?kind=relation_type&domain=D-pay",
 		"/api/kcp/objects?kind=node&version=-2",
@@ -156,9 +157,9 @@ func TestTheControlPlaneServesTheKnowledgeDatabaseItIsGiven(t *testing.T) {
 		f.expect(http.StatusBadRequest, "GET", path, nil, nil)
 	}
 	for _, path := range []string{
-		"/api/kcp/objects/node/N9",
+		"/api/kcp/object?kind=node&id=N9",
 		"/api/kcp/objects?kind=node&index=X9",
-		"/api/kcp/objects/node/N/1?version=99",
+		"/api/kcp/object?kind=node&id=N/1&version=99",
 		"/api/kcp/graph?focus=N9",
 	} {
 		f.expect(http.StatusNotFound, "GET", path, nil, nil)

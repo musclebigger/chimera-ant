@@ -390,10 +390,8 @@ export const kcpApi = {
   scopes: () => request<Record<Kind, Scope[]>>("GET", "/kcp/scopes"),
   objects: ({ kind, version, domain, index, concept, q }: ObjectsQuery) =>
     request<Listing>("GET", `/kcp/objects${query({ kind, version, domain, index, concept, q })}`),
-  object: (kind: Kind, id: string, version?: number) =>
-    // The ID is one segment, escaped whole: slashes, empty and dot
-    // segments in it must not be normalized away.
-    request<Detail>("GET", `/kcp/objects/${kind}/${encodeURIComponent(id)}${query({ version })}`),
+  // The ID goes in the query, where any string comes back exactly.
+  object: (kind: Kind, id: string, version?: number) => request<Detail>("GET", `/kcp/object${query({ kind, id, version })}`),
   diff: (q: DiffQuery) => request<Diff>("GET", `/kcp/diff${query({ ...q })}`),
   graph: (q: GraphQuery) => request<Graph>("GET", `/kcp/graph${query({ ...q })}`),
   runs: () => request<RunRecord[]>("GET", "/kcp/runs"),

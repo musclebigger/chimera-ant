@@ -137,7 +137,7 @@ func (s *server) routes() http.Handler {
 	handle("GET /api/kcp/overview", s.kcpOverview)
 	handle("GET /api/kcp/scopes", s.kcpScopes)
 	handle("GET /api/kcp/objects", s.kcpObjects)
-	handle("GET /api/kcp/objects/{kind}/{id...}", s.kcpObject)
+	handle("GET /api/kcp/object", s.kcpObject)
 	handle("GET /api/kcp/graph", s.kcpGraph)
 	handle("GET /api/kcp/diff", s.kcpDiff)
 	handle("GET /api/kcp/runs", s.kcpRuns)

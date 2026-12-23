@@ -18,7 +18,9 @@ import { atVersion, objectPath, useVersion } from "@/features/kcp/version"
 
 /** An object at the version read, and what it takes to judge it. */
 export function ObjectPage() {
-  const { kind, "*": id = "" } = useParams() as { kind: Kind; "*": string }
+  const { kind } = useParams() as { kind: Kind }
+  const [params] = useSearchParams()
+  const id = params.get("id") ?? ""
   const version = useVersion()
   const detail = useKcpObject(kind, id, version)
   useObserved(kind, id, detail.data?.Version)
@@ -59,10 +61,11 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
       setParams(next, { replace: true })
     }
   }
-  // Who has unfolded the evidence chain, of which version: each once.
+  // Who has unfolded the evidence chain of which object at which version:
+  // each once.
   const investigated = useRef(new Set<string>())
   const investigate = (open: boolean) => {
-    const done = `${person}:${d.Version}`
+    const done = `${person}:${d.Kind}:${d.ID}:${d.Version}`
     if (!open || !person || investigated.current.has(done)) return
     investigated.current.add(done)
     record({ kind: "investigated", target: { kind: d.Kind, id: d.ID, version: d.Version }, context: [{ kind: "trace", id: d.ID, version: d.Version }] })

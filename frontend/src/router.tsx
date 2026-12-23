@@ -38,7 +38,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <GraphPage /> },
           { path: "list", element: <ObjectsPage /> },
-          { path: "objects/:kind/*", element: <ObjectPage /> },
+          { path: "objects/:kind", element: <ObjectPage /> },
           { path: "diff", element: <DiffPage /> },
           { path: "corrections", element: <CorrectionsPage /> },
           { path: "runs", element: <RunsPage /> },

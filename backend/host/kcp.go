@@ -105,7 +105,13 @@ func (s *server) kcpObject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	d, err := p.Object(r.Context(), semantic.ObjectKind(r.PathValue("kind")), r.PathValue("id"), v)
+	// The ID is a query parameter, not a path segment: any string is an ID,
+	// ".", ".." and escapes included, and a path would normalize them.
+	q := r.URL.Query()
+	if q.Get("id") == "" {
+		return fmt.Errorf("%w: an object is named by its kind and id", errInvalid)
+	}
+	d, err := p.Object(r.Context(), semantic.ObjectKind(q.Get("kind")), q.Get("id"), v)
 	if err != nil {
 		return kcpError(err)
 	}

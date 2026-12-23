@@ -144,7 +144,7 @@ data/
 | GET | `/api/kcp/overview` | 语义层现在的样子：语义版本与本体版本、各类对象按状态计数、语义域、开着的未解决项和待复核数、待组织的量、运行与纠正按状态计数 |
 | GET | `/api/kcp/scopes` | 每类对象能按哪些范围筛选：`domain`、`index`、`concept` |
 | GET | `/api/kcp/objects?kind=` | 某类对象，可按 `version`、`domain`、`index`（连同下级索引）、`concept`、`q`（ID 或内容里的词）筛选；范围对这类对象不适用时返回 400 |
-| GET | `/api/kcp/objects/{kind}/{id}` | 一个对象和判断它需要的东西：节点和关系的证据链、局部关系、组织在它下面的对象、证据关联到的对象、索引的组织状态、复核记录、到这个版本为止的变化；可带 `version` |
+| GET | `/api/kcp/object?kind=&id=` | 一个对象（ID 放在查询参数里：任何字符串都是 ID，包括 `.`、`..` 和带转义的，放进路径会被规范化掉）和判断它需要的东西：节点和关系的证据链、局部关系、组织在它下面的对象、证据关联到的对象、索引的组织状态、复核记录、到这个版本为止的变化；可带 `version` |
 | GET | `/api/kcp/graph` | 知识图谱：范围里的节点（按 `domain`、`index`、`concept`），或以 `focus` 节点为中心 `depth` 步（1 到 3，默认 1）之内的节点，连同它们的概念和关系、归并、综合依据；范围和中心不同时给；`limit` 是最多几个节点（默认 300），超出时 `Truncated` 为 true；可带 `version` |
 | GET | `/api/kcp/diff` | Semantic Diff：提案（包括无变化、被拒的）和它实际做出的变化，最新的在前；可按 `run`、`status`、`from`、`until`、`kind`、`object`、`type`、`limit` 筛选 |
 | GET | `/api/kcp/runs` | Semantic Run 的记录 |

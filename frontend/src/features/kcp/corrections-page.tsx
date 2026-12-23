@@ -8,7 +8,7 @@ import { type CorrectionRecord, useKcpCorrections } from "@/features/kcp/api"
 import { correctionStatusLabels, correctionTypeLabels, kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, ObjectLink } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
-import { objectPath } from "@/features/kcp/version"
+import { revokePath } from "@/features/kcp/version"
 
 /**
  * The formal records of people's corrections, latest first, from Knowledge
@@ -67,7 +67,7 @@ function CorrectionCard({ record: c }: { record: CorrectionRecord }) {
         {c.Status === "effective" && c.Type && (
           <Button asChild={!!person} size="sm" variant="outline" disabled={!person} title={!person ? "先在右上角填上你的名字" : undefined}>
             {person ? (
-              <Link to={`${objectPath(c.Target.Kind, c.Target.ID)}?revoke=${encodeURIComponent(c.ID)}&type=${encodeURIComponent(c.Type)}`}>
+              <Link to={revokePath(c.Target.Kind, c.Target.ID, c.ID, c.Type)}>
                 在对象页撤销这次纠正
               </Link>
             ) : (
