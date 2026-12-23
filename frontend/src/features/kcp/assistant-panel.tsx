@@ -111,13 +111,19 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
   const [reviewing, setReviewing] = useState<Proposed>()
   const overview = useKcpOverview()
   const end = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" })
   }, [events.length])
 
+  // Nothing to ask yet: what to ask goes in the box.
   const ask = async () => {
     const question = text.trim()
-    if (!question) return
+    if (!question) {
+      box.current?.focus()
+      return
+    }
+    if (sending || answering) return
     setSending(true)
     try {
       await kcpApi.ask(id, { text: question, context })
@@ -154,12 +160,16 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
       {answering && last && <AnswerStatus key={events.length} turn={last} connected={connected} />}
       <div className="space-y-1.5">
         <Textarea
+          ref={box}
           rows={3}
           value={text}
-          placeholder="问助理……（Ctrl+Enter 发送）"
+          placeholder="问助理……（Enter 发送，Shift+Enter 换行）"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void ask()
+            // Enter while an input method composes picks what it composes.
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            void ask()
           }}
         />
         <div className="flex items-center justify-between gap-2">
@@ -170,8 +180,8 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
               停下
             </Button>
           ) : (
-            <Button size="sm" disabled={!text.trim() || sending} onClick={ask}>
-              <Send className="size-3.5" />
+            <Button size="sm" disabled={sending} onClick={ask}>
+              {sending ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
               问
             </Button>
           )}
