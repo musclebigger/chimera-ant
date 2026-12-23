@@ -42,7 +42,7 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 	if req.Env == nil {
 		return harness.Response{}, harness.ErrNoEnv
 	}
-	if len(req.Tools) > 0 {
+	if len(req.Tools) > 0 || req.ExclusiveTools {
 		return harness.Response{}, fmt.Errorf("codex: %w", harness.ErrToolsUnsupported)
 	}
 	bin, sandbox := h.Bin, h.Sandbox

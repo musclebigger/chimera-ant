@@ -43,6 +43,12 @@ type server struct {
 	// origins are the origins, beside this machine's, a correction is taken
 	// from: those the panel is served from elsewhere.
 	origins []string
+	// knowledgePath is the knowledge database's absolute path, which the
+	// assistant's tools open; assistant keeps its conversations, run as
+	// assistantConfig says.
+	knowledgePath   string
+	assistant       *assistant
+	assistantConfig assistantConfig
 }
 
 // newServer returns the service keeping its data in data and serving
@@ -76,6 +82,12 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 	if knowledge == "" {
 		knowledge = filepath.Join(data, "knowledge.db")
 	}
+	if s.knowledgePath, err = filepath.Abs(knowledge); err != nil {
+		return nil, err
+	}
+	if s.assistant, err = newAssistant(filepath.Join(data, "kcp-assistant")); err != nil {
+		return nil, err
+	}
 	if store, err := knowledgesql.Open(knowledge); err != nil {
 		s.kcpDown = err
 		log.Printf("the knowledge control plane is unavailable, the service runs on without it: %v", err)
@@ -89,7 +101,7 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 // shutdown cancels every test run still going and waits until each has wound
 // down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	err := errors.Join(s.runs.shutdown(ctx), s.trace.Close(ctx))
+	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx))
 	if s.traceClose != nil {
 		err = errors.Join(err, s.traceClose())
 	}
@@ -147,6 +159,13 @@ func (s *server) routes() http.Handler {
 	handle("GET /api/kcp/corrections", s.kcpCorrections)
 	handle("POST /api/kcp/corrections", s.kcpCorrect)
 	handle("GET /api/kcp/contracts", s.kcpContracts)
+
+	handle("GET /api/kcp/assistant", s.assistantStatus)
+	handle("GET /api/kcp/assistant/conversations", s.listConversations)
+	handle("POST /api/kcp/assistant/conversations", s.startConversation)
+	handle("GET /api/kcp/assistant/conversations/{id}/events", s.conversationEvents)
+	handle("POST /api/kcp/assistant/conversations/{id}/questions", s.askAssistant)
+	handle("POST /api/kcp/assistant/conversations/{id}/cancel", s.cancelAssistant)
 	return mux
 }
 
@@ -412,9 +431,9 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusUnsupportedMediaType
 	case errors.Is(err, errOtherOrigin):
 		status = http.StatusForbidden
-	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable):
+	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable), errors.Is(err, errAssistantUnavailable):
 		status = http.StatusServiceUnavailable
-	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errConflicting):
+	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errConflicting), errors.Is(err, errAnswering):
 		status = http.StatusConflict
 	}
 	writeJSON(w, status, body)

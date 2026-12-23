@@ -11,6 +11,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 - `-addr`：监听地址，默认 `127.0.0.1:8787`。
 - `-data`：数据目录，默认是当前目录下的 `data`。
+- `-assistant-credential`、`-assistant-model`：语义面板助理运行用的凭证（`credentials.json` 里的名字）和模型，见下文"语义面板助理"。不给就没有助理，面板其余照常。
 - `-origin`：除本机（`localhost` 和回环地址）之外，语义面板从哪个来源提交的纠正也接受，比如 `https://panel.example`；可以写多次。
 - `-knowledge`：Knowledge Control Plane 观测的知识库（Knowledge Runtime 的 SQLite 数据库），默认是数据目录下的 `knowledge.db`，没有就建一个空的。可以指向别处的库，比如一次运行留下的 `knowledge.db`。
 
@@ -25,7 +26,8 @@ data/
 ├── assemblies/<id>.json   每个组装一个文件
 ├── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
 ├── trace.db               人类行为事件，见下文"人类行为记录"
-└── knowledge.db           知识库（不用 -knowledge 另指时），见下文"语义面板"
+├── knowledge.db           知识库（不用 -knowledge 另指时），见下文"语义面板"
+└── kcp-assistant/<id>/    语义面板助理的每段对话：conversation.json、events.jsonl、agent 自己的会话（home/）和空的工作目录（work/）
 ```
 
 `credentials.json` 的格式如下。每次使用时都会重新读取，修改后不需要重启：
@@ -150,6 +152,12 @@ data/
 | GET | `/api/kcp/diff` | Semantic Diff：提案（包括无变化、被拒的）和它实际做出的变化，最新的在前；可按 `run`、`status`、`from`、`until`、`kind`、`object`、`type`、`limit` 筛选 |
 | GET | `/api/kcp/runs` | Semantic Run 的记录 |
 | GET | `/api/kcp/corrections` | 人工纠正的正式记录，可按 `run`、`status` 筛选 |
+| GET | `/api/kcp/assistant` | 助理能不能用、为什么不能用、用的模型 |
+| GET | `/api/kcp/assistant/conversations?person=` | 某人的对话，最新的在前 |
+| POST | `/api/kcp/assistant/conversations` | 开始一段对话，请求体 `{"person"}` |
+| POST | `/api/kcp/assistant/conversations/{id}/questions` | 问一个问题，请求体 `{"text", "context"}`，立即返回 202；同一段对话一次只答一个问题，正在答时返回 409 |
+| POST | `/api/kcp/assistant/conversations/{id}/cancel` | 停下正在答的问题 |
+| GET | `/api/kcp/assistant/conversations/{id}/events` | 对话里发生的一切（SSE）：先回放全部，再实时推送 |
 | GET | `/api/kcp/contracts` | 每种纠正能用的操作（带全部字段的空白模板）和能作废的对象种类 |
 | POST | `/api/kcp/corrections` | 提交一次纠正，见下文"语义面板" |
 
@@ -232,6 +240,12 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 
 `knowledge.db` 打不开时服务照常启动，只是语义面板不可用：`/api/kcp/...` 返回 503 并写明原因。
 
+### 语义面板助理
+
+助理是专门为面板前的人服务的 agent：人基于图谱问问题，就像问一个同事。它不属于任何组装，和 factory 隔离：服务自己用 Claude Code（经 API 接入 `-assistant-credential` 的端点和 `-assistant-model` 的模型，不用订阅）运行它。它能做的就是人在面板上能做的：只给它面板的工具（`oversight/kcp/tools`，由服务自己的可执行文件以 `kcp-tools -knowledge <知识库>` 启动的 MCP 服务），不给它执行命令、读写文件这些自带工具（harness 的 `ExclusiveTools`）。它读语义层、拟纠正；拟好的纠正作为提议交给人，人在纠正对话框里检查、提交才生效，经助理提议的纠正在人类行为记录里带上这段对话的 ID。
+
+问题带着人在面板上看的东西（读的版本、图谱的中心或范围、选中的对象）。每段对话属于一个人，问答和 agent 的会话都保存在数据目录里，服务重启后接着用；同一段对话一次只答一个问题。开始对话、提问、停下和纠正一样，只接受 JSON 和受信任的来源。
+
 ### 错误
 
 错误统一返回 `{"error": "..."}`：
@@ -242,7 +256,7 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 | 404 | 找不到 |
 | 403 | 纠正来自别的来源 |
 | 415 | 纠正不是 JSON |
-| 409 | 修改或重复发布已发布的组装；删除有测试运行正在进行的组装；取消已结束的测试运行；删除还在运行的测试运行；纠正用了另一个纠正的幂等键 |
+| 409 | 修改或重复发布已发布的组装；删除有测试运行正在进行的组装；取消已结束的测试运行；删除还在运行的测试运行；纠正用了另一个纠正的幂等键；助理还在答上一个问题 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |
 
 ## 测试

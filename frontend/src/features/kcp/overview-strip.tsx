@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
  * left open is the Semantic Agents' to handle beside the main line; nothing in
  * it waits for a person.
  */
-export function OverviewStrip({ onPick }: { onPick: (activity: Activity) => void }) {
+export function OverviewStrip({ onPick }: { onPick: (part: Activity) => void }) {
   const overview = useKcpOverview()
   if (overview.isPending) return <Skeleton className="h-16 w-full" />
   if (overview.isError) return null

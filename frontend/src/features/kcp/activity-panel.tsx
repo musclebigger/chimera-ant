@@ -13,8 +13,15 @@ import { usePerson } from "@/features/kcp/person"
 import { touched } from "@/features/kcp/graph-elements"
 import { CorrectionEntry, ProposalEntry, RunEntry } from "@/features/kcp/records"
 
-/** The side panel's parts when nothing is selected. */
+/** The side panel's parts: what happens to the layer, and those the page adds before them. */
 export type Activity = "changes" | "corrections" | "runs" | "open"
+
+/** A part the page adds to the side panel, before the activity. */
+export interface Part {
+  value: string
+  label: string
+  content: ReactNode
+}
 
 const pageSize = 30
 
@@ -28,10 +35,12 @@ export function ActivityPanel({
   tab,
   onTab,
   onHighlight,
+  before = [],
 }: {
-  tab: Activity
-  onTab: (tab: Activity) => void
+  tab: string
+  onTab: (tab: string) => void
   onHighlight: (keys: string[]) => void
+  before?: Part[]
 }) {
   const [picked, setPicked] = useState<string>()
   const [run, setRun] = useState<string>()
@@ -42,13 +51,23 @@ export function ActivityPanel({
   }
 
   return (
-    <Tabs value={tab} onValueChange={(t) => onTab(t as Activity)} className="gap-3">
+    <Tabs value={tab} onValueChange={onTab} className="gap-3">
       <TabsList className="w-full">
+        {before.map((p) => (
+          <TabsTrigger key={p.value} value={p.value}>
+            {p.label}
+          </TabsTrigger>
+        ))}
         <TabsTrigger value="changes">变更</TabsTrigger>
         <TabsTrigger value="corrections">纠正</TabsTrigger>
         <TabsTrigger value="runs">运行</TabsTrigger>
         <TabsTrigger value="open">待处理</TabsTrigger>
       </TabsList>
+      {before.map((p) => (
+        <TabsContent key={p.value} value={p.value}>
+          {p.content}
+        </TabsContent>
+      ))}
       <TabsContent value="changes">
         <Changes run={run} onRun={setRun} picked={picked} pick={pick} />
       </TabsContent>

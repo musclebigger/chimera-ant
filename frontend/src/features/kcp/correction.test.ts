@@ -91,5 +91,6 @@ describe("correctionEvent", () => {
       reason: "keep them apart",
       result: { kind: "correction", id: "CR-9", version: 8 },
     })
+    expect(correctionEvent(c, r, "conv-1").context).toEqual([{ kind: "assistant-conversation", id: "conv-1" }])
   })
 })

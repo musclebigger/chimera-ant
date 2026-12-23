@@ -85,6 +85,10 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		// keep their usual permissions.
 		args = append(args, "--mcp-config", req.Env.Path("mcp.json"), "--strict-mcp-config", "--allowedTools", strings.Join(allowed, ","))
 	}
+	if req.ExclusiveTools {
+		// No built-in tool at all: only the servers above.
+		args = append(args, "--tools", "")
+	}
 	for _, d := range req.Dirs {
 		// Claude Code's file tools stay inside the working directory and the
 		// directories added here.

@@ -40,6 +40,11 @@ type Request struct {
 	// such as the query interface an external test task brings. A harness that
 	// cannot give its agent tools fails a request that has some, permanently.
 	Tools []Tool
+	// ExclusiveTools gives the agent Tools alone, none of its own (running
+	// commands, reading and writing files), for an agent meant to do only
+	// what the tools let it. A harness that cannot take its agent's own
+	// tools away fails such a request, permanently, rather than run with them.
+	ExclusiveTools bool
 	// Conversation says whether the run's conversation is kept for a later
 	// run to continue. The zero value discards it.
 	Conversation Conversation

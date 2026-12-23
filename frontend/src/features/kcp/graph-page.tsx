@@ -1,4 +1,4 @@
-import { Crosshair, ExternalLink, Search, Undo2, X } from "lucide-react"
+import { Bot, Crosshair, ExternalLink, Search, Undo2, X } from "lucide-react"
 import { useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { type Item, type Kind, useKcpDiff, useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
-import { type Activity, ActivityPanel } from "@/features/kcp/activity-panel"
+import { ActivityPanel } from "@/features/kcp/activity-panel"
+import { AssistantPanel } from "@/features/kcp/assistant-panel"
 import { GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
 import { OverviewStrip } from "@/features/kcp/overview-strip"
@@ -50,7 +51,9 @@ export function GraphPage() {
   // it is refreshed.
   const [selectedKey, setSelectedKey] = useState<string>()
   const selected = graph.data?.Vertices.find((v) => v.Key === selectedKey)
-  const [activity, setActivity] = useState<Activity>("changes")
+  // The side panel's part shown: the selected vertex's details, the
+  // assistant, or what happens to the layer.
+  const [side, setSide] = useState<string>("assistant")
   const [highlight, setHighlight] = useState<string[]>([])
 
   const go = (next: Record<string, string | undefined>) => {
@@ -67,7 +70,7 @@ export function GraphPage() {
 
   return (
     <div className="space-y-3">
-      {version === undefined && <OverviewStrip onPick={setActivity} />}
+      {version === undefined && <OverviewStrip onPick={setSide} />}
       <div className="flex flex-wrap items-center gap-2">
         {focus ? (
           <>
@@ -111,7 +114,11 @@ export function GraphPage() {
                 graph={graph.data}
                 focus={focus ? `node:${focus}` : undefined}
                 highlight={highlight}
-                onSelect={(v) => setSelectedKey(v?.Key)}
+                onSelect={(v) => {
+                  setSelectedKey(v?.Key)
+                  if (v) setSide("detail")
+                  else if (side === "detail") setSide("assistant")
+                }}
                 className={cn("h-[40rem]", graph.isPlaceholderData && "opacity-60")}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -131,18 +138,51 @@ export function GraphPage() {
         </div>
         <Card className="h-fit max-h-[52rem] overflow-y-auto">
           <CardContent className="py-4">
-            {selected ? (
-              <VertexPanel
-                vertex={selected}
-                version={version}
-                onClose={() => setSelectedKey(undefined)}
-                onFocus={(id) => go({ focus: id })}
-                onConcept={(id) => go({ concept: id })}
-                onHighlight={setHighlight}
-              />
-            ) : (
-              <ActivityPanel tab={activity} onTab={setActivity} onHighlight={setHighlight} />
-            )}
+            <ActivityPanel
+              tab={side === "detail" && !selected ? "assistant" : side}
+              onTab={setSide}
+              onHighlight={setHighlight}
+              before={[
+                ...(selected
+                  ? [
+                      {
+                        value: "detail",
+                        label: "详情",
+                        content: (
+                          <VertexPanel
+                            vertex={selected}
+                            version={version}
+                            onClose={() => {
+                              setSelectedKey(undefined)
+                              setSide("assistant")
+                            }}
+                            onAsk={() => setSide("assistant")}
+                            onFocus={(id) => go({ focus: id })}
+                            onConcept={(id) => go({ concept: id })}
+                            onHighlight={setHighlight}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
+                {
+                  value: "assistant",
+                  label: "助理",
+                  content: (
+                    <AssistantPanel
+                      context={{
+                        version,
+                        focus,
+                        domain: params.get("domain") ?? undefined,
+                        index: params.get("index") ?? undefined,
+                        concept: params.get("concept") ?? undefined,
+                        selected: selected ? { kind: selected.Kind, id: selected.ID } : undefined,
+                      }}
+                    />
+                  ),
+                },
+              ]}
+            />
           </CardContent>
         </Card>
       </div>
@@ -218,6 +258,7 @@ function VertexPanel({
   vertex: v,
   version,
   onClose,
+  onAsk,
   onFocus,
   onConcept,
   onHighlight,
@@ -225,6 +266,7 @@ function VertexPanel({
   vertex: Vertex
   version?: number
   onClose: () => void
+  onAsk: () => void
   onFocus: (id: string) => void
   onConcept: (id: string) => void
   onHighlight: (keys: string[]) => void
@@ -254,6 +296,10 @@ function VertexPanel({
             <ExternalLink className="size-4" />
             {v.Kind === "node" ? "打开详情与证据链，在那里纠正" : "打开详情，在那里纠正"}
           </Link>
+        </Button>
+        <Button size="sm" variant="outline" onClick={onAsk}>
+          <Bot className="size-4" />
+          问助理关于它
         </Button>
         {v.Kind === "node" ? (
           <Button size="sm" variant="outline" onClick={() => onFocus(v.ID)}>

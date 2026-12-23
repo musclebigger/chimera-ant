@@ -202,3 +202,24 @@ func TestMalformedToolsFail(t *testing.T) {
 		}
 	}
 }
+
+// TestExclusiveToolsTakeTheAgentsOwnAway: a run given its tools exclusively
+// has none of Claude Code's built-in tools; one without keeps them.
+func TestExclusiveToolsTakeTheAgentsOwnAway(t *testing.T) {
+	for _, exclusive := range []bool{true, false} {
+		env := &envtest.Env{Stdout: []byte(`{"type":"result","result":"ok"}`)}
+		_, err := Harness{Model: "m"}.Run(context.Background(), harness.Request{
+			Env: env, Tools: []harness.Tool{{Name: "kcp", Command: "/bin/kcp"}}, ExclusiveTools: exclusive,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := envtest.Values(env.Calls[0].Args, "--tools")
+		if exclusive && !slices.Equal(got, []string{""}) {
+			t.Errorf("exclusive: --tools %q, want none of the built-in tools", got)
+		}
+		if !exclusive && got != nil {
+			t.Errorf("not exclusive: --tools %q", got)
+		}
+	}
+}

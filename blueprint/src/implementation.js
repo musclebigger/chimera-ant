@@ -269,6 +269,7 @@ const objectProgress = {
     ['纠正', [
       ['驳回错误归并、补充规则', 'done', '#12 的纠正入口经 Runtime.Correct 提交（#13）：类型、可用操作和可作废的对象来自纠正契约，基于打开时的当前版本，冲突按记录拒绝；可撤销已生效的纠正'],
       ['只管语义，不管任务', 'done', '面板只读语义层与 Semantic Run 记录，不派发、不推进、不结束任何任务（#12）'],
+      ['为人服务的助理', 'partial', '#12：factory 之外由 host 运行的 Claude Code，只有面板的工具（oversight/kcp/tools，MCP），人基于图谱提问，助理拟纠正交人检查后提交；提示词 oversight/kcp/tools/assistant.md 待真模型验证'],
     ]],
   ],
   57: [

@@ -65,14 +65,16 @@ export function keyFor(keyed: Keyed, content: string, fresh: () => string): Keye
 /**
  * The behavior trace's event of the correction c, on record as request r:
  * keyed by the correction, so that a receipt coming back again records
- * nothing twice, and pointing at its formal record.
+ * nothing twice, and pointing at its formal record; with the conversation
+ * whose assistant proposed it in view, if one did.
  */
-export function correctionEvent(c: Correction, r: ChangeRequest): Done {
+export function correctionEvent(c: Correction, r: ChangeRequest, assistedBy?: string): Done {
   const kind = feedback(c.Type, c.Revokes, c.Ops)
   return {
     id: `${kind}:${r.ID}`,
     kind,
     target: { kind: c.Target.Kind, id: c.Target.ID, version: c.Base },
+    ...(assistedBy ? { context: [{ kind: "assistant-conversation", id: assistedBy }] } : {}),
     reason: c.Reason,
     result: { kind: "correction", id: r.ID, version: r.Version },
   }

@@ -354,6 +354,35 @@ export interface GraphQuery {
   limit?: number
 }
 
+/** Whether the panel's assistant can answer, and if not why; the model it runs on. */
+export interface AssistantStatus {
+  available: boolean
+  reason?: string
+  model?: string
+}
+
+/** A conversation with the panel's assistant, as it is listed. */
+export interface Conversation {
+  id: string
+  person: string
+  created: string
+  questions: number
+  answering: boolean
+}
+
+/** A question to the assistant, with what the person had in view. */
+export interface Question {
+  text: string
+  context: {
+    version?: number
+    focus?: string
+    domain?: string
+    index?: string
+    concept?: string
+    selected?: { kind: string; id: string }
+  }
+}
+
 export interface ObjectsQuery {
   kind: Kind
   version?: number
@@ -399,6 +428,13 @@ export const kcpApi = {
   contracts: () => request<Record<string, Contract>>("GET", "/kcp/contracts"),
   correct: (c: Correction) => request<Receipt>("POST", "/kcp/corrections", c),
   record: (e: TraceEvent) => request<void>("POST", "/trace/events", e),
+  assistant: () => request<AssistantStatus>("GET", "/kcp/assistant"),
+  conversations: (person: string) => request<Conversation[]>("GET", `/kcp/assistant/conversations${query({ person })}`),
+  startConversation: (person: string) => request<Conversation>("POST", "/kcp/assistant/conversations", { person }),
+  ask: (id: string, q: Question) => request<{ question: number }>("POST", `/kcp/assistant/conversations/${encodeURIComponent(id)}/questions`, q),
+  stopAnswer: (id: string) => request<void>("POST", `/kcp/assistant/conversations/${encodeURIComponent(id)}/cancel`, {}),
+  /** The URL of a conversation's event stream: everything said and done in it, then each new event. */
+  conversationEventsURL: (id: string) => `/api/kcp/assistant/conversations/${encodeURIComponent(id)}/events`,
 }
 
 // What is read at the latest version is read again every few seconds, so a
@@ -444,6 +480,9 @@ export const useKcpGraph = (q: GraphQuery, enabled = true) =>
     placeholderData: keepPreviousData,
     enabled,
   })
+export const useKcpAssistant = () => useQuery({ queryKey: ["kcp", "assistant"], queryFn: kcpApi.assistant, staleTime: 30_000 })
+export const useConversations = (person: string) =>
+  useQuery({ queryKey: ["kcp", "assistant", "conversations", person], queryFn: () => kcpApi.conversations(person), enabled: !!person })
 export const useKcpRuns = () => useQuery({ queryKey: ["kcp", "runs"], queryFn: kcpApi.runs, refetchInterval: live })
 export const useKcpCorrections = () =>
   useQuery({ queryKey: ["kcp", "corrections"], queryFn: kcpApi.corrections, refetchInterval: live })

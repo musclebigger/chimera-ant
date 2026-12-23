@@ -58,8 +58,9 @@ func knowledgeAt(t *testing.T, path string) runtime.Version {
 }
 
 // kcpFixture serves Knowledge Control Plane over a knowledge database kept
-// apart from the service's data, trusting the origins given beside loopback.
-func kcpFixture(t *testing.T, origins ...string) (*fixture, runtime.Version) {
+// apart from the service's data, the service set up further as each of with
+// says.
+func kcpFixture(t *testing.T, with ...func(*server)) (*fixture, runtime.Version) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "knowledge.db")
 	organized := knowledgeAt(t, path)
@@ -68,7 +69,9 @@ func kcpFixture(t *testing.T, origins ...string) (*fixture, runtime.Version) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.origins = origins
+	for _, w := range with {
+		w(s)
+	}
 	shutDown(t, s)
 	srv := httptest.NewServer(s.routes())
 	t.Cleanup(srv.Close)
@@ -235,7 +238,7 @@ func TestTheServiceRunsOnWithoutItsKnowledgeDatabase(t *testing.T) {
 // so that another site cannot make a browser submit one in a person's name,
 // even by pointing a name of its own at this service (DNS rebinding).
 func TestACorrectionComesFromThePanelOnly(t *testing.T) {
-	f, organized := kcpFixture(t, "https://panel.example")
+	f, organized := kcpFixture(t, func(s *server) { s.origins = []string{"https://panel.example"} })
 	send := func(key, contentType, origin, host string) int {
 		t.Helper()
 		body := fmt.Sprintf(`{"Person":"auditor","Key":%q,"Type":"verification","Target":{"Kind":"node","ID":"N/1"},"Base":%d,"Reason":"r",`+

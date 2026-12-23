@@ -1,8 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
-import { kcpApi } from "@/features/kcp/api"
+import { type Correction, kcpApi } from "@/features/kcp/api"
 import { correctionEvent } from "@/features/kcp/correction"
 import { record } from "@/features/kcp/trace"
+
+/** A correction to submit, and the assistant conversation that proposed it, if one did. */
+export interface Submitted {
+  correction: Correction
+  assistedBy?: string
+}
 
 /**
  * Submits a correction. Whatever came of it, what is read of the layer is
@@ -12,8 +18,8 @@ import { record } from "@/features/kcp/trace"
 export function useKcpCorrect() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: kcpApi.correct,
-    onSuccess: (receipt, correction) => record(correction.Person, correctionEvent(correction, receipt.Request)),
+    mutationFn: ({ correction }: Submitted) => kcpApi.correct(correction),
+    onSuccess: (receipt, { correction, assistedBy }) => record(correction.Person, correctionEvent(correction, receipt.Request, assistedBy)),
     onSettled: () => client.invalidateQueries({ queryKey: ["kcp"] }),
   })
 }

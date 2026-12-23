@@ -36,16 +36,20 @@ interface Draft {
 export function CorrectionDialog({
   target: given,
   base: seen,
-  revokes = "",
+  revokes: initialRevokes = "",
   type: initialType,
+  draft,
   onClose,
 }: {
   target?: Ref
   base: number
   revokes?: string
   type?: string
+  /** A correction drafted for the person, by the assistant of conversation assistedBy: filled in, to review. */
+  draft?: { type: string; ops: LoggedOp[]; reason: string; evidence: string[]; revokes?: string; assistedBy: string }
   onClose: () => void
 }) {
+  const revokes = draft?.revokes ?? initialRevokes
   const person = usePerson()
   const contracts = useKcpContracts()
   const correct = useKcpCorrect()
@@ -55,10 +59,10 @@ export function CorrectionDialog({
   const [named, setNamed] = useState<Ref>(given ?? { Kind: "rule", ID: "" })
   // An ID is exactly what it is, spaces and all: "N1 " is not "N1".
   const target: Ref = named
-  const [type, setType] = useState(newRule ? "rule" : (initialType ?? ""))
-  const [drafts, setDrafts] = useState<Draft[]>([])
-  const [reason, setReason] = useState("")
-  const [evidence, setEvidence] = useState("")
+  const [type, setType] = useState(draft?.type ?? (newRule ? "rule" : (initialType ?? "")))
+  const [drafts, setDrafts] = useState<Draft[]>(() => (draft?.ops ?? []).map((o) => ({ verb: o.Verb, text: JSON.stringify(o.Op, null, 2) })))
+  const [reason, setReason] = useState(draft?.reason ?? "")
+  const [evidence, setEvidence] = useState((draft?.evidence ?? []).join("\n"))
 
   const contract = contracts.data?.[type]
   const blank = (verb: string): Draft => {
@@ -89,7 +93,7 @@ export function CorrectionDialog({
     const next = keyFor(keyed, JSON.stringify(content), newID)
     setKeyed(next)
     correct.mutate(
-      { ...content, Key: next.key },
+      { correction: { ...content, Key: next.key }, assistedBy: draft?.assistedBy },
       {
         onSuccess: (receipt) => {
           const r = receipt.Request
@@ -121,6 +125,7 @@ export function CorrectionDialog({
             )}
           </DialogTitle>
           <DialogDescription>
+            {draft && <span className="font-medium text-amber-700">这是助理拟的提议，检查、修改后由你提交。 </span>}
             基于版本 v{base} 提交，同步生效，不经审批；受影响的对象由 Semantic Agents 旁路复核。之后对象被改过，按冲突拒绝，不覆盖后来的变更。
             {revokes && (
               <>
