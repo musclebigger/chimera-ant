@@ -9,6 +9,7 @@ use (
 	./components/permission
 	./components/prompt
 	./components/workspace
+	./entry
 	./host
 	./knowledge
 	./oversight
@@ -18,6 +19,7 @@ use (
 // build, Go resolves those requirements too, so they point here.
 replace (
 	collaboration v0.0.0 => ./components/collaboration
+	entry v0.0.0 => ./entry
 	factory v0.0.0 => ./components/factory
 	harness v0.0.0 => ./components/harness
 	knowledge v0.0.0 => ./knowledge
