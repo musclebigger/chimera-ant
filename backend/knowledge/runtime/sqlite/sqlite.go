@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 CREATE TABLE IF NOT EXISTS node_sources (
 	node TEXT NOT NULL REFERENCES nodes(id), work TEXT NOT NULL, candidate TEXT NOT NULL,
 	PRIMARY KEY (node, work, candidate), FOREIGN KEY (work, candidate) REFERENCES candidates(work, id));
+CREATE INDEX IF NOT EXISTS node_sources_by_candidate ON node_sources (work, candidate);
 CREATE TABLE IF NOT EXISTS node_derivations (
 	node TEXT NOT NULL REFERENCES nodes(id), source TEXT NOT NULL REFERENCES nodes(id), PRIMARY KEY (node, source));
 CREATE TABLE IF NOT EXISTS relations (
@@ -105,6 +106,13 @@ CREATE TABLE IF NOT EXISTS index_concepts (
 	idx TEXT NOT NULL REFERENCES indexes(id), concept TEXT NOT NULL REFERENCES concepts(id), PRIMARY KEY (idx, concept));
 CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_generations (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS backlog (
+	kind TEXT NOT NULL, ref TEXT NOT NULL, work TEXT NOT NULL, candidate TEXT NOT NULL, causes TEXT NOT NULL, state TEXT NOT NULL,
+	run TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, ref));
+CREATE INDEX IF NOT EXISTS backlog_by_candidate ON backlog (work, candidate);
+CREATE INDEX IF NOT EXISTS backlog_by_run ON backlog (run, state);
+CREATE TABLE IF NOT EXISTS bypassing (
+	id INTEGER PRIMARY KEY CHECK (id = 1), running TEXT NOT NULL, runs INTEGER NOT NULL, last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS builds (evaluation TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, state TEXT NOT NULL, started INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unresolved (
@@ -128,7 +136,7 @@ CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 var guards = func() string {
 	var b strings.Builder
 	for _, t := range []string{"works", "candidates", "domains", "concepts", "relation_types", "nodes",
-		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "run_generations", "runs", "builds", "change_requests", "changes"} {
+		"node_sources", "node_derivations", "relations", "evidence", "evidence_links", "data_sources", "rechecks", "indexes", "unresolved", "rules", "run_generations", "runs", "builds", "backlog", "bypassing", "change_requests", "changes"} {
 		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s_never_deleted BEFORE DELETE ON %s BEGIN SELECT RAISE(ABORT, '%s are never deleted'); END;\n", t, t, t)
 	}
 	for _, t := range []string{"works", "candidates", "node_sources", "node_derivations", "change_requests", "changes"} {
@@ -822,6 +830,142 @@ func (t *txn) KeepBuild(b runner.Build) error {
 // WorksFor implements runtime.Reader.
 func (t *txn) WorksFor(task string) ([]*production.Work, error) {
 	return each(t, t.Work, "SELECT id FROM works WHERE task = ?", task)
+}
+
+// WaitingCandidates implements runtime.Reader.
+func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := t.q.QueryContext(t.ctx, `SELECT c.work, c.id FROM candidates c JOIN works w ON w.id = c.work
+		WHERE (NOT EXISTS (SELECT 1 FROM node_sources s WHERE s.work = c.work AND s.candidate = c.id)
+			AND NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state != 'waiting')
+			OR EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state = 'waiting'))
+		AND NOT EXISTS (SELECT 1 FROM builds f, json_each(CAST(f.body AS TEXT), '$.Tasks') t WHERE t.value = w.task AND f.state != 'ready')
+		ORDER BY c.rowid LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []semantic.Source
+	for rows.Next() {
+		var s semantic.Source
+		if err := rows.Scan(&s.Work, &s.Candidate); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// WaitingRechecks implements runtime.Reader.
+func (t *txn) WaitingRechecks(limit int) ([]runtime.BacklogEntry, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	// A recheck waits if it is open and no run took it up since it last
+	// changed, or if a run took it and put it back, whatever came of it.
+	rows, err := t.q.QueryContext(t.ctx, `WITH put AS (
+		SELECT r.rowid AS n, r.id, r.state, EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = r.id AND b.state = 'waiting') AS back
+		FROM rechecks r), waiting AS (
+		SELECT n, id, state, back, COALESCE((SELECT MAX(c.version) FROM changes c WHERE c.kind = 'recheck' AND c.object = p.id), 0) AS at
+		FROM put p WHERE p.state = 'open' OR p.back)
+		SELECT id, at FROM waiting w WHERE w.back OR NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'recheck' AND b.ref = w.id
+			AND (b.state = 'processing' OR b.state = 'processed' AND b.at >= w.at))
+		ORDER BY w.n LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.BacklogEntry
+	for rows.Next() {
+		e := runtime.BacklogEntry{Kind: runtime.BacklogRecheck}
+		if err := rows.Scan(&e.Ref, &e.At); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Claimed implements runtime.Reader.
+func (t *txn) Claimed(run string) ([]runtime.BacklogEntry, error) {
+	return t.backlog("WHERE run = ? AND state = 'processing' ORDER BY rowid", run)
+}
+
+// BacklogEntry implements runtime.Reader.
+func (t *txn) BacklogEntry(kind, ref string) (runtime.BacklogEntry, bool, error) {
+	found, err := t.backlog("WHERE kind = ? AND ref = ?", kind, ref)
+	if err != nil || len(found) == 0 {
+		return runtime.BacklogEntry{}, false, err
+	}
+	return found[0], true, nil
+}
+
+// WaitingLeft implements runtime.Reader.
+func (t *txn) WaitingLeft(limit int) ([]runtime.BacklogEntry, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	return t.backlog("WHERE kind IN ('left', 'whole') AND state = 'waiting' ORDER BY rowid LIMIT ?", limit)
+}
+
+// backlog returns the entries of the backlog where says.
+func (t *txn) backlog(where string, args ...any) ([]runtime.BacklogEntry, error) {
+	rows, err := t.q.QueryContext(t.ctx, "SELECT kind, ref, work, candidate, causes, state, run, at FROM backlog "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.BacklogEntry
+	for rows.Next() {
+		var e runtime.BacklogEntry
+		var causes string
+		if err := rows.Scan(&e.Kind, &e.Ref, &e.Candidate.Work, &e.Candidate.Candidate, &causes, &e.State, &e.Run, &e.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(causes), &e.Causes); err != nil {
+			return nil, fmt.Errorf("sqlite: backlog %s %s: %w", e.Kind, e.Ref, err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Bypassing implements runtime.Reader.
+func (t *txn) Bypassing() (runtime.Bypassing, error) {
+	var b runtime.Bypassing
+	var last int64
+	err := t.q.QueryRowContext(t.ctx, "SELECT running, runs, last FROM bypassing WHERE id = 1").Scan(&b.Running, &b.Runs, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, nil
+	}
+	if last != 0 {
+		b.Last = time.Unix(0, last).UTC()
+	}
+	return b, err
+}
+
+// KeepBacklog implements runtime.Tx.
+func (t *txn) KeepBacklog(e runtime.BacklogEntry) error {
+	causes, err := json.Marshal(e.Causes)
+	if err != nil {
+		return err
+	}
+	// Left again, a task is to be done for the causes it is left with now.
+	return t.exec(`INSERT INTO backlog (kind, ref, work, candidate, causes, state, run, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (kind, ref) DO UPDATE SET causes = excluded.causes, state = excluded.state, run = excluded.run, at = excluded.at`,
+		e.Kind, e.Ref, e.Candidate.Work, e.Candidate.Candidate, causes, e.State, e.Run, e.At)
+}
+
+// SetBypassing implements runtime.Tx.
+func (t *txn) SetBypassing(b runtime.Bypassing) error {
+	var last int64
+	if !b.Last.IsZero() {
+		last = b.Last.UnixNano()
+	}
+	return t.exec(`INSERT INTO bypassing (id, running, runs, last) VALUES (1, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET running = excluded.running, runs = excluded.runs, last = excluded.last`, b.Running, b.Runs, last)
 }
 
 // NextGeneration implements runtime.Tx.

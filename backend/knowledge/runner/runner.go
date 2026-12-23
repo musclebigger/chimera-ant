@@ -25,6 +25,13 @@ type Runner struct {
 
 	mu     sync.Mutex
 	active map[string]bool // runs going on in this Runner
+	// looking is whether a Bypass of this Runner looks at the backlog;
+	// asked counts the claims of the backlog any asked for, not yet
+	// answered; answered is closed once none is.
+	looking  bool
+	askers   []*Bypass // those that asked to look as one looked
+	asked    int
+	answered chan struct{}
 }
 
 // DefaultCallTimeout is the CallTimeout of a Runner that sets none.
@@ -56,7 +63,9 @@ func (rn *Runner) now() time.Time {
 //
 // Start fails only when the run cannot be started, or its record cannot be
 // kept, which leaves the kept record behind the run: the run returned with
-// such an error stands as it is in memory, not as it is kept.
+// such an error stands as it is in memory, not as it is kept. An ID of
+// Bypass's, as BypassRunID names them, is refused with an error that wraps
+// ErrReservedID.
 //
 // Start returns in finite time whatever Knowledge Runtime does: within the
 // budget's Duration for the run, then at most two calls' CallTimeout to find
@@ -67,8 +76,12 @@ func (rn *Runner) Start(ctx context.Context, id string, first Scope) (*Run, erro
 }
 
 // Resume starts the run with id to take up what the ended run previous had
-// yet to do when it was forced to stop.
+// yet to do when it was forced to stop; an ID of Bypass's is refused as by
+// Start.
 func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error) {
+	if bypassRun(id) {
+		return nil, fmt.Errorf("runner: run %s: %w", id, ErrReservedID)
+	}
 	if rn.Knowledge == nil {
 		return nil, errors.New("runner: Knowledge is required")
 	}
@@ -87,6 +100,9 @@ func (rn *Runner) Resume(ctx context.Context, id, previous string) (*Run, error)
 }
 
 func (rn *Runner) start(ctx context.Context, id, previous string, first Scope) (*Run, error) {
+	if bypassRun(id) {
+		return nil, fmt.Errorf("runner: run %s: %w", id, ErrReservedID)
+	}
 	if !rn.claim(id) {
 		return nil, fmt.Errorf("runner: run %s: %w", id, ErrActive)
 	}
@@ -265,10 +281,10 @@ func (rn *Runner) takeUp(ctx context.Context, id string) (*Run, bool, error) {
 	return run, true, nil
 }
 
-// fenceOff ends the run with id, claimed and found not kept, as cancelled,
-// over first, at a generation of its own: a record of it that a cancelled
-// start may yet write, late, is stale. It returns the run as kept.
-func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, detail string) (*Run, error) {
+// fenceOff ends the run with id, claimed and found not kept, forced for
+// reason, over first, at a generation of its own: a record of it that a start
+// cut short may yet write, late, is stale. It returns the run as kept.
+func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, reason Reason, detail string) (*Run, error) {
 	version, err := bounded(ctx, rn.callTimeout(), rn.Knowledge.Version)
 	if err != nil {
 		return nil, fmt.Errorf("runner: read the semantic version: %w", err)
@@ -282,7 +298,7 @@ func (rn *Runner) fenceOff(ctx context.Context, id string, first Scope, detail s
 		return nil, fmt.Errorf("runner: begin run %s: %w", id, err)
 	}
 	run.fence(gen)
-	return rn.interrupt(ctx, run, Usage{}, Cancelled, detail)
+	return rn.interrupt(ctx, run, Usage{}, reason, detail)
 }
 
 func (rn *Runner) claim(id string) bool {

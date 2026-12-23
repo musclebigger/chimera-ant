@@ -98,6 +98,30 @@ type Reader interface {
 	Build(evaluation string) (*runner.Build, error)
 	// BuildFor returns the Evaluation whose first build waits for the task.
 	BuildFor(task string) (string, error)
+
+	// The backlog.
+
+	// WaitingCandidates returns up to limit, 0 for all, of the candidates
+	// of the work kept that no node was made of and no bypass run took up,
+	// and those a run took and put back, in the order they were written;
+	// not those of the tasks a first build not ready waits for, which are
+	// its own to organize.
+	WaitingCandidates(limit int) ([]semantic.Source, error)
+	// WaitingRechecks returns up to limit, 0 for all, of the open rechecks
+	// no bypass run took up since they last changed, and those a run took
+	// and put back, whatever came of them, each at the version it last
+	// changed at.
+	WaitingRechecks(limit int) ([]BacklogEntry, error)
+	// BacklogEntry returns what is kept of something of the backlog, and
+	// whether anything is.
+	BacklogEntry(kind, ref string) (BacklogEntry, bool, error)
+	// WaitingLeft returns up to limit, 0 for all, of what runs left that
+	// waits, tasks and the whole layer, in the order they were left.
+	WaitingLeft(limit int) ([]BacklogEntry, error)
+	// Claimed returns what the run took up and holds.
+	Claimed(run string) ([]BacklogEntry, error)
+	// Bypassing returns who holds the backlog.
+	Bypassing() (Bypassing, error)
 }
 
 // Tx reads and writes the objects in a transaction.
@@ -120,6 +144,11 @@ type Tx interface {
 	KeepRun(rec runner.RunRecord) error
 	// KeepBuild keeps an Evaluation's first build, in place of the one kept.
 	KeepBuild(b runner.Build) error
+	// KeepBacklog keeps what a bypass run did with something of the
+	// backlog, in place of what was kept.
+	KeepBacklog(e BacklogEntry) error
+	// SetBypassing keeps who holds the backlog.
+	SetBypassing(b Bypassing) error
 }
 
 // Ref names an object.

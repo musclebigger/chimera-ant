@@ -306,7 +306,7 @@ func (g *Gate) build(ctx context.Context, b Build) (Build, error) {
 					return b, err
 				}
 			}
-			if run, err = g.Runner.fenceOff(ctx, b.Run, scope, "the run was cancelled before it began"); err != nil {
+			if run, err = g.Runner.fenceOff(ctx, b.Run, scope, Cancelled, "the run was cancelled before it began"); err != nil {
 				return b, err
 			}
 		}
