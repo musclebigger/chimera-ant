@@ -2,6 +2,7 @@ import { Blocks, Boxes, FileText, Folder, Network, Play, Server, Shield, Telesco
 import { NavLink, Outlet } from "react-router"
 
 import { cn } from "@/lib/utils"
+import { useWorkspace } from "@/lib/workspace"
 
 const nav = [
   { to: "/assemblies", label: "组装", icon: Boxes },
@@ -16,6 +17,7 @@ const nav = [
 ]
 
 export function Layout() {
+  const workspace = useWorkspace()
   return (
     <div className="flex min-h-svh bg-muted/30">
       <aside className="sticky top-0 flex h-svh w-56 shrink-0 flex-col border-r bg-background">
@@ -40,11 +42,18 @@ export function Layout() {
           ))}
         </nav>
       </aside>
-      <main className="min-w-0 flex-1 px-8 py-6">
-        <div className="mx-auto max-w-6xl">
+      {workspace ? (
+        // On a narrow window its parts stack, and the window scrolls them.
+        <main className="flex min-w-0 flex-1 flex-col px-4 py-3 lg:h-svh lg:overflow-hidden">
           <Outlet />
-        </div>
-      </main>
+        </main>
+      ) : (
+        <main className="min-w-0 flex-1 px-8 py-6">
+          <div className="mx-auto max-w-6xl">
+            <Outlet />
+          </div>
+        </main>
+      )}
     </div>
   )
 }

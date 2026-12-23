@@ -9,16 +9,19 @@ import { Input } from "@/components/ui/input"
 import { useKcpOverview } from "@/features/kcp/api"
 import { setPerson, usePerson } from "@/features/kcp/person"
 import { parseVersion, useVersion } from "@/features/kcp/version"
+import { useWorkspace } from "@/lib/workspace"
 
 /** Knowledge Control Plane: the version being read, who is at the panel, and its pages. */
 export function KcpLayout() {
   const overview = useKcpOverview()
   const version = useVersion()
   const location = useLocation()
+  const workspace = useWorkspace()
 
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
+        compact={workspace}
         title={
           <>
             语义面板
@@ -35,7 +38,7 @@ export function KcpLayout() {
       />
       {version !== undefined && <HistoryBanner version={version} />}
       <Outlet />
-    </>
+    </div>
   )
 }
 

@@ -61,7 +61,7 @@ export function AssistantPanel({ context }: { context: Question["context"] }) {
     )
   }
   return (
-    <div className="flex h-[44rem] flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex items-center gap-2">
         <Bot className="size-4 shrink-0 text-muted-foreground" />
         {conversations.data && conversations.data.length > 0 ? (

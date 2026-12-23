@@ -51,8 +51,9 @@ export function ActivityPanel({
   }
 
   return (
-    <Tabs value={tab} onValueChange={onTab} className="gap-3">
-      <TabsList className="w-full">
+    // As high as it is given: the tabs stay, what is under one scrolls.
+    <Tabs value={tab} onValueChange={onTab} className="min-h-0 flex-1 gap-3">
+      <TabsList className="w-full shrink-0">
         {before.map((p) => (
           <TabsTrigger key={p.value} value={p.value}>
             {p.label}
@@ -64,17 +65,17 @@ export function ActivityPanel({
         <TabsTrigger value="open">待处理</TabsTrigger>
       </TabsList>
       {before.map((p) => (
-        <TabsContent key={p.value} value={p.value}>
+        <TabsContent key={p.value} value={p.value} className="flex min-h-0 flex-col overflow-y-auto">
           {p.content}
         </TabsContent>
       ))}
-      <TabsContent value="changes">
+      <TabsContent value="changes" className="min-h-0 overflow-y-auto">
         <Changes run={run} onRun={setRun} picked={picked} pick={pick} />
       </TabsContent>
-      <TabsContent value="corrections">
+      <TabsContent value="corrections" className="min-h-0 overflow-y-auto">
         <Corrections picked={picked} pick={pick} />
       </TabsContent>
-      <TabsContent value="runs">
+      <TabsContent value="runs" className="min-h-0 overflow-y-auto">
         <Runs
           picked={picked}
           onPick={(id) => {
@@ -85,7 +86,7 @@ export function ActivityPanel({
           }}
         />
       </TabsContent>
-      <TabsContent value="open">
+      <TabsContent value="open" className="min-h-0 overflow-y-auto">
         <Open picked={picked} pick={pick} />
       </TabsContent>
     </Tabs>

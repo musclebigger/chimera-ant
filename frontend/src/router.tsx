@@ -12,6 +12,7 @@ import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
+import type { RouteHandle } from "@/lib/workspace"
 
 export const router = createBrowserRouter([
   {
@@ -32,7 +33,7 @@ export const router = createBrowserRouter([
         path: "kcp",
         element: <KcpLayout />,
         children: [
-          { index: true, element: <GraphPage /> },
+          { index: true, element: <GraphPage />, handle: { workspace: true } satisfies RouteHandle },
           { path: "objects/:kind", element: <ObjectPage /> },
         ],
       },

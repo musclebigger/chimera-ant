@@ -68,22 +68,32 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
+const remembered = "kcp.legend"
+
 /**
  * The graph's legend, laid over it: each mark and its name, narrow so the
  * graph stays in view, what each means a click away (and on hovering a
- * mark). It can be folded away, and starts folded if open is false.
+ * mark). It can be folded away, and starts folded if open is false; once the
+ * person folds or unfolds it, it starts as they left it.
  */
 export function GraphLegend({ open: initially = true }: { open?: boolean }) {
-  const [open, setOpen] = useState(initially)
+  const [open, setOpen] = useState(() => {
+    const left = localStorage.getItem(remembered)
+    return left === null ? initially : left === "open"
+  })
+  const toggle = () => {
+    localStorage.setItem(remembered, open ? "folded" : "open")
+    setOpen(!open)
+  }
   const [full, setFull] = useState(false)
   return (
     <div
       className={cn(
         "absolute top-2 left-2 z-10 max-h-[calc(100%-1rem)] overflow-y-auto rounded-lg border bg-background/95 text-xs shadow-sm backdrop-blur",
-        full ? "w-80" : "w-44",
+        open ? (full ? "w-80" : "w-44") : "w-auto",
       )}
     >
-      <button type="button" className="flex w-full items-center justify-between px-3 py-2 font-medium" onClick={() => setOpen(!open)}>
+      <button type="button" className="flex w-full items-center justify-between gap-2 px-3 py-2 font-medium" onClick={toggle} aria-expanded={open}>
         图例
         {open ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
       </button>

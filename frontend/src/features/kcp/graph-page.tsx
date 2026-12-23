@@ -1,5 +1,6 @@
 import { Bot, Crosshair, ExternalLink, Search, Undo2, X } from "lucide-react"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
+import { useDefaultLayout } from "react-resizable-panels"
 import { Link, useSearchParams } from "react-router"
 
 import { Loading, LoadError } from "@/components/query-state"
@@ -7,6 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { type Item, type Kind, useKcpDiff, useKcpGraph, useKcpObjects, useKcpOverview, type Vertex } from "@/features/kcp/api"
 import { ActivityPanel } from "@/features/kcp/activity-panel"
 import { AssistantPanel } from "@/features/kcp/assistant-panel"
@@ -18,6 +20,7 @@ import { touched } from "@/features/kcp/graph-elements"
 import { ProposalEntry } from "@/features/kcp/records"
 import { ObjectFilter } from "@/features/kcp/scope-filters"
 import { objectPath, useVersion } from "@/features/kcp/version"
+import { useMedia } from "@/lib/use-media"
 import { cn } from "@/lib/utils"
 
 const verifications: Record<string, string> = { verified: "成立", refuted: "被反驳", unverified: "未验证" }
@@ -31,6 +34,10 @@ const verifications: Record<string, string> = { verified: "成立", refuted: "�
  * (proposals, corrections, Semantic Runs, open items), each brought forward on
  * the graph when picked; or, a vertex selected, what it is and how it came to
  * be. Above, how the layer stands now.
+ *
+ * It fills the window: on a wide one the graph and the side panel stand side
+ * by side, as high as the window leaves them, the person dragging what parts
+ * them (and the panel keeping its width next time); on a narrow one they stack.
  */
 export function GraphPage() {
   const [params, setParams] = useSearchParams()
@@ -69,9 +76,9 @@ export function GraphPage() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {version === undefined && <OverviewStrip onPick={setSide} />}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         {focus ? (
           <>
             <Badge variant="secondary" className="gap-1 py-1">
@@ -98,95 +105,129 @@ export function GraphPage() {
         )}
         <SearchBox version={version} onNode={(id) => go({ focus: id })} onConcept={(id) => go({ concept: id })} />
       </div>
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_24rem]">
-        <div className="space-y-2">
-          {at === undefined && overview.isError ? (
-            <LoadError error={overview.error} />
-          ) : graph.isPending ? (
-            <Loading />
-          ) : graph.isError ? (
-            <LoadError error={graph.error} />
-          ) : graph.data.Vertices.length === 0 ? (
-            <div className="flex h-[40rem] items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">这个范围里没有节点。</div>
-          ) : (
-            <>
-              <GraphView
-                graph={graph.data}
-                focus={focus ? `node:${focus}` : undefined}
-                highlight={highlight}
-                onSelect={(v) => {
-                  setSelectedKey(v?.Key)
-                  if (v) setSide("detail")
-                  else if (side === "detail") setSide("assistant")
-                }}
-                className={cn("h-[40rem]", graph.isPlaceholderData && "opacity-60")}
+      <Workspace
+        graph={
+          <div className="flex h-full min-h-0 flex-col gap-2">
+            {at === undefined && overview.isError ? (
+              <LoadError error={overview.error} />
+            ) : graph.isPending ? (
+              <Loading />
+            ) : graph.isError ? (
+              <LoadError error={graph.error} />
+            ) : graph.data.Vertices.length === 0 ? (
+              <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">这个范围里没有节点。</div>
+            ) : (
+              <>
+                <GraphView
+                  graph={graph.data}
+                  focus={focus ? `node:${focus}` : undefined}
+                  highlight={highlight}
+                  onSelect={(v) => {
+                    setSelectedKey(v?.Key)
+                    if (v) setSide("detail")
+                    else if (side === "detail") setSide("assistant")
+                  }}
+                  legend={false}
+                  className={cn("min-h-0 flex-1", graph.isPlaceholderData && "opacity-60")}
+                />
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    {graph.data.Vertices.filter((v) => v.Kind === "node").length} 个节点、{graph.data.Edges.length} 条边，读自版本 v{graph.data.Version}
+                    {graph.data.Truncated && "；节点太多，只画了一部分，缩小范围或从一个节点展开"}
+                    {highlight.length > 0 && (
+                      <button type="button" className="ml-2 text-primary hover:underline" onClick={() => setHighlight([])}>
+                        清除标出
+                      </button>
+                    )}
+                  </span>
+                  <span>点选节点看详情，拖动画布、滚轮缩放</span>
+          </div>
+        </>
+      )}
+          </div>
+        }
+        side={
+          <Card className="h-full gap-0 py-0">
+            <CardContent className="flex min-h-0 flex-1 flex-col px-3 py-3">
+              <ActivityPanel
+                tab={side === "detail" && !selected ? "assistant" : side}
+                onTab={setSide}
+                onHighlight={setHighlight}
+                before={[
+                  ...(selected
+                    ? [
+                        {
+                          value: "detail",
+                          label: "详情",
+                          content: (
+                            <VertexPanel
+                              vertex={selected}
+                              version={version}
+                              onClose={() => {
+                                setSelectedKey(undefined)
+                                setSide("assistant")
+                              }}
+                              onAsk={() => setSide("assistant")}
+                              onFocus={(id) => go({ focus: id })}
+                              onConcept={(id) => go({ concept: id })}
+                              onHighlight={setHighlight}
+                            />
+                          ),
+                        },
+                      ]
+                    : []),
+                  {
+                    value: "assistant",
+                    label: "助理",
+                    content: (
+                      <AssistantPanel
+                        context={{
+                          version,
+                          focus,
+                          domain: params.get("domain") ?? undefined,
+                          index: params.get("index") ?? undefined,
+                          concept: params.get("concept") ?? undefined,
+                          selected: selected ? { kind: selected.Kind, id: selected.ID } : undefined,
+                        }}
+                      />
+                    ),
+                  },
+                ]}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  {graph.data.Vertices.filter((v) => v.Kind === "node").length} 个节点、{graph.data.Edges.length} 条边，读自版本 v{graph.data.Version}
-                  {graph.data.Truncated && "；节点太多，只画了一部分，缩小范围或从一个节点展开"}
-                  {highlight.length > 0 && (
-                    <button type="button" className="ml-2 text-primary hover:underline" onClick={() => setHighlight([])}>
-                      清除标出
-                    </button>
-                  )}
-                </span>
-                <span>点选节点看详情，拖动画布、滚轮缩放</span>
-              </div>
-            </>
-          )}
-        </div>
-        <Card className="h-fit max-h-[52rem] overflow-y-auto">
-          <CardContent className="py-4">
-            <ActivityPanel
-              tab={side === "detail" && !selected ? "assistant" : side}
-              onTab={setSide}
-              onHighlight={setHighlight}
-              before={[
-                ...(selected
-                  ? [
-                      {
-                        value: "detail",
-                        label: "详情",
-                        content: (
-                          <VertexPanel
-                            vertex={selected}
-                            version={version}
-                            onClose={() => {
-                              setSelectedKey(undefined)
-                              setSide("assistant")
-                            }}
-                            onAsk={() => setSide("assistant")}
-                            onFocus={(id) => go({ focus: id })}
-                            onConcept={(id) => go({ concept: id })}
-                            onHighlight={setHighlight}
-                          />
-                        ),
-                      },
-                    ]
-                  : []),
-                {
-                  value: "assistant",
-                  label: "助理",
-                  content: (
-                    <AssistantPanel
-                      context={{
-                        version,
-                        focus,
-                        domain: params.get("domain") ?? undefined,
-                        index: params.get("index") ?? undefined,
-                        concept: params.get("concept") ?? undefined,
-                        selected: selected ? { kind: selected.Kind, id: selected.ID } : undefined,
-                      }}
-                    />
-                  ),
-                },
-              ]}
-            />
-          </CardContent>
-        </Card>
-      </div>
+            </CardContent>
+          </Card>
+        }
+      />
     </div>
+  )
+}
+
+/**
+ * The graph and the side panel: side by side on a wide window, the person
+ * dragging what parts them, the width kept; stacked on a narrow one, each high
+ * enough to work in, the window scrolling them.
+ */
+function Workspace({ graph, side }: { graph: ReactNode; side: ReactNode }) {
+  const wide = useMedia("(min-width: 1024px)")
+  const layout = useDefaultLayout({ id: "kcp-workspace", storage: localStorage, onlySaveAfterUserInteractions: true })
+  if (!wide) {
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="h-[60svh] min-h-80">{graph}</div>
+        <div className="h-[85svh] min-h-96">{side}</div>
+      </div>
+    )
+  }
+  return (
+    <ResizablePanelGroup id="kcp-workspace" className="min-h-0 flex-1" defaultLayout={layout.defaultLayout} onLayoutChanged={layout.onLayoutChanged}>
+      <ResizablePanel id="graph" minSize="30" className="min-w-0">
+        {graph}
+      </ResizablePanel>
+      <ResizableHandle aria-label="拖动调整图谱和侧栏的宽度" />
+      <ResizablePanel id="side" defaultSize="32" minSize={340} maxSize="65" className="min-w-0">
+        {side}
+      </ResizablePanel>
+    </ResizablePanelGroup>
   )
 }
 

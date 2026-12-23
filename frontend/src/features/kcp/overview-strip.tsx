@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils"
  */
 export function OverviewStrip({ onPick }: { onPick: (part: Activity) => void }) {
   const overview = useKcpOverview()
-  if (overview.isPending) return <Skeleton className="h-16 w-full" />
+  if (overview.isPending) return <Skeleton className="h-14 w-full shrink-0" />
   if (overview.isError) return null
   const o = overview.data
   const live = (kind: keyof typeof o.Objects) =>
@@ -25,7 +25,7 @@ export function OverviewStrip({ onPick }: { onPick: (part: Activity) => void }) 
   const running = Object.entries(o.Runs).find(([state]) => state === "running")?.[1] ?? 0
 
   return (
-    <div className="grid grid-cols-2 divide-x divide-y rounded-lg border bg-background sm:grid-cols-4 lg:grid-cols-8 lg:divide-y-0">
+    <div className="grid shrink-0 grid-cols-2 divide-x divide-y rounded-lg border bg-background sm:grid-cols-4 lg:grid-cols-8 lg:divide-y-0">
       <Stat label="语义版本" value={`v${o.Version}`} hint={o.Ontology ? `本体第 ${o.Ontology} 版` : "还没有本体"} />
       <Stat label="节点" value={live("node")} hint={`未分类 ${o.Objects.node?.unclassified ?? 0}`} />
       <Stat label="概念" value={live("concept")} hint={`关系类型 ${live("relation_type")}`} />
@@ -50,13 +50,13 @@ function Stat({ label, value, hint, onClick, attention }: { label: string; value
   const body = (
     <>
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className={cn("text-xl font-semibold tabular-nums", attention && "text-amber-600")}>{value}</div>
+      <div className={cn("text-lg leading-tight font-semibold tabular-nums", attention && "text-amber-600")}>{value}</div>
       {hint && <div className="truncate text-xs text-muted-foreground">{hint}</div>}
     </>
   )
-  if (!onClick) return <div className="px-4 py-2.5">{body}</div>
+  if (!onClick) return <div className="min-w-0 px-3 py-1.5">{body}</div>
   return (
-    <button type="button" onClick={onClick} className="px-4 py-2.5 text-left transition-colors hover:bg-muted/50">
+    <button type="button" onClick={onClick} className="min-w-0 px-3 py-1.5 text-left transition-colors hover:bg-muted/50">
       {body}
     </button>
   )

@@ -180,7 +180,20 @@ export function GraphView({
       select.current?.(undefined)
     })
     cy.current = instance
+    // Cytoscape follows the window, not its container: the container is
+    // resized with the panels beside it. Fitted to it again until the person
+    // pans or zooms; after that, what they look at stays.
+    let moved = false
+    instance.on("dragpan scrollzoom pinchzoom", () => {
+      moved = true
+    })
+    const resized = new ResizeObserver(() => {
+      instance.resize()
+      if (!moved) instance.fit(undefined, 30)
+    })
+    resized.observe(container.current)
     return () => {
+      resized.disconnect()
       instance.destroy()
       cy.current = null
     }
