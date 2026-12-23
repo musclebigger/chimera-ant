@@ -17,8 +17,11 @@ import (
 var errNoTool = errors.New("no such tool")
 
 // maxResult is how much of a result goes back to the agent: the rest is cut,
-// saying so, and the agent narrows what it asks.
-const maxResult = 60 << 10
+// saying so, and the agent narrows what it asks. Claude Code puts a tool result
+// of much more than 10,000 tokens in a file the agent then has to read, and
+// the assistant can read no file: 20 KiB of JSON, even mostly Chinese, stays
+// under that.
+const maxResult = 20 << 10
 
 // tool is a tool as MCP lists it.
 type tool struct {
@@ -27,7 +30,13 @@ type tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+// object is the schema of an object with these properties; a tool that takes
+// no argument has none, an empty object and not null, or a client refuses the
+// whole list.
 func object(properties map[string]any, required ...string) map[string]any {
+	if properties == nil {
+		properties = map[string]any{}
+	}
 	schema := map[string]any{"type": "object", "properties": properties}
 	if len(required) > 0 {
 		schema["required"] = required
@@ -215,12 +224,18 @@ func call(ctx context.Context, panel *kcp.Panel, name string, args json.RawMessa
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxResult {
-		cut := maxResult
-		for cut > 0 && !utf8.RuneStart(data[cut]) {
-			cut--
-		}
-		return string(data[:cut]) + fmt.Sprintf("\n…（结果太长，后面 %d 字节没有给出：缩小范围再问）", len(data)-cut), nil
+	return fit(data), nil
+}
+
+// fit is data as it goes back to the agent: whole, or cut to maxResult on a
+// character's boundary, saying how much is left out.
+func fit(data []byte) string {
+	if len(data) <= maxResult {
+		return string(data)
 	}
-	return string(data), nil
+	cut := maxResult
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return string(data[:cut]) + fmt.Sprintf("\n…（结果太长，后面 %d 字节没有给出：缩小范围再问）", len(data)-cut)
 }

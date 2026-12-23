@@ -1,6 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { Bot, Loader2, Plus, Send, Square, Wrench } from "lucide-react"
+import { Bot, Loader2, Plus, Send, Square, WifiOff, Wrench } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
+import Markdown from "react-markdown"
+import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
@@ -12,7 +14,7 @@ import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { correctionTypeLabels, kindLabels } from "@/features/kcp/labels"
 import { Empty, ObjectLink } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
-import { type Proposed, proposedOps, type Step, transcript } from "@/features/kcp/transcript"
+import { doing, type Proposed, proposedOps, type Step, type Turn, transcript } from "@/features/kcp/transcript"
 import { useRunEvents } from "@/features/runs/use-run-events"
 import { formatTime } from "@/lib/format"
 
@@ -99,15 +101,19 @@ export function AssistantPanel({ context }: { context: Question["context"] }) {
 
 /** A conversation: what was asked and answered, and a question to ask with what is in view. */
 function Chat({ id, context }: { id: string; context: Question["context"] }) {
-  const { events } = useRunEvents(kcpApi.conversationEventsURL(id))
+  const { events, connected } = useRunEvents(kcpApi.conversationEventsURL(id))
   const turns = transcript(events)
-  const answering = turns.at(-1)?.state === "running"
+  const last = turns.at(-1)
+  const answering = last?.state === "running"
+  const client = useQueryClient()
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
   const [reviewing, setReviewing] = useState<Proposed>()
   const overview = useKcpOverview()
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [events.length])
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" })
+  }, [events.length])
 
   const ask = async () => {
     const question = text.trim()
@@ -116,6 +122,7 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
     try {
       await kcpApi.ask(id, { text: question, context })
       setText("")
+      void client.invalidateQueries({ queryKey: ["kcp", "assistant", "conversations"] })
     } catch (error) {
       toast.error("没能问出去", { description: error instanceof Error ? error.message : String(error) })
     } finally {
@@ -133,12 +140,6 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
             {t.steps.map((s, i) => (
               <StepView key={i} step={s} onReview={setReviewing} />
             ))}
-            {t.state === "running" && (
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" />
-                在查……
-              </p>
-            )}
             {t.state !== "running" && t.state !== "succeeded" && (
               <p className="text-xs text-destructive">
                 {t.state === "cancelled" ? "停下了。" : `没答完（${t.state}）`}
@@ -149,6 +150,8 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
         ))}
         <div ref={end} />
       </div>
+      {/* Keyed by the events, so that it counts from the last thing that happened. */}
+      {answering && last && <AnswerStatus key={events.length} turn={last} connected={connected} />}
       <div className="space-y-1.5">
         <Textarea
           rows={3}
@@ -193,6 +196,48 @@ function Chat({ id, context }: { id: string; context: Question["context"] }) {
   )
 }
 
+/**
+ * How the answer is going, while it is answered: what the assistant is doing,
+ * for how long, and how long since it last did anything; or that the
+ * connection to the service is lost, so that silence is not taken for either.
+ */
+function AnswerStatus({ turn, connected }: { turn: Turn; connected: boolean }) {
+  // Times of this browser's clock: the service's may differ.
+  const [since] = useState(() => Date.now())
+  const [now, setNow] = useState(since)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const quiet = now - since
+  const elapsed = Date.parse(turn.last) - Date.parse(turn.asked) + quiet
+  if (!connected) {
+    return (
+      <p className="flex items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive">
+        <WifiOff className="size-3.5 shrink-0" />
+        和服务的连接断了，正在重连；助理还在服务那边答，连上后接着显示。
+      </p>
+    )
+  }
+  const { tools } = doing(turn)
+  return (
+    <p className="flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
+      <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
+      <span className="min-w-0 truncate font-medium text-foreground">{tools.length > 0 ? `在查 ${tools.join("、")}` : "在想"}</span>
+      <span className="ml-auto shrink-0 tabular-nums">
+        已 {duration(elapsed)}
+        {quiet >= 10_000 && ` · 上一步 ${duration(quiet)}前`}
+      </span>
+    </p>
+  )
+}
+
+/** A span of milliseconds in words, to the second. */
+function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`
+}
+
 /** What the question carries of what is in view, in words. */
 function describe(c: Question["context"]): string {
   const parts = [c.version === undefined ? "最新版本" : `历史版本 v${c.version}`]
@@ -203,7 +248,13 @@ function describe(c: Question["context"]): string {
 }
 
 function StepView({ step, onReview }: { step: Step; onReview: (p: Proposed) => void }) {
-  if (step.kind === "text") return <div className="mr-4 rounded-lg border bg-background px-3 py-2 whitespace-pre-wrap">{step.text}</div>
+  if (step.kind === "text") {
+    return (
+      <div className="answer mr-4 rounded-lg border bg-background px-3 py-2">
+        <Markdown remarkPlugins={[remarkGfm]}>{step.text}</Markdown>
+      </div>
+    )
+  }
   if (step.kind === "tool") {
     return (
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">

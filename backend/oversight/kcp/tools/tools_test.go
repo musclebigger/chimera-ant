@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,6 +108,11 @@ func TestTheAssistantGetsWhatAPersonCanDo(t *testing.T) {
 	var names []string
 	for _, tl := range answers["2"]["result"].(map[string]any)["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["name"].(string))
+		// A client takes the list only if every schema in it is well formed:
+		// Claude Code refuses all the tools for one whose properties are null.
+		if bad := malformed(tl.(map[string]any)["inputSchema"]); bad != "" {
+			t.Errorf("%s: %s", names[len(names)-1], bad)
+		}
 	}
 	want := []string{"kcp_overview", "kcp_find", "kcp_object", "kcp_graph", "kcp_diff", "kcp_corrections", "kcp_contracts", "kcp_propose_correction"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
@@ -127,6 +133,32 @@ func TestTheAssistantGetsWhatAPersonCanDo(t *testing.T) {
 	if got, isErr := text(t, answers["8"]); !isErr || !strings.Contains(got, "N1") {
 		t.Errorf("N1 at version 0, before it was made: %s", got)
 	}
+}
+
+// malformed says what in a JSON schema is not as JSON Schema has it: an
+// object schema whose properties are not an object, at any depth.
+func malformed(schema any) string {
+	s, ok := schema.(map[string]any)
+	if !ok {
+		return fmt.Sprintf("a schema that is not an object: %v", schema)
+	}
+	if p, has := s["properties"]; has {
+		properties, ok := p.(map[string]any)
+		if !ok {
+			return fmt.Sprintf("properties %v", p)
+		}
+		for name, property := range properties {
+			if bad := malformed(property); bad != "" {
+				return name + ": " + bad
+			}
+		}
+	}
+	if items, has := s["items"]; has {
+		if bad := malformed(items); bad != "" {
+			return "items: " + bad
+		}
+	}
+	return ""
 }
 
 // TestAProposalIsCheckedAndNotSubmitted: a proposal well formed comes back to

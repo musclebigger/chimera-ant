@@ -106,6 +106,9 @@ func (h Harness) Run(ctx context.Context, req harness.Request) (harness.Response
 		if err := harness.BypassProxy(vars, h.BaseURL); err != nil {
 			return harness.Response{}, err
 		}
+		// Besides BaseURL, Claude Code reaches api.anthropic.com, through the
+		// proxy, for what a run does not need (telemetry, update checks).
+		vars["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 	}
 	stdout, err := req.Env.Run(ctx, bin, args, vars, req.Input, reporter(req))
 	if err != nil {

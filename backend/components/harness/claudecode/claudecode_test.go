@@ -134,6 +134,11 @@ func TestDirectBypassesTheProxy(t *testing.T) {
 		if direct != set || direct && got != "ark.example.com" {
 			t.Errorf("direct %v: NO_PROXY %q (set: %v)", direct, got, set)
 		}
+		// Claude Code reaches api.anthropic.com too, through the proxy, for
+		// what a run does not need; going direct, it does not.
+		if off := env.Calls[0].Vars["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; direct != (off == "1") {
+			t.Errorf("direct %v: nonessential traffic off %q", direct, off)
+		}
 	}
 }
 

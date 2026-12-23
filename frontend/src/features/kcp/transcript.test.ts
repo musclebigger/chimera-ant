@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest"
 
 import type { RunEvent } from "@/api/types"
-import { proposedOps, transcript } from "@/features/kcp/transcript"
+import { doing, proposedOps, transcript } from "@/features/kcp/transcript"
 
 const at = "2026-12-23T00:00:00Z"
-const e = (task: string, kind: string, data?: unknown): RunEvent => ({
+const e = (task: string, kind: string, data?: unknown, time = at): RunEvent => ({
   task,
   kind,
   data: data === undefined ? undefined : typeof data === "string" ? data : JSON.stringify(data),
-  time: at,
+  time,
 })
 
 const proposal = {
@@ -36,13 +36,33 @@ describe("transcript", () => {
         id: "q1",
         question: "N-03 成立吗？",
         state: "succeeded",
+        asked: at,
+        last: at,
         steps: [
           { kind: "tool", id: "t1", name: "kcp_object", input: { kind: "node", id: "N-03" }, error: undefined, done: true },
           { kind: "text", text: "被 EV-2 反驳。" },
         ],
       },
-      { id: "q2", question: "那改吗？", state: "running", steps: [] },
+      { id: "q2", question: "那改吗？", state: "running", asked: at, last: at, steps: [] },
     ])
+  })
+
+  it("tells when a question was asked and last moved, and whether the assistant is thinking or waiting on tools", () => {
+    const call = (id: string, name: string, time: string) => e("q1", "tool", { id, name: `mcp__kcp__${name}`, input: {} }, time)
+    const asked = [e("q1", "question", "N-06 归对了吗？", "2026-12-23T08:00:00Z"), e("q1", "state.running", undefined, "2026-12-23T08:00:01Z")]
+    let [turn] = transcript(asked)
+    expect(turn).toMatchObject({ asked: "2026-12-23T08:00:00Z", last: "2026-12-23T08:00:01Z" })
+    expect(doing(turn)).toEqual({ tools: [] })
+
+    const calling = [...asked, call("t1", "kcp_object", "2026-12-23T08:00:09Z"), call("t2", "kcp_find", "2026-12-23T08:00:09Z")]
+    ;[turn] = transcript(calling)
+    expect(doing(turn)).toEqual({ tools: ["kcp_object", "kcp_find"] })
+    expect(turn.last).toBe("2026-12-23T08:00:09Z")
+
+    ;[turn] = transcript([...calling, e("q1", "tool.result", { id: "t1", name: "mcp__kcp__kcp_object", output: "{}" }, "2026-12-23T08:00:10Z")])
+    expect(doing(turn)).toEqual({ tools: ["kcp_find"] })
+    ;[turn] = transcript([...calling, e("q1", "tool.result", { id: "t2", name: "mcp__kcp__kcp_find", output: "{}" }), e("q1", "tool.result", { id: "t1", name: "mcp__kcp__kcp_object", output: "{}" })])
+    expect(doing(turn)).toEqual({ tools: [] })
   })
 
   it("makes a proposal the tool took in a proposal, and leaves one it refused a failed call", () => {

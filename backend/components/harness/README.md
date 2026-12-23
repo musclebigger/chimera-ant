@@ -18,7 +18,7 @@ type Harness interface {
 - `req.ExclusiveTools`：只给 agent `req.Tools` 里的工具，不给它自带的工具（执行命令、读写文件等），用于只该做工具允许的事的 agent。Claude Code 加 `--tools ""`；Codex 和 pi 拿不掉自带工具，请求里带它就返回包了 `harness.ErrToolsUnsupported` 的错误（永久失败），不会带着自带工具运行。
 - `req.Conversation`：会话是丢弃、保留还是接着上次的继续，见下文。
 
-三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。
+三个适配器都有 `Direct` 字段：为 true 时，CLI 访问 `BaseURL` 不走环境里 `HTTP_PROXY` / `HTTPS_PROXY` 指定的代理。做法是 `harness.BypassProxy`：把接口的域名加进 `NO_PROXY`（同时设置 `no_proxy`），保留当前进程 `NO_PROXY` 里原有的条目。claude、codex、pi 都认 `NO_PROXY`（已实测）。claude 除了 `BaseURL` 还会经代理访问 api.anthropic.com（遥测、更新检查这类运行用不到的流量），所以 `Direct` 时适配器同时设置 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`，让它什么都不经代理（已实测：经代理的请求从 2 次变为 0 次，回答照常）。
 - `req.Emit(kind, data)`：上报进度。没有人监听时什么也不做。适配器不上报 CLI 的原始输出，而是把其中有意义的部分整理成这几种事件实时上报：
 
   | 事件 | 内容 |

@@ -30,6 +30,9 @@ export interface Turn {
   state: string
   /** Why the answer failed, if it did. */
   error?: string
+  /** When it was asked, and when the last thing happened in it: times of the service's clock. */
+  asked: string
+  last: string
 }
 
 /** The tool by which the assistant proposes a correction, as its agent names it. */
@@ -48,11 +51,15 @@ export function transcript(events: RunEvent[]): Turn[] {
   for (const e of events) {
     let turn = byID.get(e.task)
     if (!turn) {
-      turn = { id: e.task, question: "", steps: [], state: "running" }
+      turn = { id: e.task, question: "", steps: [], state: "running", asked: e.time, last: e.time }
       byID.set(e.task, turn)
       turns.push(turn)
     }
-    if (e.kind === "question") turn.question = e.data ?? ""
+    turn.last = e.time
+    if (e.kind === "question") {
+      turn.question = e.data ?? ""
+      turn.asked = e.time
+    }
     else if (e.kind === "text" && e.data) turn.steps.push({ kind: "text", text: e.data })
     else if (e.kind === toolEventKind) {
       const call = parseToolCall(e.data)
@@ -73,6 +80,15 @@ export function transcript(events: RunEvent[]): Turn[] {
     }
   }
   return turns
+}
+
+/**
+ * What the assistant is doing on a turn being answered: waiting on the tools it
+ * called that have not answered yet, or else thinking (its model at work).
+ */
+export function doing(turn: Turn): { tools: string[] } {
+  const waiting = turn.steps.filter((s) => s.kind === "tool" && !s.done) as Extract<Step, { kind: "tool" }>[]
+  return { tools: waiting.map((s) => s.name) }
 }
 
 /** A proposal's operations as the correction dialog takes them. */
