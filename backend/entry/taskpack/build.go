@@ -22,7 +22,7 @@ import (
 
 // format is the version of how data sources are loaded: a database another
 // version built is built again.
-const format = 3
+const format = 4
 
 // built is the table a source's database records what it was built from in;
 // a data source's name starts with a letter, so none is named so, and a task
@@ -84,7 +84,7 @@ func buildSource(dir string, p Package, s Source) (string, error) {
 		return "", err
 	}
 	part.Close()
-	if err := fill(part.Name(), filepath.Join(dir, filepath.FromSlash(s.Path)), s.Name, want); err != nil {
+	if err := fill(part.Name(), filepath.Join(dir, filepath.FromSlash(s.Path)), s, want); err != nil {
 		os.Remove(part.Name())
 		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 	}
@@ -95,27 +95,36 @@ func buildSource(dir string, p Package, s Source) (string, error) {
 			return "", err
 		}
 	}
-	older, _ := filepath.Glob(filepath.Join(dir, databaseFile(s.Name, strings.Repeat("?", 16))))
-	for _, old := range older {
-		if old != target {
-			os.Remove(old) // in use by a task still reading it, it stays
+	// Matched by name alone: the directory's path may hold what a pattern
+	// would read as its own.
+	entries, _ := os.ReadDir(dir)
+	pattern := databaseFile(s.Name, strings.Repeat("?", 16))
+	for _, e := range entries {
+		if ok, _ := filepath.Match(pattern, e.Name()); ok && e.Name() != filepath.Base(target) {
+			os.Remove(filepath.Join(dir, e.Name())) // in use by a task still reading it, it stays
 		}
 	}
 	return target, nil
 }
 
-// fill loads the data source in file into a table of its name in the empty
-// database at path, and records fingerprint in it.
-func fill(path, file, table, fingerprint string) error {
-	db, err := sql.Open("sqlite", path)
+// fill loads data source s, in file, into a table of its name in the empty
+// database at path, refusing it unless it has the rows the manifest says, and
+// records fingerprint in it.
+func fill(path, file string, s Source, fingerprint string) error {
+	db, err := sql.Open("sqlite", databaseURI(path, "rwc"))
 	if err != nil {
 		return err
 	}
 	loadErr := func() error {
-		if err := load(db, file, table); err != nil {
+		rows, err := load(db, file, s.Name)
+		if err != nil {
 			return err
 		}
-		_, err := db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
+		if rows != s.Rows {
+			// Tasks are told of a source by its manifest.
+			return fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
+		}
+		_, err = db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
 		return err
 	}()
 	return errors.Join(loadErr, db.Close())
@@ -126,7 +135,7 @@ func fingerprintOf(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		return "", err
 	}
-	db, err := sql.Open("sqlite", readOnly(path))
+	db, err := sql.Open("sqlite", databaseURI(path, "ro"))
 	if err != nil {
 		return "", err
 	}
@@ -136,9 +145,10 @@ func fingerprintOf(path string) (string, error) {
 	return f, err
 }
 
-// readOnly is the URI that opens the database at path for reading only,
-// whatever the path holds.
-func readOnly(path string) string {
+// databaseURI is the URI that opens the database at path in mode (ro, or rwc
+// to create it), whatever the path holds: a plain path SQLite would cut at
+// its first ?.
+func databaseURI(path, mode string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -147,11 +157,11 @@ func readOnly(path string) string {
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed // a drive letter: file:///C:/...
 	}
-	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro"}).String()
+	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=" + mode}).String()
 }
 
-// load reads a data source into a new table.
-func load(db *sql.DB, path, table string) error {
+// load reads a data source into a new table, and says how many rows it has.
+func load(db *sql.DB, path, table string) (int, error) {
 	var (
 		columns []column
 		rows    [][]any
@@ -163,12 +173,12 @@ func load(db *sql.DB, path, table string) error {
 	case ".json":
 		columns, rows, err = readJSON(path)
 	default:
-		return fmt.Errorf("no loader for %s files", filepath.Ext(path))
+		return 0, fmt.Errorf("no loader for %s files", filepath.Ext(path))
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return insert(db, table, columns, rows)
+	return len(rows), insert(db, table, columns, rows)
 }
 
 // column is a column of a table and its SQLite type.

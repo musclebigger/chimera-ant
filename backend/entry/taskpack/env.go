@@ -121,7 +121,7 @@ func (e *Env) open(ctx context.Context, paths map[string]string) error {
 	}
 	e.conn = conn
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
-		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), readOnly(paths[name])); err != nil {
+		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), databaseURI(paths[name], "ro")); err != nil {
 			return fmt.Errorf("taskpack: attaching %s: %w", name, err)
 		}
 	}

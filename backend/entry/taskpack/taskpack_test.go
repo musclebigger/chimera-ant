@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -51,9 +52,9 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 	m := map[string]any{
 		"name": "fixture", "title": "A fixture", "task_type": "测试", "summary": "a fixture",
 		"data_sources": []any{
-			map[string]any{"name": "payments", "path": "context/payments.csv", "kind": "表", "rows": 3, "dictionary": "context/payments-readme.md", "description": "payments"},
-			map[string]any{"name": "rules", "path": "context/rules.json", "kind": "规则", "rows": 2, "description": "rules"},
-			map[string]any{"name": "secret", "path": "context/secret.csv", "kind": "表", "rows": 1, "dictionary": "context/secret-dict.md", "description": "not for every task"},
+			map[string]any{"name": "payments", "path": "context/payments.csv", "kind": "表", "rows": rowsOf(contents["context/payments.csv"]), "dictionary": "context/payments-readme.md", "description": "payments"},
+			map[string]any{"name": "rules", "path": "context/rules.json", "kind": "规则", "rows": rowsOf(contents["context/rules.json"]), "description": "rules"},
+			map[string]any{"name": "secret", "path": "context/secret.csv", "kind": "表", "rows": rowsOf(contents["context/secret.csv"]), "dictionary": "context/secret-dict.md", "description": "not for every task"},
 		},
 		"documents":  []any{map[string]any{"path": "context/manual.md", "description": "the manual"}},
 		"tasks":      []any{map[string]any{"path": "tasks/dev.jsonl", "count": 2, "answers": true, "scoring": "exact"}},
@@ -66,6 +67,19 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 		edit(m)
 	}
 	return m
+}
+
+// rowsOf is how many rows a fixture's data holds: the lines after a CSV's
+// header, or the objects of a JSON array.
+func rowsOf(data string) int {
+	if strings.HasPrefix(strings.TrimSpace(data), "[") {
+		var objects []any
+		if err := json.Unmarshal([]byte(data), &objects); err != nil {
+			panic(err)
+		}
+		return len(objects)
+	}
+	return strings.Count(strings.TrimRight(data, "\n"), "\n")
 }
 
 // fixture writes the package, with the manifest edit makes, in a directory
@@ -465,15 +479,63 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 }
 
 // TestAPackageOpensFromAnyDirectory: a package opens wherever it is, whatever
-// its directory's name holds.
+// its directory's name holds, and its older databases are removed there when
+// its data changes.
 func TestAPackageOpensFromAnyDirectory(t *testing.T) {
 	from := fixture(t, 3, nil)
-	dir := filepath.Join(t.TempDir(), "a%20b #c")
+	dir := filepath.Join(t.TempDir(), "a%20b #c [1]")
 	if err := os.CopyFS(dir, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	first := open(t, dir, everyFixtureSource)
+	if got := query(t, first, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("payments: %s", got)
+	}
+	first.Close()
+	contents := files(5)
+	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
+	data, _ := json.Marshal(manifest(contents, nil))
+	write(t, dir, "package.json", string(data))
+	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
+		t.Errorf("payments, its data changed: %s", got)
+	}
+	entries, _ := os.ReadDir(dir)
+	var databases []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "taskpack-payments-") {
+			databases = append(databases, e.Name())
+		}
+	}
+	if len(databases) != 1 {
+		t.Errorf("payments' databases, its data changed: %v", databases)
+	}
+}
+
+// TestAPackageOpensFromADirectoryWithAQuestionMark: where a file's name may
+// hold ?, which SQLite takes a plain path to end at, a package there opens
+// with its data. Windows names no file so.
+func TestAPackageOpensFromADirectoryWithAQuestionMark(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows names no file with ?")
+	}
+	dir := filepath.Join(t.TempDir(), "what?")
+	if err := os.CopyFS(dir, os.DirFS(fixture(t, 3, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
 		t.Errorf("payments: %s", got)
+	}
+}
+
+// TestASourceHasTheRowsItsManifestSays: the rows a manifest gives a data
+// source are what tasks are told of it, so a source of other rows is refused.
+func TestASourceHasTheRowsItsManifestSays(t *testing.T) {
+	dir := fixture(t, 3, func(m map[string]any) {
+		m["data_sources"].([]any)[0].(map[string]any)["rows"] = 250
+	})
+	_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
+	if err == nil || !strings.Contains(err.Error(), "3 rows, the manifest says 250") {
+		t.Errorf("payments of 3 rows, its manifest saying 250: %v", err)
 	}
 }
 
@@ -485,7 +547,7 @@ func TestATaskIsGrantedAtMostTenSources(t *testing.T) {
 		for i := range 8 {
 			name := fmt.Sprintf("copy%d", i)
 			sources = append(sources, name)
-			m["data_sources"] = append(m["data_sources"].([]any), map[string]any{"name": name, "path": "context/payments.csv", "rows": 3})
+			m["data_sources"] = append(m["data_sources"].([]any), map[string]any{"name": name, "path": "context/payments.csv", "rows": rowsOf(files(3)["context/payments.csv"])})
 		}
 	})
 	if got := query(t, open(t, dir, taskpack.Task{Sources: sources[:10]}), "SELECT count(*) FROM copy6"); !strings.Contains(got, "\n3\n") {

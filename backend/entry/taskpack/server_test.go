@@ -96,8 +96,9 @@ func TestTheToolsAreServedOverMCP(t *testing.T) {
 }
 
 // TestDABstep: on the real data, when it has been downloaded (go run
-// ./cmd/fetch dabstep), the package opens and its first development question
-// is answered by a query, as its answer says.
+// ./cmd/fetch dabstep), the package opens with every source, each of the rows
+// its manifest says, and its first development question is answered by a
+// query, as its answer says.
 func TestDABstep(t *testing.T) {
 	dir := filepath.Join("..", "packages", "dabstep")
 	if _, err := os.Stat(filepath.Join(dir, "context", "payments.csv")); err != nil {
@@ -110,7 +111,15 @@ func TestDABstep(t *testing.T) {
 	if len(qs) != 10 || qs[0].ID != "5" || qs[0].Answer != "NL" {
 		t.Fatalf("the development questions: %d, first %+v", len(qs), qs[0])
 	}
-	env := open(t, dir, taskpack.Task{Sources: []string{"payments"}})
+	p, err := taskpack.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var every []string
+	for _, s := range p.DataSources {
+		every = append(every, s.Name)
+	}
+	env := open(t, dir, taskpack.Task{Sources: every})
 	got := query(t, env, "SELECT issuing_country, count(*) AS n FROM payments GROUP BY 1 ORDER BY n DESC LIMIT 1")
 	if !strings.Contains(got, "\nNL\t") {
 		t.Errorf("which issuing country has the most transactions: %s", got)
