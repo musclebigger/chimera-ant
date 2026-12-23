@@ -84,8 +84,11 @@ func TestTheToolsAreServedOverMCP(t *testing.T) {
 	if got, isErr := call(t, s, "query", map[string]any{"sql": "SELECT merchant, count(*) FROM payments GROUP BY 1 ORDER BY 1"}); isErr || !strings.Contains(got, "m0\t1\nm1\t1\nm2\t1\n") {
 		t.Errorf("query: %s", got)
 	}
-	if got, isErr := call(t, s, "query", map[string]any{"sql": "SELECT * FROM rules"}); !isErr || !strings.Contains(got, "granted") {
+	if got, isErr := call(t, s, "query", map[string]any{"sql": "SELECT * FROM rules"}); !isErr || !strings.Contains(got, "no such table: rules") {
 		t.Errorf("a source not granted: %s, error %v", got, isErr)
+	}
+	if got, isErr := call(t, s, "query", map[string]any{"sql": "DELETE FROM payments"}); !isErr || !strings.Contains(got, "granted are payments") {
+		t.Errorf("a write: %s, error %v", got, isErr)
 	}
 	if got, isErr := call(t, s, "read_document", map[string]any{"name": "manual"}); isErr || !strings.Contains(got, "8.3%") {
 		t.Errorf("read_document: %s", got)

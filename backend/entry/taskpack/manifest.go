@@ -154,14 +154,18 @@ func (p Package) check() error {
 		bad("there is no data source")
 	}
 	names := map[string]bool{}
+	data := map[string]string{} // a data source's file -> the source
 	for _, s := range p.DataSources {
 		switch {
 		case !tableName.MatchString(s.Name):
 			bad("data source %q: a-z, 0-9 and _, starting with a letter", s.Name)
+		case reserved(s.Name):
+			bad("data source %q is named as SQLite names something of its own", s.Name)
 		case names[s.Name]:
 			bad("data source %q is named twice", s.Name)
 		}
 		names[s.Name] = true
+		data[s.Path] = s.Name
 		if ext := strings.ToLower(path.Ext(s.Path)); ext != ".csv" && ext != ".json" {
 			bad("data source %q: %q is neither CSV nor JSON", s.Name, s.Path)
 		}
@@ -171,9 +175,13 @@ func (p Package) check() error {
 		}
 	}
 	// A document or dictionary is read by its name (see documentName): one
-	// name, one file.
+	// name, one file; and never a data source's data, read with its grant.
 	named := map[string]string{}
 	name := func(what, path string) {
+		if source, ok := data[path]; ok {
+			bad("%s %q is data source %s's data, read with its grant alone", what, path, source)
+			return
+		}
 		n := documentName(path)
 		if other, ok := named[n]; ok && other != path {
 			bad("%s %q is called %q, as %q is", what, path, n, other)
@@ -203,6 +211,12 @@ func (p Package) check() error {
 		bad("compute: query_timeout_seconds, max_rows and max_queries must each be set above 0")
 	}
 	return errors.Join(problems...)
+}
+
+// reserved says whether name is one SQLite gives something of its own: its
+// databases, its tables, the JSON table-valued functions a query may read.
+func reserved(name string) bool {
+	return name == "main" || name == "temp" || strings.HasPrefix(name, "sqlite_") || name == "json_each" || name == "json_tree"
 }
 
 // inside says whether p is a slash-separated path that stays inside a

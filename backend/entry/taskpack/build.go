@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,45 +22,60 @@ import (
 
 // format is the version of how data sources are loaded: a database another
 // version built is built again.
-const format = 2
+const format = 3
 
-// built is the table a database records what it was built from in; a data
-// source's name starts with a letter, so none is named so, and none is ever
-// granted.
+// built is the table a source's database records what it was built from in;
+// a data source's name starts with a letter, so none is named so, and a task
+// reads nothing of a database but its source's table.
 const built = "_taskpack"
 
-// fingerprint is what a database is made from: how it loads and the
-// checksums of the data sources.
-func (p Package) fingerprint() string {
-	sums := map[string]string{}
+// fingerprint is what source s's database is made from: how sources are
+// loaded, and the source's name, file and checksum.
+func (p Package) fingerprint(s Source) string {
+	sum := ""
 	for _, f := range p.Files {
-		sums[f.Path] = f.SHA256
+		if f.Path == s.Path {
+			sum = f.SHA256
+		}
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "format %d\n", format)
-	for _, s := range p.DataSources {
-		fmt.Fprintf(h, "%s %s %s\n", s.Name, s.Path, sums[s.Path])
-	}
+	fmt.Fprintf(h, "format %d\n%s %s %s\n", format, s.Name, s.Path, sum)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// databaseGlob matches the databases build makes in a package's directory,
-// each named by what it is made from (see databaseFile). They are made from
-// the data, so they are not kept in the repository either.
-const databaseGlob = "taskpack-*.sqlite"
+// databaseFile is the name of source's database made from what fingerprint
+// names. A source's name has no hyphen, so the names of one source's
+// databases match a pattern no other source's do.
+func databaseFile(source, fingerprint string) string {
+	return "taskpack-" + source + "-" + fingerprint[:16] + ".sqlite"
+}
 
-// databaseFile is the name of the database made from what fingerprint names.
-func databaseFile(fingerprint string) string { return "taskpack-" + fingerprint[:16] + ".sqlite" }
-
-// build loads every data source of p, whose directory is dir, into a database
-// a table a source, unless there is one already made from the same data. The
+// build makes sure each of p's data sources named has a database of its own,
+// in p's directory dir, holding its table, and returns where each is. A
 // database is named by what it is made from and built in a file of its own,
 // which takes the name only once whole: tasks opening the package at once
 // each find it whole or build it, and one still reading an older database
-// reads on. Older databases are removed, those still open where they can be.
-func build(dir string, p Package) (string, error) {
-	want := p.fingerprint()
-	target := filepath.Join(dir, databaseFile(want))
+// reads on. A source's older databases are removed, those still open where
+// they can be. They are made from the data, so they are not kept in the
+// repository either.
+func build(dir string, p Package, sources []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, s := range p.DataSources {
+		if !slices.Contains(sources, s.Name) {
+			continue
+		}
+		path, err := buildSource(dir, p, s)
+		if err != nil {
+			return nil, err
+		}
+		out[s.Name] = path
+	}
+	return out, nil
+}
+
+func buildSource(dir string, p Package, s Source) (string, error) {
+	want := p.fingerprint(s)
+	target := filepath.Join(dir, databaseFile(s.Name, want))
 	if have, err := fingerprintOf(target); err == nil && have == want {
 		return target, nil
 	}
@@ -67,9 +84,9 @@ func build(dir string, p Package) (string, error) {
 		return "", err
 	}
 	part.Close()
-	if err := fill(part.Name(), dir, p, want); err != nil {
+	if err := fill(part.Name(), filepath.Join(dir, filepath.FromSlash(s.Path)), s.Name, want); err != nil {
 		os.Remove(part.Name())
-		return "", err
+		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 	}
 	if err := os.Rename(part.Name(), target); err != nil {
 		os.Remove(part.Name())
@@ -78,7 +95,7 @@ func build(dir string, p Package) (string, error) {
 			return "", err
 		}
 	}
-	older, _ := filepath.Glob(filepath.Join(dir, databaseGlob))
+	older, _ := filepath.Glob(filepath.Join(dir, databaseFile(s.Name, strings.Repeat("?", 16))))
 	for _, old := range older {
 		if old != target {
 			os.Remove(old) // in use by a task still reading it, it stays
@@ -87,18 +104,16 @@ func build(dir string, p Package) (string, error) {
 	return target, nil
 }
 
-// fill loads p's data sources into the empty database at path, and records
-// fingerprint in it.
-func fill(path, dir string, p Package, fingerprint string) error {
+// fill loads the data source in file into a table of its name in the empty
+// database at path, and records fingerprint in it.
+func fill(path, file, table, fingerprint string) error {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return err
 	}
 	loadErr := func() error {
-		for _, s := range p.DataSources {
-			if err := load(db, filepath.Join(dir, filepath.FromSlash(s.Path)), s.Name); err != nil {
-				return fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
-			}
+		if err := load(db, file, table); err != nil {
+			return err
 		}
 		_, err := db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
 		return err
@@ -121,9 +136,19 @@ func fingerprintOf(path string) (string, error) {
 	return f, err
 }
 
-// readOnly is the data source name that opens the database at path for
-// reading only.
-func readOnly(path string) string { return "file:" + filepath.ToSlash(path) + "?mode=ro" }
+// readOnly is the URI that opens the database at path for reading only,
+// whatever the path holds.
+func readOnly(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	slashed := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed // a drive letter: file:///C:/...
+	}
+	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro"}).String()
+}
 
 // load reads a data source into a new table.
 func load(db *sql.DB, path, table string) error {
@@ -178,6 +203,9 @@ func readCSV(path string) ([]column, [][]any, error) {
 		}
 		records = append(records, rec)
 	}
+	// Spreadsheets save CSV with a byte order mark: it is not the first
+	// column's name.
+	header[0] = strings.TrimPrefix(header[0], "\ufeff")
 	columns := make([]column, len(header))
 	for i, h := range header {
 		name := strings.TrimSpace(h)

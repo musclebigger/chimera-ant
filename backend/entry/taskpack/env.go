@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,11 +29,15 @@ type Task struct {
 	Usage   string
 }
 
-// ErrNotGranted is what a query fails with that reads anything but the data
-// sources granted to the task, or names a table or column they do not have,
-// as does one that writes or changes anything. It says what is granted, and
-// nothing of what is not.
+// ErrNotGranted is what a query fails with that reads anything of the
+// databases but the granted data sources' tables, or writes or changes
+// anything. A data source not granted is not there for the task at all: a
+// query naming it fails as one naming no table does.
 var ErrNotGranted = errors.New("the query reads what is not in the data sources granted to the task, or writes")
+
+// maxSources is how many data sources one task may be granted: SQLite
+// attaches at most ten databases to a connection, one a source.
+const maxSources = 10
 
 // ErrQuotaUsed is what a query fails with once the task has run as many as the
 // package's compute allows.
@@ -55,9 +60,10 @@ type Env struct {
 }
 
 // Open opens the package in dir for task: it checks every file of the package
-// against the manifest, builds the database if it is not there, and opens it
-// so that the task can read the granted data sources and nothing else, as
-// SQLite itself enforces.
+// against the manifest, builds the granted data sources' databases if they
+// are not there, and opens them so that the task can read those sources and
+// nothing else, as SQLite itself enforces: the task's connection is an empty
+// database the granted sources' databases alone are attached to, read-only.
 func Open(ctx context.Context, dir string, task Task) (*Env, error) {
 	p, err := Load(dir)
 	if err != nil {
@@ -70,16 +76,16 @@ func Open(ctx context.Context, dir string, task Task) (*Env, error) {
 	if err := p.verify(dir); err != nil {
 		return nil, err
 	}
-	path, err := build(dir, p)
+	paths, err := build(dir, p, slices.Collect(maps.Keys(granted)))
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", readOnly(path))
+	db, err := sql.Open("sqlite", "file::memory:")
 	if err != nil {
 		return nil, err
 	}
 	e := &Env{dir: dir, pkg: p, grant: granted, usage: task.Usage, db: db}
-	if err := e.open(ctx); err != nil {
+	if err := e.open(ctx, paths); err != nil {
 		return nil, errors.Join(err, e.Close())
 	}
 	return e, nil
@@ -97,19 +103,28 @@ func (p Package) granted(sources []string) (map[string]bool, error) {
 		}
 		set[name] = true
 	}
+	if len(set) > maxSources {
+		return nil, fmt.Errorf("taskpack: %s: the task is granted %d data sources; a task is granted at most %d", p.Name, len(set), maxSources)
+	}
 	return set, nil
 }
 
-// open takes the one connection queries run on, describes the granted
-// sources while it still may, then makes the connection refuse writes and
-// let a statement read nothing but the granted tables.
-func (e *Env) open(ctx context.Context) error {
+// open takes the one connection queries run on, attaches to it the granted
+// sources' databases at paths, each as a database of the source's name,
+// describes them while it still may, then makes the connection refuse writes
+// and let a statement read nothing but the sources' tables.
+func (e *Env) open(ctx context.Context, paths map[string]string) error {
 	e.db.SetMaxOpenConns(1)
 	conn, err := e.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	e.conn = conn
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), readOnly(paths[name])); err != nil {
+			return fmt.Errorf("taskpack: attaching %s: %w", name, err)
+		}
+	}
 	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
 		return err
 	}
@@ -131,10 +146,11 @@ func (e *Env) open(ctx context.Context) error {
 var tableFunctions = map[string]bool{"json_each": true, "json_tree": true}
 
 // authorize lets a statement select, recurse, call functions and read the
-// granted tables (and the JSON table-valued functions), and nothing else: no
-// other table, not the schema, no pragma, no attaching a database, no write.
-// What a statement makes itself, such as a common table expression, it reads
-// from no database, and may read. A refusal is noted, for Query to tell.
+// granted sources' tables (and the JSON table-valued functions), and nothing
+// else: nothing else of their databases (their schema, what they record of
+// their making), no pragma, no attaching a database, no write. What a
+// statement makes itself, such as a common table expression, it reads from no
+// database, and may read. A refusal is noted, for Query to tell.
 func (e *Env) authorize(action sqlite.AuthorizerActionCode, arg1, arg2, database, _ string) sqlite.AuthorizerReturnCode {
 	switch action {
 	case sqlite.AuthSelect, sqlite.AuthRecursive:
@@ -144,7 +160,10 @@ func (e *Env) authorize(action sqlite.AuthorizerActionCode, arg1, arg2, database
 			return sqlite.AuthorizerOK
 		}
 	case sqlite.AuthRead:
-		if database == "" || database == "main" && (e.grant[arg1] || tableFunctions[arg1]) {
+		switch {
+		case database == "", // what the statement makes itself
+			database == "main" && tableFunctions[arg1], // the empty database has nothing else
+			e.grant[database] && arg1 == database:      // a granted source's table, in its database
 			return sqlite.AuthorizerOK
 		}
 	}
@@ -179,7 +198,7 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 		if s.Dictionary != "" {
 			fmt.Fprintf(&b, "字段说明见文档 %s。\n", documentName(s.Dictionary))
 		}
-		rows, err := e.conn.QueryContext(ctx, "SELECT name, type FROM pragma_table_info(?)", s.Name)
+		rows, err := e.conn.QueryContext(ctx, "SELECT name, type FROM pragma_table_info(?, ?)", s.Name, s.Name)
 		if err != nil {
 			return "", err
 		}
@@ -237,19 +256,12 @@ func (e *Env) Query(ctx context.Context, query string) (string, error) {
 	e.denied = false
 	out, err := e.run(ctx, query, c.MaxRows)
 	switch {
-	case e.denied || unknownName(err):
+	case e.denied:
 		return "", e.refusal()
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "", fmt.Errorf("the query ran longer than %s", timeout)
 	}
 	return out, err
-}
-
-// unknownName says whether SQLite refused a query for naming a table or column
-// it does not know: told as a refusal, so that a task cannot tell a table it
-// is not granted from one that is not there.
-func unknownName(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "no such column"))
 }
 
 // refusal is ErrNotGranted, saying what the task is granted.

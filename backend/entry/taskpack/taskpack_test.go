@@ -204,7 +204,7 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	open(t, dir, everyFixtureSource).Close()
-	databases, _ := filepath.Glob(filepath.Join(dir, "taskpack-*.sqlite"))
+	databases, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite"))
 	if len(databases) != 1 {
 		t.Fatalf("databases %v", databases)
 	}
@@ -229,7 +229,7 @@ func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack-*.part")); len(left) > 0 {
 		t.Errorf("partial databases were left: %v", left)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "taskpack-*.sqlite")); len(left) != 1 || left[0] == db {
+	if left, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite")); len(left) != 1 || left[0] == db {
 		t.Errorf("the databases after the data changed: %v, the old one %s", left, db)
 	}
 }
@@ -244,6 +244,7 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	query(t, env, "SELECT p.merchant, r.rate FROM payments p JOIN rules r ON r.id = 1")
 	query(t, env, "SELECT count(*) FROM PAYMENTS") // a table's name, as SQL has it, in any case
 	query(t, env, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT sum(i), upper('x') FROM n")
+	// A source not granted is not there (see TestATableNotGrantedIsNotThere).
 	for _, sql := range []string{
 		"SELECT * FROM secret",
 		"SELECT * FROM main.secret",
@@ -251,6 +252,12 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 		"SELECT p.merchant FROM payments p WHERE p.merchant IN (SELECT who FROM secret)",
 		"WITH s AS (SELECT * FROM secret) SELECT count(*) FROM s",
 		"WITH RECURSIVE s(x) AS (SELECT salary FROM secret UNION ALL SELECT x FROM s WHERE 0) SELECT * FROM s",
+	} {
+		if out, err := env.Query(context.Background(), sql); err == nil || out != "" {
+			t.Errorf("%s: %q, %v, want it to fail", sql, out, err)
+		}
+	}
+	for _, sql := range []string{
 		"SELECT name FROM temp.sqlite_master",
 		"SELECT name FROM sqlite_master",
 		"SELECT name FROM sqlite_schema",
@@ -315,8 +322,8 @@ func TestATaskComputesWithinItsQuota(t *testing.T) {
 		t.Errorf("an endless query: %v after %s", err, time.Since(start))
 	}
 	query(t, env, "SELECT 1")
-	if _, err := env.Query(context.Background(), "SELECT * FROM secret"); !errors.Is(err, taskpack.ErrNotGranted) {
-		t.Fatalf("a fourth query: %v", err)
+	if _, err := env.Query(context.Background(), "SELECT * FROM secret"); err == nil {
+		t.Fatal("a fourth query, of a source not granted, ran")
 	}
 	if _, err := env.Query(context.Background(), "SELECT 1"); !errors.Is(err, taskpack.ErrQuotaUsed) || !strings.Contains(err.Error(), "(4)") {
 		t.Errorf("a fifth query: %v, want the quota used", err)
@@ -389,28 +396,103 @@ func TestAQueryIsOneStatement(t *testing.T) {
 	}
 }
 
-// TestARefusalTellsNothingOfWhatIsNotGranted: refused, a query is told what
-// the task is granted, not what it is not: neither the name of a table or
-// column it was refused nor whether a table it named exists.
-func TestARefusalTellsNothingOfWhatIsNotGranted(t *testing.T) {
+// TestATableNotGrantedIsNotThere: to a task, a data source it is not granted
+// is as a table that is not there, however a query names it: every error is
+// the one a table of no data source gives, and tells nothing of its columns.
+func TestATableNotGrantedIsNotThere(t *testing.T) {
 	env := open(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}})
-	exists, err1 := env.Query(context.Background(), "SELECT * FROM secret")
-	missing, err2 := env.Query(context.Background(), "SELECT * FROM nowhere")
-	for _, err := range []error{err1, err2} {
-		if !errors.Is(err, taskpack.ErrNotGranted) {
-			t.Fatalf("%v, want it refused as not granted", err)
+	for _, sql := range []string{
+		"SELECT * FROM %s",
+		"SELECT * FROM %[1]s, %[1]s",
+		"SELECT * FROM %s(1)",
+		"SELECT * FROM %s INDEXED BY x",
+		"SELECT * FROM payments JOIN %s USING (who)",
+		"SELECT * FROM %s.sqlite_master",
+		"REINDEX %s",
+	} {
+		_, notGranted := env.Query(context.Background(), fmt.Sprintf(sql, "secret"))
+		_, notThere := env.Query(context.Background(), fmt.Sprintf(sql, "nowhere"))
+		if notGranted == nil || notThere == nil {
+			t.Errorf("%s: %v, %v", sql, notGranted, notThere)
+			continue
+		}
+		if strings.ReplaceAll(notGranted.Error(), "secret", "nowhere") != notThere.Error() {
+			t.Errorf("%s: a source not granted is told apart from no table: %q, %q", sql, notGranted, notThere)
+		}
+		for _, column := range []string{"who", "salary"} {
+			if strings.Contains(notGranted.Error(), column) && !strings.Contains(sql, column) {
+				t.Errorf("%s: the error names %s's column %s: %v", sql, "secret", column, notGranted)
+			}
 		}
 	}
-	if err1.Error() != err2.Error() || exists != "" || missing != "" {
-		t.Errorf("a table not granted and one that is not there are told apart: %q, %q", err1, err2)
-	}
-	for _, leak := range []string{"secret", "who", "salary", "nowhere"} {
-		if strings.Contains(err1.Error(), leak) {
-			t.Errorf("the refusal names %q: %v", leak, err1)
+	for _, sql := range []string{"SELECT name FROM payments.sqlite_master", "SELECT * FROM payments._taskpack"} {
+		if _, err := env.Query(context.Background(), sql); !errors.Is(err, taskpack.ErrNotGranted) {
+			t.Errorf("%s: %v, want it refused", sql, err)
 		}
 	}
-	if !strings.Contains(err1.Error(), "payments") {
-		t.Errorf("the refusal does not say what is granted: %v", err1)
+}
+
+// TestNamesThatMeanSomethingElseAreRefused: a data source is not named as
+// SQLite names a database or a table it has of its own, nor as the JSON
+// table-valued functions a query may read.
+func TestNamesThatMeanSomethingElseAreRefused(t *testing.T) {
+	for _, name := range []string{"main", "temp", "json_each", "json_tree", "sqlite_stat1"} {
+		_, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+			m["data_sources"].([]any)[2].(map[string]any)["name"] = name
+		}))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) {
+			t.Errorf("a data source named %s: %v", name, err)
+		}
+	}
+}
+
+// TestADataFileIsReadOnlyAsItsSource: a data source's file is not also a
+// document or a dictionary, which would be read without its grant.
+func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
+	for what, edit := range map[string]func(m map[string]any){
+		"document": func(m map[string]any) {
+			m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/secret.csv"})
+		},
+		"dictionary": func(m map[string]any) {
+			m["data_sources"].([]any)[0].(map[string]any)["dictionary"] = "context/secret.csv"
+		},
+	} {
+		_, err := taskpack.Load(fixture(t, 3, edit))
+		if err == nil || !strings.Contains(err.Error(), `"context/secret.csv" is data source secret's data`) {
+			t.Errorf("a data file as a %s: %v", what, err)
+		}
+	}
+}
+
+// TestAPackageOpensFromAnyDirectory: a package opens wherever it is, whatever
+// its directory's name holds.
+func TestAPackageOpensFromAnyDirectory(t *testing.T) {
+	from := fixture(t, 3, nil)
+	dir := filepath.Join(t.TempDir(), "a%20b #c")
+	if err := os.CopyFS(dir, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("payments: %s", got)
+	}
+}
+
+// TestATaskIsGrantedAtMostTenSources: SQLite attaches no more than ten
+// databases, so a task is granted at most ten data sources, and is told so.
+func TestATaskIsGrantedAtMostTenSources(t *testing.T) {
+	sources := []string{"payments", "rules", "secret"}
+	dir := fixture(t, 3, func(m map[string]any) {
+		for i := range 8 {
+			name := fmt.Sprintf("copy%d", i)
+			sources = append(sources, name)
+			m["data_sources"] = append(m["data_sources"].([]any), map[string]any{"name": name, "path": "context/payments.csv", "rows": 3})
+		}
+	})
+	if got := query(t, open(t, dir, taskpack.Task{Sources: sources[:10]}), "SELECT count(*) FROM copy6"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("the tenth source: %s", got)
+	}
+	if _, err := taskpack.Open(context.Background(), dir, taskpack.Task{Sources: sources}); err == nil || !strings.Contains(err.Error(), "at most 10") {
+		t.Errorf("eleven sources: %v", err)
 	}
 }
 
@@ -420,7 +502,8 @@ func TestARefusalTellsNothingOfWhatIsNotGranted(t *testing.T) {
 func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
 	dir := t.TempDir()
 	contents := files(3)
-	contents["context/secret.csv"] = "zip,period,odd,rate,big,count\n" +
+	// Saved with a byte order mark, as spreadsheets save CSV.
+	contents["context/secret.csv"] = "\ufeffzip,period,odd,rate,big,count\n" +
 		"01234,2024_01,nan,0.5,1e3,-7\n" +
 		"0742,2024_02,Inf,-2.25,2.5E-3,0\n" +
 		"9999,2024_03,0x1p3,10,3,12\n"
