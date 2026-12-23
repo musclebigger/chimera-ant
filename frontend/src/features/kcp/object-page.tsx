@@ -59,10 +59,12 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
       setParams(next, { replace: true })
     }
   }
-  const investigated = useRef(false)
+  // Who has unfolded the evidence chain, of which version: each once.
+  const investigated = useRef(new Set<string>())
   const investigate = (open: boolean) => {
-    if (!open || investigated.current || !person) return
-    investigated.current = true
+    const done = `${person}:${d.Version}`
+    if (!open || !person || investigated.current.has(done)) return
+    investigated.current.add(done)
     record({ kind: "investigated", target: { kind: d.Kind, id: d.ID, version: d.Version }, context: [{ kind: "trace", id: d.ID, version: d.Version }] })
   }
 

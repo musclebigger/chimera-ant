@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,6 +43,8 @@ func knowledgeAt(t *testing.T, path string) runtime.Version {
 			semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
 			semantic.AddNode{ID: "N/1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 			semantic.ClassifyNode{Node: "N/1", Concept: "C-merchant"},
+			// An ID URL path normalization would take for another.
+			semantic.AddNode{ID: "x/../y//z", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 			semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit_Hanna"},
 			semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N/1", Stance: semantic.Supports},
 		}})
@@ -76,7 +79,7 @@ func TestTheControlPlaneServesTheKnowledgeDatabaseItIsGiven(t *testing.T) {
 	f, organized := kcpFixture(t)
 	var o kcp.Overview
 	f.expect(http.StatusOK, "GET", "/api/kcp/overview", nil, &o)
-	if o.Version != organized || o.Objects[semantic.KindNode]["classified"] != 1 || len(o.Domains) != 1 {
+	if o.Version != organized || o.Now != organized || o.Objects[semantic.KindNode]["classified"] != 1 || len(o.Domains) != 1 {
 		t.Errorf("overview: %+v", o)
 	}
 	var l kcp.Listing
@@ -98,6 +101,15 @@ func TestTheControlPlaneServesTheKnowledgeDatabaseItIsGiven(t *testing.T) {
 	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/N/1", nil, &d)
 	if d.ID != "N/1" || d.Trace == nil || len(d.Trace.Evidence) != 1 || d.Trace.Evidence[0].Field.Version != "v1" || len(d.History) != 1 {
 		t.Errorf("N/1: %+v", d)
+	}
+	var odd struct{ ID string }
+	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/"+url.PathEscape("x/../y//z"), nil, &odd)
+	if odd.ID != "x/../y//z" {
+		t.Errorf("the node whose ID has dot and empty segments: %q", odd.ID)
+	}
+	f.expect(http.StatusOK, "GET", "/api/kcp/objects/node/"+url.PathEscape("N/1"), nil, &odd)
+	if odd.ID != "N/1" {
+		t.Errorf("N/1 with its slash escaped: %q", odd.ID)
 	}
 	var diff kcp.Diff
 	f.expect(http.StatusOK, "GET", "/api/kcp/diff?run=R1&limit=5", nil, &diff)

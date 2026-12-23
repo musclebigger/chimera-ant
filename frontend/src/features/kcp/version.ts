@@ -21,6 +21,10 @@ export function atVersion(path: string, version: number | undefined): string {
   return `${path}${path.includes("?") ? "&" : "?"}version=${version}`
 }
 
-/** The panel's path of an object. */
+/**
+ * The panel's path of an object: its ID one path segment, escaped whole, so
+ * that slashes, empty and dot segments in it are not taken for path
+ * structure and normalized away.
+ */
 export const objectPath = (kind: string, id: string, version?: number) =>
-  atVersion(`/kcp/objects/${kind}/${id.split("/").map(encodeURIComponent).join("/")}`, version)
+  atVersion(`/kcp/objects/${kind}/${encodeURIComponent(id)}`, version)

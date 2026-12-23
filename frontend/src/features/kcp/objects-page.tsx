@@ -11,7 +11,7 @@ import { CorrectionDialog } from "@/features/kcp/correction-dialog"
 import { browsed, kindLabels } from "@/features/kcp/labels"
 import { Empty, ObjectLink, StateBadge } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
-import { DomainFilter, ObjectFilter } from "@/features/kcp/scope-filters"
+import { ObjectFilter } from "@/features/kcp/scope-filters"
 import { useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
 
@@ -67,7 +67,7 @@ export function ObjectsPage() {
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <DomainFilter value={scope("domain")} disabled={!allowed.includes("domain")} onChange={(v) => set("domain", v)} />
+        <ObjectFilter kind="domain" scope="domain" version={version} value={scope("domain")} disabled={!allowed.includes("domain")} onChange={(v) => set("domain", v)} />
         <ObjectFilter kind="index" scope="index" version={version} value={scope("index")} disabled={!allowed.includes("index")} onChange={(v) => set("index", v)} />
         <ObjectFilter kind="concept" scope="concept" version={version} value={scope("concept")} disabled={!allowed.includes("concept")} onChange={(v) => set("concept", v)} />
         <Input

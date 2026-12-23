@@ -24,6 +24,7 @@ export function OverviewPage() {
         <CardContent className="space-y-1 text-sm">
           <Row label="语义版本" value={`v${o.Version}`} />
           <Row label="本体版本" value={o.Ontology ? `第 ${o.Ontology} 版` : "还没有本体"} />
+          {o.Now !== o.Version && <Row label="待处理与运行、纠正的计数读自" value={`v${o.Now}（语义层一直在变）`} />}
         </CardContent>
       </Card>
       <Card>

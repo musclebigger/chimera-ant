@@ -59,7 +59,15 @@ type Overview struct {
 	// corrections by status.
 	Runs        map[runner.State]int
 	Corrections map[runtime.CorrectionStatus]int
+	// Now is the version current once the backlog, runs and corrections
+	// were read, after the objects: Version, unless the layer kept moving
+	// while the overview was read again and again.
+	Now runtime.Version
 }
+
+// overviewTries is how many times Overview reads again while the layer
+// moves under it.
+const overviewTries = 5
 
 // counted are the kinds the overview counts.
 var counted = []semantic.ObjectKind{
@@ -67,8 +75,28 @@ var counted = []semantic.ObjectKind{
 	semantic.KindNode, semantic.KindRelation, semantic.KindEvidence, semantic.KindRule,
 }
 
-// Overview returns where the semantic layer stands now.
+// Overview returns where the semantic layer stands now. Its objects are read
+// at one version, and the backlog, runs and corrections each on their own
+// after it; it is read again while a commit falls in between, so that what
+// it counts is of the version it reports, and Now says the version they were
+// read at if the layer never stood still long enough.
 func (p *Panel) Overview(ctx context.Context) (Overview, error) {
+	for try := 1; ; try++ {
+		o, err := p.overview(ctx)
+		if err != nil {
+			return Overview{}, err
+		}
+		err = p.rt.View(ctx, func(r runtime.Reader) (err error) {
+			o.Now, err = r.Version()
+			return err
+		})
+		if err != nil || o.Now == o.Version || try == overviewTries {
+			return o, err
+		}
+	}
+}
+
+func (p *Panel) overview(ctx context.Context) (Overview, error) {
 	o := Overview{Objects: map[semantic.ObjectKind]map[string]int{}, Runs: map[runner.State]int{},
 		Corrections: map[runtime.CorrectionStatus]int{}}
 	err := p.rt.At(ctx, runtime.Latest, func(s runtime.Snapshot) error {

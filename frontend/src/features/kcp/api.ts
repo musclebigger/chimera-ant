@@ -70,6 +70,8 @@ export interface Overview {
   Backlog: Backlogged
   Runs: Record<string, number>
   Corrections: Record<string, number>
+  /** The version current once the backlog, runs and corrections were read: Version, unless the layer kept moving. */
+  Now: number
 }
 
 /** A field of a worker's work: the source it was read from, and where in which version. */
@@ -382,7 +384,6 @@ function query(params: Record<string, string | number | undefined>): string {
   return text ? `?${text}` : ""
 }
 
-const path = (id: string) => id.split("/").map(encodeURIComponent).join("/")
 
 export const kcpApi = {
   overview: () => request<Overview>("GET", "/kcp/overview"),
@@ -390,7 +391,9 @@ export const kcpApi = {
   objects: ({ kind, version, domain, index, concept, q }: ObjectsQuery) =>
     request<Listing>("GET", `/kcp/objects${query({ kind, version, domain, index, concept, q })}`),
   object: (kind: Kind, id: string, version?: number) =>
-    request<Detail>("GET", `/kcp/objects/${kind}/${path(id)}${query({ version })}`),
+    // The ID is one segment, escaped whole: slashes, empty and dot
+    // segments in it must not be normalized away.
+    request<Detail>("GET", `/kcp/objects/${kind}/${encodeURIComponent(id)}${query({ version })}`),
   diff: (q: DiffQuery) => request<Diff>("GET", `/kcp/diff${query({ ...q })}`),
   graph: (q: GraphQuery) => request<Graph>("GET", `/kcp/graph${query({ ...q })}`),
   runs: () => request<RunRecord[]>("GET", "/kcp/runs"),

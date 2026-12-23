@@ -10,7 +10,7 @@ import { useKcpGraph, type Vertex } from "@/features/kcp/api"
 import { GraphLegend, GraphView } from "@/features/kcp/graph-view"
 import { kindLabels } from "@/features/kcp/labels"
 import { StateBadge } from "@/features/kcp/parts"
-import { DomainFilter, ObjectFilter } from "@/features/kcp/scope-filters"
+import { ObjectFilter } from "@/features/kcp/scope-filters"
 import { objectPath, useVersion } from "@/features/kcp/version"
 import { cn } from "@/lib/utils"
 
@@ -71,7 +71,7 @@ export function GraphPage() {
           </>
         ) : (
           <>
-            <DomainFilter value={params.get("domain") ?? undefined} disabled={false} onChange={(v) => scope("domain", v)} />
+            <ObjectFilter kind="domain" scope="domain" version={version} value={params.get("domain") ?? undefined} disabled={false} onChange={(v) => scope("domain", v)} />
             <ObjectFilter kind="index" scope="index" version={version} value={params.get("index") ?? undefined} disabled={false} onChange={(v) => scope("index", v)} />
             <ObjectFilter kind="concept" scope="concept" version={version} value={params.get("concept") ?? undefined} disabled={false} onChange={(v) => scope("concept", v)} />
           </>

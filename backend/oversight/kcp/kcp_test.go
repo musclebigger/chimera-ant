@@ -131,7 +131,7 @@ func TestOverviewSaysWhereTheLayerStands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Version != l.merged || o.Ontology != 1 {
+	if o.Version != l.merged || o.Now != o.Version || o.Ontology != 1 {
 		t.Errorf("at version %d, ontology %d", o.Version, o.Ontology)
 	}
 	if nodes := o.Objects[semantic.KindNode]; nodes["classified"] != 1 || nodes["unclassified"] != 1 || nodes["merged"] != 1 {
