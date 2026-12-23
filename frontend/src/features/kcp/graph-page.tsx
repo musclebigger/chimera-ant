@@ -31,8 +31,8 @@ export function GraphPage() {
   const depth = Number(params.get("depth")) || 1
   // The graph is read at a version named, the one chosen or the current
   // one, so it is read again only when the layer moves, not on every poll.
-  const current = useKcpOverview().data?.Version
-  const at = version ?? current
+  const overview = useKcpOverview()
+  const at = version ?? overview.data?.Version
   const graph = useKcpGraph(
     focus
       ? { version: at, focus, depth }
@@ -87,7 +87,9 @@ export function GraphPage() {
       </div>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="space-y-2">
-          {graph.isPending ? (
+          {at === undefined && overview.isError ? (
+            <LoadError error={overview.error} />
+          ) : graph.isPending ? (
             <Loading />
           ) : graph.isError ? (
             <LoadError error={graph.error} />

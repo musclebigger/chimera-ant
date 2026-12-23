@@ -18,7 +18,7 @@ export function OverviewStrip() {
   const o = overview.data
   const live = (kind: keyof typeof o.Objects) =>
     Object.entries(o.Objects[kind] ?? {})
-      .filter(([state]) => state !== "invalidated" && state !== "merged")
+      .filter(([state]) => !["invalidated", "merged", "revoked"].includes(state))
       .reduce((n, [, count]) => n + count, 0)
   const corrections = Object.values(o.Corrections).reduce((a, b) => a + b, 0)
   const running = Object.entries(o.Runs).find(([state]) => state === "running")?.[1] ?? 0

@@ -53,7 +53,8 @@ export function CorrectionDialog({
   const [keyed, setKeyed] = useState<Keyed>(() => ({ key: newID() }))
   const newRule = !given
   const [named, setNamed] = useState<Ref>(given ?? { Kind: "rule", ID: "" })
-  const target: Ref = { Kind: named.Kind, ID: named.ID.trim() }
+  // An ID is exactly what it is, spaces and all: "N1 " is not "N1".
+  const target: Ref = named
   const [type, setType] = useState(newRule ? "rule" : (initialType ?? ""))
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [reason, setReason] = useState("")
