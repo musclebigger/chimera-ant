@@ -374,6 +374,43 @@ func TestAQueryStopsAtItsTimeoutWhereverItIsSlow(t *testing.T) {
 	}
 }
 
+// TestATimeoutIsTheQuerysOwn: a query is told it ran past the package's
+// timeout only when it did; when its caller's context ends first, it is told
+// the caller's end.
+func TestATimeoutIsTheQuerysOwn(t *testing.T) {
+	dir := fixture(t, 400, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 30, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 100}
+	})
+	env := open(t, dir, everyFixtureSource)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := env.Query(ctx, "SELECT count(*) FROM payments a, payments b, payments c, payments d")
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "longer than 30s") || time.Since(start) > 3*time.Second {
+		t.Errorf("its caller's context ended: %v after %s", err, time.Since(start))
+	}
+}
+
+// TestAResultMayHaveEveryColumnSQLiteAllows: a query brings back as many
+// columns as a statement may have, in their order.
+func TestAResultMayHaveEveryColumnSQLiteAllows(t *testing.T) {
+	env := open(t, fixture(t, 3, nil), everyFixtureSource)
+	for _, n := range []int{1200, 2000} {
+		columns := make([]string, n)
+		names := make([]string, n)
+		values := make([]string, n)
+		for i := range n {
+			columns[i] = fmt.Sprintf("%d AS c%d", i, i)
+			names[i] = fmt.Sprintf("c%d", i)
+			values[i] = fmt.Sprint(i)
+		}
+		got := query(t, env, "SELECT "+strings.Join(columns, ", "))
+		if want := strings.Join(names, "\t") + "\n" + strings.Join(values, "\t") + "\n（共 1 行）\n"; got != want {
+			t.Errorf("%d columns: %.200q…", n, got)
+		}
+	}
+}
+
 // TestAResultIsAsTheQueryHasIt: what a query brings back is its rows, in its
 // order, under its columns' names, those named alike too.
 func TestAResultIsAsTheQueryHasIt(t *testing.T) {
@@ -530,6 +567,10 @@ func TestAQueryTakesNoParameters(t *testing.T) {
 		}
 	}
 	query(t, env, "SELECT json_extract('{\"a\": 1}', '$.a'), '?', ':m' FROM payments -- $x ?")
+	// $ within a name is the name's, as SQLite reads it.
+	if got := query(t, env, "SELECT a$b, a$b$ FROM (SELECT 7 AS a$b, 8 AS a$b$)"); got != "a$b\ta$b$\n7\t8\n（共 1 行）\n" {
+		t.Errorf("names holding $: %q", got)
+	}
 }
 
 // TestATableNotGrantedIsNotThere: to a task, a data source it is not granted

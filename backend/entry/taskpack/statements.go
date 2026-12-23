@@ -54,7 +54,9 @@ func scan(q string) (statements int, first, parameter string) {
 				}
 			}
 			open = true
-		case c == '?' || c == ':' || c == '@' || c == '$' || c == '#':
+		// $ is also a letter of names, as in a$b: a parameter only where a
+		// token starts. ?, :, @ and # are no letters of names.
+		case c == '?' || c == ':' || c == '@' || c == '#' || c == '$' && (i == 0 || !nameLetter(r[i-1])):
 			stop := i + 1
 			for stop < len(r) && (r[stop] == '_' || unicode.IsLetter(r[stop]) || unicode.IsDigit(r[stop])) {
 				stop++
@@ -79,4 +81,10 @@ func scan(q string) (statements int, first, parameter string) {
 		statements++
 	}
 	return statements, string(r[start:end]), ""
+}
+
+// nameLetter says whether SQLite reads c as part of a name: a letter, a
+// digit, _, $, or any character beyond ASCII.
+func nameLetter(c rune) bool {
+	return c == '_' || c == '$' || c >= 0x80 || unicode.IsLetter(c) || unicode.IsDigit(c)
 }

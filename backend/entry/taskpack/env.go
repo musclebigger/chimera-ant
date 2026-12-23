@@ -56,6 +56,7 @@ var ErrQuotaUsed = errors.New("the task has run all the queries its compute allo
 // Env is a package open for one task: the data sources it is granted, which
 // it queries read-only where the data lives, within the package's compute.
 type Env struct {
+	maxArgs int // how many arguments an SQL function takes on the connection
 	dir     string
 	pkg     Package
 	grant   map[string]bool
@@ -159,6 +160,12 @@ func (e *Env) open(ctx context.Context, paths map[string]string) error {
 	}
 	if _, err := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_LENGTH, maxValue); err != nil {
 		return err
+	}
+	if e.maxArgs, err = sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_FUNCTION_ARG, -1); err != nil {
+		return err
+	}
+	if e.maxArgs < 4 {
+		return fmt.Errorf("taskpack: SQLite takes %d arguments a function, too few to hand a query's rows over", e.maxArgs)
 	}
 	if e.sources, err = e.describe(ctx); err != nil {
 		return err
@@ -286,17 +293,21 @@ func (e *Env) Query(ctx context.Context, query string) (string, error) {
 		return "", err
 	}
 	timeout := time.Duration(c.QueryTimeoutSeconds) * time.Second
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	e.denied = false
-	out, err := e.run(ctx, statement, c.MaxRows, c.MaxResultBytes)
+	out, err := e.run(queryCtx, statement, c.MaxRows, c.MaxResultBytes)
 	switch {
+	case err == nil:
+		return out, nil // finished, however close to its end
 	case e.denied:
 		return "", e.refusal()
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case ctx.Err() != nil:
+		return "", ctx.Err() // the caller's own end came first
+	case errors.Is(queryCtx.Err(), context.DeadlineExceeded):
 		return "", fmt.Errorf("the query ran longer than %s", timeout)
 	}
-	return out, err
+	return "", err
 }
 
 // refusal is ErrNotGranted, saying what the task is granted.
@@ -382,7 +393,11 @@ func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string,
 	if len(columns) == 0 {
 		return "", errors.New("the statement brings back no rows: a query is a SELECT, WITH or VALUES")
 	}
-	r := &result{maxRows: maxRows, maxBytes: maxBytes}
+	// A row is handed over in parts, as a function takes so many arguments,
+	// each told which part of how many it is.
+	perCall := e.maxArgs - 3
+	parts := (len(columns) + perCall - 1) / perCall
+	r := &result{maxRows: maxRows, maxBytes: maxBytes, parts: parts}
 	header := make([]string, len(columns))
 	for i, c := range columns {
 		header[i] = flat(c)
@@ -395,9 +410,13 @@ func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string,
 	for i := range columns {
 		names[i] = ident(fmt.Sprintf("_c%d", i+1))
 	}
+	calls := make([]string, parts)
+	for k := range parts {
+		calls[k] = fmt.Sprintf("%s(%s, %d, %s)", rowFunction, quoteText(token), k, strings.Join(names[k*perCall:min((k+1)*perCall, len(names))], ", "))
+	}
 	// The statement on lines of its own: a comment ending it ends there.
-	whole := fmt.Sprintf("WITH _taskpack_q(%s) AS (\n%s\n) SELECT %s(%s, %s) FROM _taskpack_q",
-		strings.Join(names, ", "), q, rowFunction, quoteText(token), strings.Join(names, ", "))
+	whole := fmt.Sprintf("WITH _taskpack_q(%s) AS (\n%s\n) SELECT %s FROM _taskpack_q",
+		strings.Join(names, ", "), q, strings.Join(calls, ", "))
 	if _, err := e.conn.ExecContext(ctx, whole); err != nil {
 		return "", err
 	}
@@ -435,14 +454,15 @@ func init() {
 	sqlite.MustRegisterFunction(rowFunction, &sqlite.FunctionImpl{NArgs: -1, Scalar: takeRow})
 }
 
-// takeRow hands a row to the result its first argument names.
+// takeRow hands a part of a row to the result its first argument names; the
+// second says which part it is.
 func takeRow(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-	if len(args) > 0 {
-		if token, ok := args[0].(string); ok {
-			if r, ok := results.Load(token); ok {
-				r.(*result).take(args[1:])
-				return nil, nil
-			}
+	if len(args) > 1 {
+		token, _ := args[0].(string)
+		part, _ := args[1].(int64)
+		if r, ok := results.Load(token); ok {
+			r.(*result).takePart(int(part), args[2:])
+			return nil, nil
 		}
 	}
 	return nil, fmt.Errorf("%s is the service's own", rowFunction)
@@ -455,17 +475,38 @@ type result struct {
 	b                 strings.Builder
 	total             int
 	cut               bool
+	parts             int        // a row comes in so many parts
+	row               [][]string // the parts of the row coming, by their place
+	got               int        // the parts of it come so far
+}
+
+// takePart takes a part of the row coming at its place, in whatever order
+// SQLite computes the parts; once it has every part, it takes the row.
+func (r *result) takePart(part int, values []driver.Value) {
+	if r.row == nil {
+		r.row = make([][]string, r.parts)
+	}
+	cells := make([]string, len(values)) // the values last only this call
+	for i, v := range values {
+		cells[i] = cell(v)
+	}
+	r.row[part] = cells
+	if r.got++; r.got < r.parts {
+		return
+	}
+	var row []string
+	for _, p := range r.row {
+		row = append(row, p...)
+	}
+	r.row, r.got = nil, 0
+	r.take(row)
 }
 
 // take counts a row, and keeps it while there is room.
-func (r *result) take(values []driver.Value) {
+func (r *result) take(cells []string) {
 	r.total++
 	if r.total > r.maxRows || r.cut {
 		return // counted, not brought back
-	}
-	cells := make([]string, len(values))
-	for i, v := range values {
-		cells[i] = cell(v)
 	}
 	line := strings.Join(cells, "\t") + "\n"
 	if r.b.Len()+len(line) > r.maxBytes {
