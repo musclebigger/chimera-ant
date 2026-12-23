@@ -794,8 +794,27 @@ func TestAResultIsAtMostItsBytes(t *testing.T) {
 		t.Errorf("the rows there were: %s", got)
 	}
 	start := time.Now()
-	if _, err := env.Query(context.Background(), "SELECT length(randomblob(900000000))"); err == nil || !strings.Contains(err.Error(), "too big") || time.Since(start) > 3*time.Second {
-		t.Errorf("a value of 900 MB: %v after %s", err, time.Since(start))
+	for _, sql := range []string{
+		"SELECT length(randomblob(900000000))",
+		"SELECT randomblob(16000000) AS a, randomblob(16000000) AS b",
+		"SELECT length(group_concat(printf('%0200d', a.unnamed_0))) FROM payments a, payments b",
+	} {
+		if _, err := env.Query(context.Background(), sql); err == nil || !strings.Contains(err.Error(), "too big") {
+			t.Errorf("%s: %v, want it too big", sql, err)
+		}
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("values too big took %s to be refused", time.Since(start))
+	}
+	// The most a row may make: SQLite's most columns, each of the most a
+	// value may hold, cut to what a result brings back.
+	columns := make([]string, 2000)
+	for i := range columns {
+		columns[i] = fmt.Sprintf("randomblob(%d) AS b%d", 128<<10, i)
+	}
+	got, err := env.Query(context.Background(), "SELECT "+strings.Join(columns, ", "))
+	if err != nil || !strings.Contains(got, "超过 300 字节") {
+		t.Errorf("a row of 2000 values of 128 KiB: %.200q, %v", got, err)
 	}
 }
 
@@ -942,6 +961,18 @@ func TestPackagesOpenTogether(t *testing.T) {
 	}
 	if got := query(t, old, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
 		t.Errorf("the old data, read on: %s", got)
+	}
+}
+
+// TestAnEmptyUsageFileCountsNone: a usage file made empty, as a temporary
+// file is, counts no query yet.
+func TestAnEmptyUsageFileCountsNone(t *testing.T) {
+	usage := filepath.Join(t.TempDir(), "usage")
+	write(t, filepath.Dir(usage), "usage", "")
+	env := open(t, fixture(t, 3, nil), taskpack.Task{Sources: []string{"payments"}, Usage: usage})
+	query(t, env, "SELECT 1")
+	if data, _ := os.ReadFile(usage); string(data) != "1" {
+		t.Errorf("the usage file after a query: %q", data)
 	}
 }
 

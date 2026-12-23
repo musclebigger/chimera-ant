@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,28 @@ func TestTheToolsAreServedOverMCP(t *testing.T) {
 	}
 	if got, isErr := call(t, s, "read_document", map[string]any{"name": "manual"}); isErr || !strings.Contains(got, "8.3%") {
 		t.Errorf("read_document: %s", got)
+	}
+}
+
+// TestPackagesArePinned: every file of the packages kept here is downloaded
+// from one revision, as its checksum is of one: a branch moves on, and the
+// file would no longer match.
+func TestPackagesArePinned(t *testing.T) {
+	manifests, err := filepath.Glob(filepath.Join("..", "packages", "*", "package.json"))
+	if err != nil || len(manifests) == 0 {
+		t.Fatalf("no package: %v", err)
+	}
+	pinned := regexp.MustCompile(`^https://huggingface\.co/datasets/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
+	for _, m := range manifests {
+		p, err := taskpack.Load(filepath.Dir(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.Files {
+			if !pinned.MatchString(f.URL) {
+				t.Errorf("%s: %s is downloaded from %s, not one revision", p.Name, f.Path, f.URL)
+			}
+		}
 	}
 }
 

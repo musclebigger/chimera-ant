@@ -43,11 +43,15 @@ var ErrNotGranted = errors.New("the query reads what is not in the data sources 
 // attaches at most ten databases to a connection, one a source.
 const maxSources = 10
 
-// maxValue is the largest string or blob a query may make or read, so that
-// no query exhausts the server's memory (randomblob, printf, group_concat):
-// one larger fails as too big. What a query brings back is far less (the
-// package's max_result_bytes); this only bounds what it may compute with.
-const maxValue = 16 << 20
+// maxValue is the largest string or blob a query may make or read: one
+// larger fails as too big. A row holds at most 2000 values (SQLite's limit of
+// a statement's columns), all at once, so no row takes more than 2000 such:
+// 256 MiB, however a query makes them (randomblob, printf, group_concat),
+// and no query exhausts the server's memory. What a query brings back is far
+// less (the package's max_result_bytes); this bounds what it computes with.
+// SQLite's own bound of its heap would be the plainer one, but this build of
+// it does not keep the count that bound needs.
+const maxValue = 128 << 10
 
 // ErrQuotaUsed is what a query fails with once the task has run as many as the
 // package's compute allows.
@@ -343,7 +347,7 @@ func (e *Env) take() error {
 }
 
 // readUsage is how many queries the usage file at path counts; none, while
-// there is no such file.
+// there is no such file or it is empty.
 func readUsage(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -352,7 +356,11 @@ func readUsage(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	count := strings.TrimSpace(string(data))
+	if count == "" {
+		return 0, nil // made empty, as a temporary file is
+	}
+	n, err := strconv.Atoi(count)
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("taskpack: usage file %s holds %q, not a count of queries", path, data)
 	}
@@ -451,7 +459,9 @@ const rowFunction = "_taskpack_row"
 var results sync.Map
 
 func init() {
-	sqlite.MustRegisterFunction(rowFunction, &sqlite.FunctionImpl{NArgs: -1, Scalar: takeRow})
+	// The values are read where SQLite has them, not copied: a row may hold
+	// many large ones, and what is kept of them is far less (see takePart).
+	sqlite.MustRegisterFunction(rowFunction, &sqlite.FunctionImpl{NArgs: -1, Scalar: takeRow, VolatileArgs: true})
 }
 
 // takeRow hands a part of a row to the result its first argument names; the
@@ -481,14 +491,19 @@ type result struct {
 }
 
 // takePart takes a part of the row coming at its place, in whatever order
-// SQLite computes the parts; once it has every part, it takes the row.
+// SQLite computes the parts; once it has every part, it takes the row. Of a
+// row that is not to be kept nothing is read; of one that is, no more than
+// the room left in the result.
 func (r *result) takePart(part int, values []driver.Value) {
 	if r.row == nil {
 		r.row = make([][]string, r.parts)
 	}
 	cells := make([]string, len(values)) // the values last only this call
-	for i, v := range values {
-		cells[i] = cell(v)
+	if !r.cut && r.total < r.maxRows {
+		room := r.maxBytes - r.b.Len()
+		for i, v := range values {
+			cells[i] = cellWithin(v, room+1) // one more, to tell it overflows
+		}
 	}
 	r.row[part] = cells
 	if r.got++; r.got < r.parts {
@@ -593,6 +608,22 @@ func (e *Env) documents() []document {
 func documentName(path string) string {
 	base := filepath.Base(filepath.FromSlash(path))
 	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+// cellWithin is a value as a field of a result, cut at n bytes: a value may
+// be far larger than what a result brings back.
+func cellWithin(v any, n int) string {
+	n = max(n, 0) // the names of the columns alone may fill the result
+	switch x := v.(type) {
+	case []byte:
+		if len(x) > n {
+			x = x[:n]
+		}
+		return flat(string(x))
+	case string:
+		return flat(prefix(x, n))
+	}
+	return prefix(cell(v), n)
 }
 
 // cell is a value as a field of a result: on one line, holding no tab.
