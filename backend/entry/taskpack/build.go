@@ -22,7 +22,7 @@ import (
 
 // format is the version of how data sources are loaded: a database another
 // version built is built again.
-const format = 5
+const format = 6
 
 // built is the table a source's database records what it was built from in;
 // a data source's name starts with a letter, so none is named so, and a task
@@ -282,8 +282,9 @@ func csvKind(records [][]string, i int) string {
 		this := "TEXT"
 		switch {
 		case wholeNumber.MatchString(v):
-			if _, err := strconv.ParseInt(v, 10, 64); err == nil {
-				this = "INTEGER"
+			this = "INTEGER"
+			if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+				this = "REAL" // past what an INTEGER holds, as JSON's numbers are
 			}
 		case decimalNumber.MatchString(v):
 			this = "REAL"

@@ -835,6 +835,27 @@ func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
 	}
 }
 
+// TestAWholeNumberTooLargeForAnIntegerIsANumber: a whole number past what an
+// INTEGER holds is a number still, a REAL as JSON's is, so that its column
+// compares and orders as numbers do.
+func TestAWholeNumberTooLargeForAnIntegerIsANumber(t *testing.T) {
+	dir := t.TempDir()
+	contents := files(3)
+	contents["context/secret.csv"] = "id\n12345678901234567890\n5\n"
+	for name, data := range contents {
+		write(t, dir, name, data)
+	}
+	data, _ := json.Marshal(manifest(contents, nil))
+	write(t, dir, "package.json", string(data))
+	env := open(t, dir, everyFixtureSource)
+	if !strings.Contains(env.Sources(), "字段：id REAL\n") {
+		t.Errorf("the column's type:\n%s", env.Sources())
+	}
+	if got := query(t, env, "SELECT typeof(max(id)), max(id) > 1e19 FROM secret"); !strings.Contains(got, "\nreal\t1\n") {
+		t.Errorf("its largest: %s", got)
+	}
+}
+
 // TestAJSONSourceWithoutColumnsIsRefused: a JSON data source with no object
 // keys has no table to make, and says so.
 func TestAJSONSourceWithoutColumnsIsRefused(t *testing.T) {
