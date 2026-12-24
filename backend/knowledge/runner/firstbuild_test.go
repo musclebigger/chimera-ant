@@ -189,7 +189,8 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 // dropped is waited for no longer, and the build starts once the rest's work
 // is kept; dropping it again, or one never dispatched, changes nothing; a
 // build that started refuses a task dropped; one left waiting for no task
-// never starts.
+// never starts. The first round is what it was confirmed as, the tasks
+// dropped with the rest.
 func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
 	ctx := context.Background()
 	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
@@ -205,6 +206,12 @@ func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
 		if b, err := g.Dropped(ctx, "E1", task); err != nil || !slices.Equal(b.Tasks, []string{"T1"}) {
 			t.Errorf("dropping %s, not waited for: %+v, %v", task, b, err)
 		}
+	}
+	if b, err := g.Dispatched(ctx, "E1", []string{"T2", "T1"}); err != nil || !slices.Equal(b.Tasks, []string{"T1"}) {
+		t.Errorf("confirming the first round again, T2 dropped: %+v, %v", b, err)
+	}
+	if _, err := g.Dispatched(ctx, "E1", []string{"T1"}); !errors.Is(err, ErrOtherTasks) {
+		t.Errorf("confirming a first round of T1 alone: %v", err)
 	}
 	b, err := g.Advance(ctx, "E1")
 	if err != nil || !b.Released() || len(s.scopes) != 1 {

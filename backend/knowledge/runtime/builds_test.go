@@ -143,7 +143,10 @@ func TestATaskIsOfOneFirstRound(t *testing.T) {
 	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4", "T6"}, State: runner.BuildWaiting, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
 		t.Errorf("E3 trading T5 for T6: %v", err)
 	}
-	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildWaiting, Revision: 2}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildWaiting, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E3 waiting for T4 alone, T5 neither waited for nor dropped: %v", err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, Dropped: []string{"T5"}, State: runner.BuildWaiting, Revision: 2}))
 	if err := rt.View(ctx, func(r runtime.Reader) error {
 		if other, err := r.BuildFor("T5"); !runtime.IsNotFound(err) {
 			t.Errorf("T5, dropped, still a build's: %s, %v", other, err)
@@ -152,8 +155,8 @@ func TestATaskIsOfOneFirstRound(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildRunning, Revision: 3}))
-	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: nil, State: runner.BuildRunning, Revision: 4}); !errors.Is(err, runner.ErrOtherTasks) {
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, Dropped: []string{"T5"}, State: runner.BuildRunning, Revision: 3}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: nil, Dropped: []string{"T4", "T5"}, State: runner.BuildRunning, Revision: 4}); !errors.Is(err, runner.ErrOtherTasks) {
 		t.Errorf("dropping a task of a build that started: %v", err)
 	}
 }

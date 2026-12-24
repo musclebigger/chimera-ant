@@ -145,20 +145,21 @@ func serveTaskPack(args []string, in io.ReadCloser, out io.WriteCloser) error {
 // with -knowledge, opened to read alone, at the semantic version -version,
 // for as many asks as -max-asks, counted in the file -usage names across
 // every server one decision's members start, and those that read it in the
-// file -reads names, if it does. An asker of Task Agents starts it on its
-// stdio, as the service's own executable, with "knowledge-tools" first.
+// file -reads names, which an answer rests on. An asker of Task Agents
+// starts it on its stdio, as the service's own executable, with
+// "knowledge-tools" first.
 func serveKnowledge(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	fs := flag.NewFlagSet("knowledge-tools", flag.ContinueOnError)
 	knowledge := fs.String("knowledge", "", "the knowledge database")
 	version := fs.Int64("version", 0, "the semantic version asked of")
 	maxAsks := fs.Int("max-asks", 0, "how many asks one decision may make")
 	usage := fs.String("usage", "", "the file the decision's asks are counted in")
-	reads := fs.String("reads", "", "the file the asks that read the semantic layer are counted in (default: not counted)")
+	reads := fs.String("reads", "", "the file the asks that read the semantic layer are counted in")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *knowledge == "" || *version <= 0 || *maxAsks <= 0 || *usage == "" {
-		return errors.New("knowledge-tools: -knowledge, -version, -max-asks and -usage are required")
+	if *knowledge == "" || *version <= 0 || *maxAsks <= 0 || *usage == "" || *reads == "" {
+		return errors.New("knowledge-tools: -knowledge, -version, -max-asks, -usage and -reads are required")
 	}
 	store, err := knowledgesql.OpenReadOnly(*knowledge)
 	if err != nil {

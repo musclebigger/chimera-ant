@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,9 +72,13 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 	a.log.add("space %s", kind)
 	for _, tool := range req.Tools {
 		// As the tool would count an ask that read: Args are the version,
-		// the usage file and the reads file (see newFixture).
+		// the usage file, the reads file and the most asks (see newFixture).
 		if tool.Name == "knowledge" && a.asks != nil && a.asks(turn) {
-			k := Knowledge{MaxAsks: 100, Usage: tool.Args[1], Reads: tool.Args[2]}
+			most, err := strconv.Atoi(tool.Args[3])
+			if err != nil {
+				return harness.Response{}, err
+			}
+			k := Knowledge{MaxAsks: most, Usage: tool.Args[1], Reads: tool.Args[2]}
 			if err := errors.Join(k.take(), k.read()); err != nil {
 				return harness.Response{}, err
 			}
@@ -93,6 +98,7 @@ type workers struct {
 	running int
 	most    int
 	report  func(a Assignment) Report
+	fail    string // the task whose doing fails, if any
 }
 
 func (w *workers) Idle(context.Context) (int, error) { return w.idle, nil }
@@ -108,6 +114,9 @@ func (w *workers) Do(_ context.Context, a Assignment) (Report, error) {
 	w.running--
 	w.mu.Unlock()
 	w.log.add("do %s", a.Task)
+	if a.Task == w.fail {
+		return Report{}, errors.New("the Worker group broke down")
+	}
 	return w.report(a), nil
 }
 
@@ -225,7 +234,7 @@ func newFixture(t *testing.T, reply func(input string, turn int) string) *fixtur
 			if k.Runtime == nil {
 				t.Error("the knowledge tool was not given the runtime to serve")
 			}
-			return harness.Tool{Name: "knowledge", Command: "knowledge-tools", Args: []string{fmt.Sprint(k.Version), k.Usage, k.Reads}}
+			return harness.Tool{Name: "knowledge", Command: "knowledge-tools", Args: []string{fmt.Sprint(k.Version), k.Usage, k.Reads, fmt.Sprint(k.MaxAsks)}}
 		},
 		Gate:   f.gate,
 		Rounds: 3,
@@ -585,6 +594,48 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 	}
 	if in := g.agent.inputs[0]; !strings.Contains(in, "上一次运行的记忆") || !strings.Contains(in, "count payments by issuing_country") {
 		t.Errorf("the memory was not told:\n%s", in)
+	}
+}
+
+// TestAFailedFirstRoundLetsGoOfItsTasks: when a first-round task fails and
+// the Evaluation stops, the first build waits no more for the tasks not
+// accepted, so that the work that was is organized.
+func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
+	f.workers.fail = "eval-1-r1-t2"
+	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "broke down") {
+		t.Fatalf("a first round a task of which failed: %v", err)
+	}
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t2"}) || len(f.workers.written) != 1 {
+		t.Errorf("dropped %v, written %v; want t2 dropped, t1 written", f.gate.dropped, f.workers.written)
+	}
+}
+
+// TestARetryHasAsksOfItsOwn: an attempt that used every ask and gave no
+// decision that holds leaves the next one, a fresh collaboration, asks of its
+// own to read what it answers on.
+func TestARetryHasAsksOfItsOwn(t *testing.T) {
+	replies := []string{"no decision yet", answer}
+	f := newFixture(t, func(_ string, turn int) string { return replies[min(turn, len(replies)-1)] })
+	f.e.MaxAsks = 1
+	f.agent.asks = func(int) bool { return true }
+	populate(t, f.e.Knowledge)
+	res, err := f.e.Run(ctx, task)
+	if err != nil || res.Answer != "NL" {
+		t.Errorf("result %+v, %v", res, err)
+	}
+}
+
+// TestADispatchSaysWhatItCovers: a task dispatched without its range or its
+// measure is refused, saying so.
+func TestADispatchSaysWhatItCovers(t *testing.T) {
+	noMeasure := `<decision>{"dispatch": [{"subject": "s", "scope": "2023", "measure": " ", "brief": "b", "sources": ["payments"]}], "basis": "b"}</decision>`
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, noMeasure, dispatchOne, answer))
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.agent.inputs[1], "subject、scope、measure 和 brief 都不能为空") {
+		t.Errorf("a dispatch without its measure was not refused:\n%s", f.agent.inputs[1])
 	}
 }
 

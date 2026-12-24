@@ -49,7 +49,7 @@ func knowledgeBase(t *testing.T) (string, runtime.Version) {
 // knowledge-tools, the service serves the semantic layer of a knowledge
 // database at a version over MCP, counting the asks and those that read it,
 // and changes nothing of the database; it serves nothing without each of its
-// required flags, nor a database never made.
+// flags, nor a database never made.
 func TestTheServiceServesTaskAgentsTheSemanticLayer(t *testing.T) {
 	db, v := knowledgeBase(t)
 	before, err := os.ReadFile(db)
@@ -58,11 +58,11 @@ func TestTheServiceServesTaskAgentsTheSemanticLayer(t *testing.T) {
 	}
 	counts := t.TempDir()
 	usage, reads := filepath.Join(counts, "asks"), filepath.Join(counts, "reads")
-	args := []string{"-knowledge", db, "-version", fmt.Sprint(v), "-max-asks", "1", "-usage", usage}
+	args := []string{"-knowledge", db, "-version", fmt.Sprint(v), "-max-asks", "1", "-usage", usage, "-reads", reads}
 	toServer, toolsIn := io.Pipe()
 	toolsOut, fromServer := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- serveKnowledge(append(args, "-reads", reads), toServer, fromServer) }()
+	go func() { done <- serveKnowledge(args, toServer, fromServer) }()
 	answers := bufio.NewScanner(toolsOut)
 	ask := func(line string) string {
 		t.Helper()

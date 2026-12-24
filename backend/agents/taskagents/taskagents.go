@@ -229,11 +229,11 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 		return decision{}, err
 	}
 	var (
-		tools map[string][]harness.Tool
-		reads string
+		tools        map[string][]harness.Tool
+		usage, reads string
 	)
 	if version != runtime.InitialVersion {
-		usage := filepath.Join(r.dir, fmt.Sprintf("asks-%d", r.round))
+		usage = filepath.Join(r.dir, fmt.Sprintf("asks-%d", r.round))
 		reads = filepath.Join(r.dir, fmt.Sprintf("reads-%d", r.round))
 		tool := r.e.KnowledgeTool(Knowledge{Runtime: r.e.Knowledge, Version: version, MaxAsks: r.e.MaxAsks, Usage: usage, Reads: reads})
 		tools = map[string][]harness.Tool{}
@@ -242,13 +242,14 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 		}
 	}
 	s := situation{run: r, version: version, idle: idle, reads: reads}
-	// What was read counts for the attempt that read it: a fresh
-	// collaboration does not see what an earlier attempt's did.
+	// Each attempt is a fresh collaboration, which does not see what an
+	// earlier one read: it has asks of its own, and what it read counts for
+	// it alone.
 	fresh := func() error {
-		if reads == "" {
+		if usage == "" {
 			return nil
 		}
-		return os.Remove(reads)
+		return errors.Join(removed(usage), removed(reads))
 	}
 	var d decision
 	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, fresh, func(reply string) error {
@@ -264,6 +265,14 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	}
 	r.decisions = append(r.decisions, d.summary(r.round, version))
 	return d, nil
+}
+
+// removed removes the file at path, if there is one.
+func removed(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // latest is the latest committed version of the semantic layer.
@@ -302,7 +311,7 @@ func (r *run) turn(ctx context.Context, name, input string, tools map[string][]h
 	prompt := input
 	for attempt := 1; ; attempt++ {
 		if fresh != nil {
-			if err := fresh(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := fresh(); err != nil {
 				return err
 			}
 		}
@@ -354,6 +363,26 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 		}()
 	}
 	wg.Wait()
+	err := errors.Join(errs...)
+	if err != nil && r.round == 1 {
+		// The Evaluation stops: the first build waits no more for the tasks
+		// not accepted, so that the work that was is organized.
+		err = errors.Join(err, r.release(context.WithoutCancel(ctx)))
+	}
+	return err
+}
+
+// release drops from the first build the first round's tasks not accepted
+// or dropped yet.
+func (r *run) release(ctx context.Context) error {
+	var errs []error
+	for _, t := range r.tracks() {
+		if t.Round == 1 && t.State != Accepted && t.State != Dropped {
+			if _, err := r.e.Gate.Dropped(ctx, r.e.ID, t.Task); err != nil {
+				errs = append(errs, fmt.Errorf("taskagents: dropping task %s from the first build: %w", t.Task, err))
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 

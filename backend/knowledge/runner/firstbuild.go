@@ -43,11 +43,14 @@ const (
 // from being released.
 type Build struct {
 	Evaluation string
-	Tasks      []string
-	State      BuildState
-	Attempt    int    `json:",omitempty"`
-	Run        string `json:",omitempty"`
-	Version    string `json:",omitempty"`
+	// Tasks are the first round's tasks the build waits for; Dropped, those
+	// of them Task Agents dropped since, waited for no longer.
+	Tasks   []string
+	Dropped []string `json:",omitempty"`
+	State   BuildState
+	Attempt int    `json:",omitempty"`
+	Run     string `json:",omitempty"`
+	Version string `json:",omitempty"`
 	// Problems say why the build failed, or, for one waiting, which tasks'
 	// work is not kept yet.
 	Problems []string `json:",omitempty"`
@@ -131,7 +134,7 @@ func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string
 		switch {
 		case err != nil:
 			return Build{}, err
-		case ok && slices.Equal(b.Tasks, tasks):
+		case ok && slices.Equal(b.dispatched(), tasks):
 			return b, nil
 		case ok:
 			return b, fmt.Errorf("%w: %s dispatched %v", ErrOtherTasks, evaluation, b.Tasks)
@@ -141,6 +144,12 @@ func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string
 			return b, err
 		}
 	}
+}
+
+// dispatched are the tasks the first round dispatched: those the build waits
+// for and those dropped, in order.
+func (b Build) dispatched() []string {
+	return slices.Sorted(slices.Values(append(slices.Clone(b.Tasks), b.Dropped...)))
 }
 
 // Dropped takes task out of the first round the Evaluation's build waits for:
@@ -160,6 +169,7 @@ func (g *Gate) Dropped(ctx context.Context, evaluation, task string) (Build, err
 			return b, fmt.Errorf("%w: %s's first build is %s", ErrNotWaiting, evaluation, b.State)
 		}
 		b.Tasks = slices.DeleteFunc(slices.Clone(b.Tasks), func(t string) bool { return t == task })
+		b.Dropped = slices.Sorted(slices.Values(append(slices.Clone(b.Dropped), task)))
 		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
 			return b, err
 		}
@@ -167,11 +177,13 @@ func (g *Gate) Dropped(ctx context.Context, evaluation, task string) (Build, err
 }
 
 // Dropping reports whether b is kept build k with tasks of its first round
-// dropped: both waiting, b waiting for some of k's tasks and no other. Builds
-// keep such a revision as they keep one waiting for the same tasks.
+// dropped: both waiting, b waiting for fewer of k's tasks and no other, the
+// rest dropped. Builds keep such a revision as they keep one waiting for the
+// same tasks.
 func Dropping(k, b Build) bool {
 	return k.State == BuildWaiting && b.State == BuildWaiting && len(b.Tasks) < len(k.Tasks) &&
-		!slices.ContainsFunc(b.Tasks, func(t string) bool { return !slices.Contains(k.Tasks, t) })
+		!slices.ContainsFunc(b.Tasks, func(t string) bool { return !slices.Contains(k.Tasks, t) }) &&
+		slices.Equal(b.dispatched(), k.dispatched())
 }
 
 // Advance takes the Evaluation's first build as far as it goes now, and

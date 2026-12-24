@@ -108,8 +108,8 @@ func (s situation) decision(reply string) (decision, error) {
 	}
 	for i, t := range d.Dispatch {
 		switch {
-		case strings.TrimSpace(t.Subject) == "" || strings.TrimSpace(t.Brief) == "":
-			return decision{}, fmt.Errorf("第 %d 题：subject 和 brief 不能为空", i+1)
+		case strings.TrimSpace(t.Subject) == "" || strings.TrimSpace(t.Scope) == "" || strings.TrimSpace(t.Measure) == "" || strings.TrimSpace(t.Brief) == "":
+			return decision{}, fmt.Errorf("第 %d 题：subject、scope、measure 和 brief 都不能为空：写明主体、范围、口径和要查什么", i+1)
 		case len(t.Sources) == 0:
 			return decision{}, fmt.Errorf("第 %d 题：没有写用哪些数据源", i+1)
 		}
