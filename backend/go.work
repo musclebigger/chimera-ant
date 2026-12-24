@@ -4,6 +4,7 @@ use (
 	./agents/runner
 	./agents/semanticagents
 	./agents/taskagents
+	./agents/workers
 	./components/collaboration
 	./components/factory
 	./components/harness
@@ -29,5 +30,6 @@ replace (
 	prompt v0.0.0 => ./components/prompt
 	runner v0.0.0 => ./agents/runner
 	taskagents v0.0.0 => ./agents/taskagents
+	workers v0.0.0 => ./agents/workers
 	workspace v0.0.0 => ./components/workspace
 )

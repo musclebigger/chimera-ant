@@ -15,15 +15,15 @@ export const statuses = {
 
 const worker = [
   ['执行能力', [
-    ['运行会调用工具的 CLI agent', 'partial', 'harness 能运行 claude-code、codex、pi，它们会执行命令、读写文件（backend/components/harness）；还没有作为 Worker 运行组组装。'],
-    ['使用任务包提供的查询接口', 'todo', 'harness 已能接上任务包带来的 MCP 工具（目前只有 claude-code）；外部测试任务包和 Worker 运行组还不存在。'],
-    ['在任务包配给的弹性计算上执行查询，只带回结果', 'todo', ''],
+    ['运行会调用工具的 CLI agent', 'done', '#38，backend/agents/workers：空间由组件管理组装（factory.Assembly），每做一题跑一次协作（runner.Collaborate）；harness 能运行 claude-code、codex、pi'],
+    ['使用任务包提供的查询接口', 'done', '#38，任务包的查询接口（MCP）作为工具放在组装里交给运行组；带工具目前只有 claude-code 支持'],
+    ['在任务包配给的弹性计算上执行查询，只带回结果', 'done', '#38，查询在任务包的查询接口里、按任务包的计算配额执行（#37），运行组只带回结果'],
   ]],
   ['产出与汇报', [
-    ['按 Node Contract 产出：候选节点、证据引用、初始分类提案、不确定性', 'todo', ''],
-    ['做完单独向 Task Agents 汇报工作总结（查询、覆盖范围、缺口、结果摘要）', 'todo', ''],
-    ['被退回时补做这一份', 'todo', ''],
-    ['验收通过后写入自己的产出位置', 'todo', ''],
+    ['按 Node Contract 产出：候选节点、证据引用、初始分类提案、不确定性', 'done', '#38，交回 <report> JSON，严格解码，按 Node Contract 校验（production.Check）；字段只能依据授权的数据源、字段字典和文档，来源类型和版本由代码按任务包填；不合格带着原因重来，最多 3 次'],
+    ['做完单独向 Task Agents 汇报工作总结（查询、覆盖范围、缺口、结果摘要）', 'done', '#38，每题一份 taskagents.Report：工作总结和候选节点，逐份交给 Task Agents 验收'],
+    ['被退回时补做这一份', 'done', '#38，退回的题回到原来的运行组，带上原因和上一次交回的结果；运行组正忙就等它'],
+    ['验收通过后写入自己的产出位置', 'done', '#38，做这道题的运行组以自己的身份写入 Knowledge Runtime 的知识产出层，写不进别的运行组的 Work'],
   ]],
 ]
 
@@ -33,7 +33,7 @@ const work = [
     ['只有验收通过的工作才写入', 'done', '写入要带 Task Agents 的验收；写入后不可改，数据库也拒绝改写（#3）'],
   ]],
   ['内容', [
-    ['wiki 节点：Fact、Entity、局部 Claim，附查询语句和原始记录编号', 'partial', '候选节点带类别、陈述、所依据的字段（数据源、字段、位置、来源版本）、初始分类提案和不确定性（#3）；Worker 按 Node Contract 产出还没有接上'],
+    ['wiki 节点：Fact、Entity、局部 Claim，附查询语句和原始记录编号', 'done', '候选节点带类别、陈述、所依据的字段（数据源、字段、位置——查询条件写在这里、来源版本）、初始分类提案和不确定性（#3）；Worker 运行组按 Node Contract 产出（#38）'],
     ['字段可被语义层引用为 evidence', 'done', '证据必须是候选节点所依据的字段（#3）'],
   ]],
 ]
@@ -389,10 +389,15 @@ const taskAgentsRun1 = '2026-12-24 #39 功能测试第 1 次：真的 Task Agent
 const taskAgentsRun2 = '2026-12-24 #39 功能测试第 2 次，backend/testbed/.runs/TestE2ETaskAgents/20261224-143424'
 const taskAgentsRun3 = '2026-12-24 #39 功能测试第 3 次（回答必须先问语义层之后），backend/testbed/.runs/TestE2ETaskAgents/20261224-143827'
 const handBackRun = '2026-12-24 #39 补做出口的功能测试（语义层预先放一个只统计 2023 年 1 月的节点和一个证据不足事项），backend/testbed/.runs/TestE2ETaskAgentsHandBack/20261224-171125'
+const workersRun = '2026-12-24 #38 功能测试：真的 Task Agents 派给真的 Worker 运行组（agents/workers），backend/testbed/.runs/TestE2ETaskAgents/20261224-231843 与 TestE2ETaskAgentsHandBack/20261224-232310'
+const workersRunAfter = '2026-12-24 #38 改提示词后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261224-233040'
 const workerSpace = {
-  space: 'testbed 的 Worker 空间：主控（worker-lead 带 worker-1、worker-2）',
-  prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'verified']],
+  space: '真的 Worker 运行组（agents/workers）运行 testbed 组装的空间：一个带任务包查询工具的 agent（worker/node.md），一个运行组一次一题。最早的临时空间是主控（worker-lead 带 worker-1、worker-2，worker/lead.md、worker/worker.md），#38 完成后从 testbed 删除',
+  prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'revised']],
   lessons: [
+    ['交回格式由接收方校验，模型漏写时带着原因重来：两次运行里，Worker 第一次回复都只写了叙述，没有 <report> 块；运行组按「回复里没有 <report> 块」让它重来，第二次就交对了，不合格的结果没有到验收。只在提示词里要求格式不够；把「没有 <report> 块的回复不算交回，会被要求重来」写进 worker/node.md 后重跑，第一次就交对了。', workersRun + '；' + workersRunAfter],
+    ['模型出格式错误的方式不固定，靠接收方校验加上具体原因才兜得住：评审修复后的一次运行，Worker 第一次交回的 JSON 少了结尾的括号，第二次多写了一个 answer 字段，都按具体原因（unexpected EOF；unknown field "answer"）重来，第三次交对。严格解码不能放松：放过不认识的字段，拼错的字段名（如 feilds）会被悄悄吞掉。3 次的上限够用，但每次重来都是一轮完整的协作，格式出错的代价不小。', '2026-12-24 #38 评审修复后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261224-234831'],
+    ['字段的来源类型和版本由代码按任务包填，不由模型写：两次运行写入的 Work 里，数据源字段都是 database、文档（payments-readme）字段是 document，版本都是任务包里文件的 SHA-256；临时 Worker 原来一律记成 database，文档字段的类型是错的。', workersRun],
     ['主控拆分有效：主 agent 按主体切分（S11 给 worker-1，S12 给 worker-2），互不重叠，每份都带上它需要的数据，Worker 只做自己那份。', workerRun],
     ['结构不合格的产出由代码挡回，并说清原因：#39 的临时 Worker（一个带任务包查询工具的 agent，worker/node.md）第一次交回的结果里没有候选节点，Task Agents 按 Node Contract 校验后不经验收直接退回，并附上原因；第二次交回的三个候选节点都带上了字段和定位，验收通过后写入。', taskAgentsRun3],
     ['产出必须是机器可读、可校验的结构：主 agent 和两个 Worker 都按 Node Contract 写出了候选节点和证据引用，但都是 4KB 上下的 Markdown 叙述。Knowledge Runtime 要接收并校验产出，只靠提示词约束格式不够。', workerRun],
@@ -591,18 +596,18 @@ const relationProgress = {
   4: ['todo', '只有取消。', '纠正动作发回 Agent Runtime、写进 Agent 记忆。'],
   6: ['todo', '运行记录已保留在测试运行目录里。', '交给 Producer。'],
   8: ['todo', '', '人类行为记录交给 Producer。'],
-  '10-11': ['partial', '通用组装能组出一组 agent。', '按 Worker 运行组的职责组装。'],
-  '10-12': ['partial', '通用组装能组出一组 agent。', '按 Worker 运行组的职责组装。'],
+  '10-11': ['partial', 'Worker 运行组（agents/workers，#38）接受组件管理给的组装（factory.Assembly），testbed 替组件管理组出带任务包查询工具的空间。', '组件管理按 Worker 运行组的职责正式组装。'],
+  '10-12': ['partial', 'Worker 运行组（agents/workers，#38）接受组件管理给的组装（factory.Assembly），testbed 替组件管理组出带任务包查询工具的空间。', '组件管理按 Worker 运行组的职责正式组装。'],
   '10-13': ['partial', '通用组装能组出一组 agent。', '按 Semantic Agents 的必填参数组装。'],
   '10-14': ['partial', '通用组装能组出一组 agent。', '按 Task Agents 的必填参数组装。'],
-  16: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
-  18: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
-  46: ['todo', '', 'Worker 验收通过后写入自己的产出位置。'],
+  16: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
+  18: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
+  46: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
   30: ['partial', 'KCP 按版本读语义层、证据链、Semantic Diff 与运行记录（#12）。', '语义质量指标（#17）。'],
   33: ['done', 'KCP 的纠正入口经 Runtime.Correct 提交，冲突按记录拒绝（#12、#13）。', ''],
   43: ['partial', '组织结果作为变更请求经 Runtime.Submit 校验后原子生效，记入 Semantic Change Log（#3、#18）；testbed 的语义空间已经这样提交。', 'Semantic Agents 正式组装，提交时带上读到的版本；更新 Index。'],
-  47: ['todo', '', '从 Task Agents 空间派发到 Worker 运行组空间：一个 Worker 一题，不超过空闲 Worker 数。'],
-  72: ['todo', '', 'Worker 运行组向 Task Agents 空间汇报工作总结，逐份验收、退回补做。'],
+  47: ['done', 'Task Agents 一个 Worker 一题派发，不超过空闲 Worker 数（#39）；Worker 运行组一个运行组一次一题，同时做、互不等待（#38）。', ''],
+  72: ['done', 'Worker 运行组每题交回工作总结和候选节点，先校验再交给验收；Task Agents 逐份验收，退回的题回到原来的运行组补做（#38、#39）。', ''],
   50: ['todo', '', 'Task Board 转交给 Task Agents。'],
   51: ['todo', '', '外部测试任务进入 Task Board。'],
   54: ['todo', '', 'Semantic Agents 读取 Ontology、Index、Taxonomy。'],
