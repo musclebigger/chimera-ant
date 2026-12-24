@@ -308,6 +308,13 @@ func TestAnEndedBuildIsNeverTriedAgain(t *testing.T) {
 	}
 	g.Runner.release(building.Run)
 
+	// Not kept, a build is not told ended.
+	must(t, errOf(g.Dispatched(ctx, "E5", []string{"T5"})))
+	bs.onSave = func(Build) error { bs.onSave = nil; return errors.New("the database is gone") }
+	if b, err := g.Ended(ctx, "E5"); err == nil || b.State != BuildWaiting {
+		t.Errorf("ending, the keeping failing: %+v, %v; want it as found, waiting", b, err)
+	}
+
 	if _, err := g.Ended(ctx, "E9"); err == nil {
 		t.Error("ending the build of a first round never dispatched")
 	}
@@ -338,6 +345,34 @@ func TestABuildLeftBuildingIsEnded(t *testing.T) {
 	}
 	if rec, ok, _ := k.LoadRun(ctx, b.Run); !ok || rec.Exit.Reason != Abandoned {
 		t.Errorf("its run %+v, kept %v; want it abandoned", rec, ok)
+	}
+
+	// Its run ended, the build's keeping fails: ended again, the run is
+	// found ended, not made, and the build is ended.
+	k = &knowledge{failSave: 1}
+	s = &space{}
+	bs = &builds{work: map[string]bool{"T1": true}}
+	g = &Gate{Runner: newRunner(k, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1"})))
+	if b, err := g.Advance(ctx, "E1"); err == nil || b.State != BuildRunning {
+		t.Fatalf("an attempt whose run was not kept: %+v, %v", b, err)
+	}
+	k.mu.Lock()
+	k.failSave = 0
+	k.mu.Unlock()
+	bs.onSave = func(b Build) error {
+		bs.onSave = nil
+		return errors.New("the database is gone")
+	}
+	if b, err := g.Ended(ctx, "E1"); err == nil || b.State != BuildRunning {
+		t.Fatalf("ending, the build's keeping failing: %+v, %v; want it as found, building", b, err)
+	}
+	if kept, _, _ := bs.LoadBuild(ctx, "E1"); kept.State != BuildRunning {
+		t.Fatalf("the build kept %+v; want it still building", kept)
+	}
+	saved := len(k.saved)
+	if b, err := g.Ended(ctx, "E1"); err != nil || b.State != BuildEnded || len(s.scopes) != 0 || len(k.saved) != saved {
+		t.Errorf("ended again: %+v, %v; the space was given %v, %d run records kept since", b, err, s.scopes, len(k.saved)-saved)
 	}
 
 	// Left by a restart, its run kept running.

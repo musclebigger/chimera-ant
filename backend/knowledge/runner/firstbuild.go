@@ -238,8 +238,13 @@ func (g *Gate) Ended(ctx context.Context, evaluation string) (Build, error) {
 			}
 			continue
 		}
-		b.State = BuildEnded
-		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
+		ended := b
+		ended.State = BuildEnded
+		switch err := g.keep(ctx, &ended); {
+		case err == nil:
+			return ended, nil
+		case !errors.Is(err, ErrStaleBuild):
+			// Not kept: the build is as it was found.
 			return b, err
 		}
 	}
@@ -269,11 +274,13 @@ func (g *Gate) endLeft(ctx context.Context, b Build) (Build, error) {
 			return b, err
 		}
 	}
-	b.State, b.Problems = BuildEnded, []string{left}
-	if err := g.keep(ctx, &b); err != nil {
+	ended := b
+	ended.State, ended.Problems = BuildEnded, []string{left}
+	if err := g.keep(ctx, &ended); err != nil {
+		// Not kept: the build is as it was found.
 		return b, err
 	}
-	return b, nil
+	return ended, nil
 }
 
 // Advance takes the Evaluation's first build as far as it goes now, and
