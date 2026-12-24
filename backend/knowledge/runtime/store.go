@@ -96,7 +96,8 @@ type Reader interface {
 	Runs(state runner.State) ([]*runner.RunRecord, error)
 	// Build returns the first build kept for the Evaluation.
 	Build(evaluation string) (*runner.Build, error)
-	// BuildFor returns the Evaluation whose first build waits for the task.
+	// BuildFor returns the Evaluation whose first round dispatched the task:
+	// whose first build waits for it, or did, until it was dropped.
 	BuildFor(task string) (string, error)
 
 	// The backlog.

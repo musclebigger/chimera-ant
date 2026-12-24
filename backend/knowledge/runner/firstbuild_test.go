@@ -59,7 +59,7 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	if b.Revision != kept.Revision+1 {
 		return fmt.Errorf("build %s revision %d: %w", b.Evaluation, b.Revision, ErrStaleBuild)
 	}
-	if ok && !slices.Equal(b.Tasks, kept.Tasks) && !Dropping(kept, b) {
+	if !ok && len(b.Dropped) > 0 || ok && !(slices.Equal(b.Tasks, kept.Tasks) && slices.Equal(b.Dropped, kept.Dropped)) && !Dropping(kept, b) {
 		return fmt.Errorf("build %s: %w", b.Evaluation, ErrOtherTasks)
 	}
 	for _, other := range s.kept {

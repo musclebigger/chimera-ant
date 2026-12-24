@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -57,6 +58,8 @@ type agent struct {
 	log    *log
 	asks   func(turn int) bool
 	reply  func(input string, turn int) string
+	// after, if set, is called once a turn has asked, with its tools.
+	after func(turn int, tools []harness.Tool)
 }
 
 func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, error) {
@@ -83,6 +86,9 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 				return harness.Response{}, err
 			}
 		}
+	}
+	if a.after != nil {
+		a.after(turn, req.Tools)
 	}
 	return harness.Response{Output: []byte(a.reply(string(req.Input), turn))}, nil
 }
@@ -128,14 +134,19 @@ func (w *workers) Write(_ context.Context, r Report, acc production.Acceptance) 
 	return nil
 }
 
-// gate is a scripted gate of the first build: it releases it at the
-// attempt release says, counted from 1; 0 never.
+// gate is a scripted gate of the first build: another builds it the first
+// running times it is advanced; then it releases it at the attempt release
+// says, counted from 1, 0 never, at version, "0" if not set; onRelease, if
+// set, is called as it releases it.
 type gate struct {
 	log        *log
 	dispatched []string
 	dropped    []string
+	running    int
 	release    int
 	attempts   int
+	version    string
+	onRelease  func()
 }
 
 func (g *gate) Dropped(_ context.Context, evaluation, task string) (krunner.Build, error) {
@@ -152,6 +163,10 @@ func (g *gate) Dispatched(_ context.Context, evaluation string, tasks []string) 
 
 func (g *gate) Advance(_ context.Context, evaluation string) (krunner.Build, error) {
 	g.log.add("gate advance")
+	if g.running > 0 {
+		g.running--
+		return krunner.Build{Evaluation: evaluation, State: krunner.BuildRunning}, nil
+	}
 	return g.attempt(evaluation), nil
 }
 
@@ -165,7 +180,14 @@ func (g *gate) attempt(evaluation string) krunner.Build {
 	if g.attempts != g.release {
 		return krunner.Build{Evaluation: evaluation, State: krunner.BuildFailed, Attempt: g.attempts, Problems: []string{"no usable layer"}}
 	}
-	return krunner.Build{Evaluation: evaluation, State: krunner.BuildReady, Attempt: g.attempts, Version: "1"}
+	if g.onRelease != nil {
+		g.onRelease()
+	}
+	version := g.version
+	if version == "" {
+		version = "0"
+	}
+	return krunner.Build{Evaluation: evaluation, State: krunner.BuildReady, Attempt: g.attempts, Version: version}
 }
 
 // candidate is one the Node Contract takes.
@@ -598,16 +620,77 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 }
 
 // TestAFailedFirstRoundLetsGoOfItsTasks: when a first-round task fails and
-// the Evaluation stops, the first build waits no more for the tasks not
-// accepted, so that the work that was is organized.
+// the Evaluation stops, the first build waits for none of the first round's
+// tasks any more, so that the work accepted is organized beside the main
+// line.
 func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
 	f.workers.fail = "eval-1-r1-t2"
 	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "broke down") {
 		t.Fatalf("a first round a task of which failed: %v", err)
 	}
-	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t2"}) || len(f.workers.written) != 1 {
-		t.Errorf("dropped %v, written %v; want t2 dropped, t1 written", f.gate.dropped, f.workers.written)
+	slices.Sort(f.gate.dropped)
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || len(f.workers.written) != 1 {
+		t.Errorf("dropped %v, written %v; want both dropped, t1 written", f.gate.dropped, f.workers.written)
+	}
+}
+
+// TestTheSecondRoundReadsWhatTheBuildReleased: the second round asks of the
+// semantic layer at the version the first build was released at, not at one
+// committed after, which the gate never judged; later rounds read the latest.
+func TestTheSecondRoundReadsWhatTheBuildReleased(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, dispatchOne, answer))
+	f.agent.asks = func(int) bool { return true }
+	v := populate(t, f.e.Knowledge)
+	var later runtime.Version
+	f.gate.version = fmt.Sprint(v)
+	f.gate.onRelease = func() {
+		later = submit(t, f.e.Knowledge, "a correction after the build was judged",
+			semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "later", Sources: []semantic.Source{{Work: "W1", Candidate: "c3"}}})
+	}
+	res, err := f.e.Run(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []runtime.Version
+	for _, k := range f.asked {
+		read = append(read, k.Version)
+	}
+	// Round 1 at v, round 2 at v as released, round 3 at the latest.
+	if len(read) != 3 || read[1] != v || read[2] != later || res.Version != later {
+		t.Errorf("versions read %v, answered at %d; want round 2 at %d and round 3 at %d", read, res.Version, v, later)
+	}
+}
+
+// TestAFirstBuildAnotherRunsIsWaitedFor: a first build another runs is
+// waited for until it is released.
+func TestAFirstBuildAnotherRunsIsWaitedFor(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.running = 2
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.Join(f.log.all(), "\n"), "gate advance"); n != 3 {
+		t.Errorf("advanced %d times, want 3: twice while another built it, then released", n)
+	}
+}
+
+// TestALockLeftByAnAttemptDoesNotReachTheNext: an attempt whose tool server
+// stopped holding the lock of its asks leaves the next attempt, a fresh
+// collaboration, asks of its own.
+func TestALockLeftByAnAttemptDoesNotReachTheNext(t *testing.T) {
+	replies := []string{"no decision yet", answer}
+	f := newFixture(t, func(_ string, turn int) string { return replies[min(turn, len(replies)-1)] })
+	f.agent.asks = func(int) bool { return true }
+	populate(t, f.e.Knowledge)
+	f.agent.after = func(turn int, tools []harness.Tool) {
+		if turn == 0 {
+			os.WriteFile(tools[0].Args[1]+".lock", nil, 0o600) // as a server stopped mid-ask leaves it
+		}
+	}
+	res, err := f.e.Run(ctx, task)
+	if err != nil || res.Answer != "NL" {
+		t.Errorf("result %+v, %v", res, err)
 	}
 }
 

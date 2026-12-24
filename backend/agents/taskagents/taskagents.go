@@ -22,8 +22,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"entry/taskpack"
 	"factory"
@@ -188,7 +190,9 @@ type run struct {
 	task  Task
 	dir   string
 	round int
-	turns int
+	// released is the semantic version the first build was released at,
+	// the second round's to read; InitialVersion while there is none.
+	released runtime.Version
 
 	mu     sync.Mutex // the result's tracks, while tasks are worked on at once
 	result Result
@@ -198,15 +202,30 @@ type run struct {
 
 // firstBuild has the gate build the semantic layer from the first round's
 // accepted work, which it was told of as the round was dispatched, and waits
-// until it is released; a build that failed is tried again, up to maxBuilds
-// attempts in all.
+// until it is released, as long as ctx lets it; a build that failed is tried
+// again, up to maxBuilds attempts in all.
 func (r *run) firstBuild(ctx context.Context) error {
 	if !slices.ContainsFunc(r.result.Tracks, func(t Track) bool { return t.Round == 1 && t.State == Accepted }) {
 		return nil // nothing to build from: the second round asks of what is there
 	}
 	b, err := r.e.Gate.Advance(ctx, r.e.ID)
-	for attempt := 1; err == nil && b.State == krunner.BuildFailed && attempt < maxBuilds; attempt++ {
-		b, err = r.e.Gate.Retry(ctx, r.e.ID)
+	for attempt := 1; err == nil; {
+		switch {
+		case b.State == krunner.BuildRunning:
+			// Another builds it: it is waited for.
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("taskagents: waiting for the first build: %w", context.Cause(ctx))
+			case <-time.After(buildPoll):
+			}
+			b, err = r.e.Gate.Advance(ctx, r.e.ID)
+			continue
+		case b.State == krunner.BuildFailed && attempt < maxBuilds:
+			attempt++
+			b, err = r.e.Gate.Retry(ctx, r.e.ID)
+			continue
+		}
+		break
 	}
 	if err != nil {
 		return fmt.Errorf("taskagents: first build: %w", err)
@@ -214,45 +233,54 @@ func (r *run) firstBuild(ctx context.Context) error {
 	if !b.Released() {
 		return fmt.Errorf("taskagents: the first build is %s, not released: %v", b.State, b.Problems)
 	}
+	v, err := strconv.ParseInt(b.Version, 10, 64)
+	if err != nil {
+		return fmt.Errorf("taskagents: the first build was released at %q, no semantic version", b.Version)
+	}
+	r.released = runtime.Version(v)
 	return nil
 }
 
-// decide has the space decide, at the latest version of the semantic layer,
-// whether to answer or what to dispatch.
+// buildPoll is how often a first build another runs is looked at again.
+const buildPoll = time.Second
+
+// decide has the space decide whether to answer or what to dispatch: at the
+// version the first build was released at in the second round, at the
+// latest version otherwise.
 func (r *run) decide(ctx context.Context) (decision, error) {
 	version, err := r.latest(ctx)
 	if err != nil {
 		return decision{}, err
 	}
+	if r.round == 2 && r.released != runtime.InitialVersion {
+		version = r.released
+	}
 	idle, err := r.e.Workers.Idle(ctx)
 	if err != nil {
 		return decision{}, err
 	}
-	var (
-		tools        map[string][]harness.Tool
-		usage, reads string
-	)
-	if version != runtime.InitialVersion {
-		usage = filepath.Join(r.dir, fmt.Sprintf("asks-%d", r.round))
-		reads = filepath.Join(r.dir, fmt.Sprintf("reads-%d", r.round))
-		tool := r.e.KnowledgeTool(Knowledge{Runtime: r.e.Knowledge, Version: version, MaxAsks: r.e.MaxAsks, Usage: usage, Reads: reads})
-		tools = map[string][]harness.Tool{}
-		for _, asker := range r.e.Space.Askers {
-			tools[asker] = []harness.Tool{tool}
-		}
-	}
-	s := situation{run: r, version: version, idle: idle, reads: reads}
+	s := situation{run: r, version: version, idle: idle}
 	// Each attempt is a fresh collaboration, which does not see what an
-	// earlier one read: it has asks of its own, and what it read counts for
-	// it alone.
-	fresh := func() error {
-		if usage == "" {
+	// earlier one read: it has asks of its own, counted apart, so that what
+	// one left, such as a lock, does not reach the next.
+	reads := func(attempt int) string { return filepath.Join(r.dir, fmt.Sprintf("reads-%d-%d", r.round, attempt)) }
+	tools := func(attempt int) map[string][]harness.Tool {
+		if version == runtime.InitialVersion {
 			return nil
 		}
-		return errors.Join(removed(usage), removed(reads))
+		usage := filepath.Join(r.dir, fmt.Sprintf("asks-%d-%d", r.round, attempt))
+		tool := r.e.KnowledgeTool(Knowledge{Runtime: r.e.Knowledge, Version: version, MaxAsks: r.e.MaxAsks, Usage: usage, Reads: reads(attempt)})
+		out := map[string][]harness.Tool{}
+		for _, asker := range r.e.Space.Askers {
+			out[asker] = []harness.Tool{tool}
+		}
+		return out
 	}
 	var d decision
-	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, fresh, func(reply string) error {
+	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, func(reply string, attempt int) error {
+		if version != runtime.InitialVersion {
+			s.reads = reads(attempt)
+		}
 		var err error
 		d, err = s.decision(reply)
 		return err
@@ -267,14 +295,6 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	return d, nil
 }
 
-// removed removes the file at path, if there is one.
-func removed(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // latest is the latest committed version of the semantic layer.
 func (r *run) latest(ctx context.Context) (runtime.Version, error) {
 	var v runtime.Version
@@ -285,43 +305,39 @@ func (r *run) latest(ctx context.Context) (runtime.Version, error) {
 	return v, err
 }
 
-// turn has the space take a turn on input, the askers given tools, until its
-// reply holds a decision accept takes: told why one did not, it tries again,
-// up to maxAttempts. fresh, if set, is called before each attempt.
-func (r *run) turn(ctx context.Context, name, input string, tools map[string][]harness.Tool, fresh func() error, accept func(reply string) error) error {
-	a := r.e.Space.Assembly
-	if len(tools) > 0 {
-		merged := map[string][]harness.Tool{}
-		for k, v := range a.Tools {
-			merged[k] = v
-		}
-		for k, v := range tools {
-			merged[k] = append(slices.Clip(merged[k]), v...)
-		}
-		a.Tools = merged
-	}
-	u, err := factory.Build(a)
-	if err != nil {
-		return fmt.Errorf("taskagents: %w", err)
-	}
+// turn has the space take a turn on input, the askers of each attempt given
+// what tools, if set, says, until its reply holds a decision accept takes:
+// told why one did not, it tries again, up to maxAttempts.
+func (r *run) turn(ctx context.Context, name, input string, tools func(attempt int) map[string][]harness.Tool, accept func(reply string, attempt int) error) error {
 	emit := r.e.Space.Emit
 	if emit == nil {
 		emit = func(runner.Event) {}
 	}
 	prompt := input
 	for attempt := 1; ; attempt++ {
-		if fresh != nil {
-			if err := fresh(); err != nil {
-				return err
+		a := r.e.Space.Assembly
+		if tools != nil {
+			if extra := tools(attempt); len(extra) > 0 {
+				merged := map[string][]harness.Tool{}
+				for k, v := range a.Tools {
+					merged[k] = v
+				}
+				for k, v := range extra {
+					merged[k] = append(slices.Clip(merged[k]), v...)
+				}
+				a.Tools = merged
 			}
 		}
-		r.turns++
+		u, err := factory.Build(a)
+		if err != nil {
+			return fmt.Errorf("taskagents: %w", err)
+		}
 		id := fmt.Sprintf("%s-%s-%d", r.e.ID, name, attempt)
 		reply, err := runner.Collaborate(ctx, u, id, r.e.Space.Entry, prompt, runner.Options{Concurrency: r.e.Space.Concurrency}, emit)
 		if err != nil {
 			return fmt.Errorf("taskagents: %s: %w", name, err)
 		}
-		err = accept(reply)
+		err = accept(reply, attempt)
 		if err == nil {
 			return nil
 		}
@@ -365,19 +381,21 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	wg.Wait()
 	err := errors.Join(errs...)
 	if err != nil && r.round == 1 {
-		// The Evaluation stops: the first build waits no more for the tasks
-		// not accepted, so that the work that was is organized.
+		// The Evaluation stops, and the first build with it: it waits for
+		// none of the first round's tasks any more, so that the work accepted
+		// is organized beside the main line.
 		err = errors.Join(err, r.release(context.WithoutCancel(ctx)))
 	}
 	return err
 }
 
-// release drops from the first build the first round's tasks not accepted
-// or dropped yet.
+// release drops from the first build every first-round task it waits for:
+// those not accepted, whose work will not come, and those accepted, whose
+// work is then left to organizing beside the main line.
 func (r *run) release(ctx context.Context) error {
 	var errs []error
 	for _, t := range r.tracks() {
-		if t.Round == 1 && t.State != Accepted && t.State != Dropped {
+		if t.Round == 1 && t.State != Dropped {
 			if _, err := r.e.Gate.Dropped(ctx, r.e.ID, t.Task); err != nil {
 				errs = append(errs, fmt.Errorf("taskagents: dropping task %s from the first build: %w", t.Task, err))
 			}
@@ -469,7 +487,7 @@ func (r *run) review(ctx context.Context, a Assignment, rep Report) (verdict, er
 	left := maxReturns - len(a.Returns)
 	var v verdict
 	name := fmt.Sprintf("r%d-%s-review%d", r.round, a.Task, len(a.Returns)+1)
-	err := r.turn(ctx, name, s.review(a, rep, left), nil, nil, func(reply string) error {
+	err := r.turn(ctx, name, s.review(a, rep, left), nil, func(reply string, _ int) error {
 		var err error
 		v, err = parseVerdict(reply, left)
 		return err

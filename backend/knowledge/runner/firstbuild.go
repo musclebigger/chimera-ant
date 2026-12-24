@@ -154,9 +154,12 @@ func (b Build) dispatched() []string {
 
 // Dropped takes task out of the first round the Evaluation's build waits for:
 // Task Agents ended it without accepting its work, so none of it will be
-// kept. Dropping a task the build does not wait for, or again, changes
-// nothing; once the build started, a task of it is refused with an error that
-// wraps ErrNotWaiting. A build left waiting for no task never starts.
+// kept, or stopped the Evaluation, so that what was kept is organized beside
+// the main line, which leaves alone only the work of the tasks a build not
+// ready waits for. A task dropped is still of the first round that dispatched
+// it. Dropping a task the build does not wait for, or again, changes nothing;
+// once the build started, a task of it is refused with an error that wraps
+// ErrNotWaiting. A build left waiting for no task never starts.
 func (g *Gate) Dropped(ctx context.Context, evaluation, task string) (Build, error) {
 	for {
 		b, err := g.load(ctx, evaluation)

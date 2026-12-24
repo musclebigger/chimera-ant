@@ -833,8 +833,11 @@ func (t *txn) Build(evaluation string) (*runner.Build, error) {
 // BuildFor implements runtime.Reader.
 func (t *txn) BuildFor(task string) (string, error) {
 	var evaluation string
+	// A task dropped is still of the first round that dispatched it.
 	err := t.q.QueryRowContext(t.ctx, `SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Tasks')
-		WHERE json_each.value = ?`, task).Scan(&evaluation)
+		WHERE json_each.value = ?1
+		UNION SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Dropped')
+		WHERE json_each.value = ?1`, task).Scan(&evaluation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: first build waiting for task %s", semantic.ErrNotFound, task)
 	}
