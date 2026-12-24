@@ -29,21 +29,21 @@ func TestADatabaseIsBuiltFromTheDataChecked(t *testing.T) {
 [task]
 name = "pack/a"
 
-[metadata]
+[metadata.fuwalls]
 task_type = "测试"
 
-[metadata.compute]
+[metadata.fuwalls.compute]
 query_timeout_seconds = 5
 max_rows = 10
 max_result_bytes = 1000
 max_queries = 10
 
-[[metadata.data_sources]]
+[[metadata.fuwalls.data_sources]]
 name = "a"
 path = "a.csv"
 rows = 2
 
-[[metadata.files]]
+[[metadata.fuwalls.files]]
 path = "a.csv"
 size = %d
 sha256 = "%s"

@@ -1,8 +1,9 @@
 # A package is a Harbor task, kept here but for the files of its environment
 # that are downloaded (go run ./cmd/fetch): they are linked from .cache, where
 # each is downloaded once, and the database is built from them in memory.
+# Only what is downloaded is ignored: a file a task keeps, with no url, is
+# kept here with it.
 /.cache/
-/*/*/environment/*
-!/*/*/environment/Dockerfile
+/dabstep/*/environment/context/
 # Left by running a verifier's selftest.
 __pycache__/

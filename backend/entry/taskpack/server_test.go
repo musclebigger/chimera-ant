@@ -3,7 +3,9 @@ package taskpack_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,8 +135,10 @@ func TestDABstep(t *testing.T) {
 		}
 	}
 	dir := filepath.Join("..", "packages", "dabstep", "task-5")
-	if err := taskpack.Verify(dir); err != nil {
+	if err := taskpack.Verify(dir); errors.Is(err, fs.ErrNotExist) {
 		t.Skipf("DABstep is not downloaded (go run ./cmd/fetch dabstep): %v", err)
+	} else if err != nil {
+		t.Fatal(err)
 	}
 	p, err := taskpack.Load(dir)
 	if err != nil {

@@ -25,18 +25,18 @@ Task Agents 把题目拆成任务派给 Worker，Worker 用任务包的查询接
 | 路径 | 内容 |
 |---|---|
 | `instruction.md` | 题面：问什么，答案按什么格式交付 |
-| `task.toml` | Harbor 的任务配置。fuwalls 读其中三项：`[task]` 的 `name`（`org/name`）；`artifacts`，只能有一个，是答案交付到的路径；`[metadata]`，fuwalls 需要的执行环境（见「元数据」）。时限、资源、网络等其他设置归 Harbor |
+| `task.toml` | Harbor 的任务配置。fuwalls 读其中几项：`[task]` 的 `name`（`org/name`，不含 `..`）；`artifacts`，只能有一个，是答案交付到的路径；`[metadata]` 的 `difficulty`，是难度；`[metadata.fuwalls]`，fuwalls 需要的执行环境（见「元数据」）。时限、资源、网络等其他设置，以及 `[metadata]` 里 Harbor 任务自己放的其他键（比如 Harbor 任务模板里的 `category`），都归 Harbor |
 | `environment/` | agent 能看到的东西：Dockerfile，以及数据和文档 |
 | `tests/`（可选） | verifier，入口是 `tests/test.sh`，按 Harbor 的约定把分数写进 `/logs/verifier/reward.txt`。没有 `tests/` 的任务是盲测：照样回答，只是不判分 |
 | `solution/`（可选） | 参考解，Harbor 的 oracle agent 用它验证 verifier 能给满分 |
 
 一组任务是一个 dataset：一个目录，每个子目录是一个任务。dataset 放在 [packages](packages/) 下。
 
-fuwalls 的 Worker 不进容器：Dockerfile 不执行，只把 `[metadata]` 里列出的 `environment/` 文件装进查询接口。Dockerfile 留着，是为了让任务包仍是合法的 Harbor 任务，verifier 和其他 Harbor agent 照常用它。答案和评分规则只在 `tests/`、`solution/` 里，任务包从不把它们交给答题的 agent；`taskpack` 也不读它们的内容，只看任务有没有 verifier，并核对 `environment/` 里没有和它们内容相同的文件。
+fuwalls 的 Worker 不进容器：Dockerfile 不执行，只把 `[metadata.fuwalls]` 里列出的 `environment/` 文件装进查询接口。Dockerfile 留着，是为了让任务包仍是合法的 Harbor 任务，verifier 和其他 Harbor agent 照常用它。答案和评分规则只在 `tests/`、`solution/` 里，任务包从不把它们交给答题的 agent。`taskpack` 只用它们做两件事：看任务有没有 verifier；读出 `tests/`、`solution/` 里每个普通文件，算出 SHA-256，核对 `environment/` 里列出的文件没有和它们一字不差的。这是逐字节的比对：内容差一个字节（比如少个换行）的副本、`tests/` 里指向别处的链接，都核对不到。
 
 ### 下载
 
-数据和由数据建成的查询库都不进版本库。`[metadata]` 的 `files` 写明每个文件的路径（相对 `environment/`）、大小、SHA-256，以及下载地址；没有下载地址的文件随任务一起交来，比如人上传的任务包。下载地址要固定在数据集的某一个提交上（比如 HuggingFace 的 `resolve/<提交>/`），不能跟着分支走，否则上游一更新，文件就和元数据对不上了：
+数据和由数据建成的查询库都不进版本库。`[metadata.fuwalls]` 的 `files` 写明每个文件的路径（相对 `environment/`）、大小、SHA-256，以及下载地址；没有下载地址的文件随任务一起交来，比如人上传的任务包。下载地址要固定在数据集的某一个提交上（比如 HuggingFace 的 `resolve/<提交>/`），不能跟着分支走，否则上游一更新，文件就和元数据对不上了：
 
 ```sh
 cd backend/entry
@@ -44,18 +44,18 @@ go run ./cmd/fetch          # 下载所有 dataset
 go run ./cmd/fetch dabstep  # 只下载一个
 ```
 
-每个文件只下载一次，放进 `packages/.cache`，以 SHA-256 命名，再硬链接进每个用到它的任务；链接不了（比如不在同一个卷上）就复制。所以同一个 dataset 的题共用一份数据，不会每题各存一份。已经存在且校验一致的文件不会重复下载；下载的文件和元数据对不上时拒绝保留。每次下载、链接或复制都先写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到任务里别的文件。
+每个文件只下载一次，放进 `packages/.cache`，以 SHA-256 命名，再硬链接进每个用到它的任务；链接不了（比如不在同一个卷上）就复制。所以同一个 dataset 的题共用一份数据，不会每题各存一份。已经存在且校验一致的文件不会重复下载；下载的文件和元数据对不上时拒绝保留。每次下载、链接或复制都先写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到任务里别的文件。下载被强行中断时，这个临时文件（`.<随机名>.part`）会留下，不会自动清掉。缓存里的文件不是普通文件（比如是链接）时也改为复制。版本库只忽略下载来的文件（`packages/.gitignore`），随任务交来的文件跟任务一起进版本库；任务里的脚本、verifier、Dockerfile 等文本文件一律用 LF（`packages/.gitattributes`），其他文件逐字节保留。
 
-任务的文件只在 `environment/` 里读写：`environment/` 本身或其中的子目录如果是指向别处的链接（符号链接或 Windows 的 junction），下载、校验、建库、读数据和读文档都不会经由它走到外面，而是报错。
+任务的文件只在 `environment/` 里读写：`environment/` 本身或其中的子目录如果是指向别处的链接（符号链接或 Windows 的 junction），下载、校验、建库、读数据和读文档都不会经由它走到外面，而是报错。只有一处例外：硬链接是按路径建的（Go 的 `os.Root` 没有建硬链接的方法），如果在建好目录之后、建链接之前，有人把那个目录换成指向别处的链接，硬链接会建到外面；随后经 `environment/` 找不到这个文件，下载报错，任务里不会用到它。这需要有人能在下载时改写任务目录。
 
 ### 元数据
 
-`task.toml` 的 `[metadata]`：
+`task.toml` 的 `[metadata.fuwalls]`（难度用 Harbor 的 `[metadata]` 里的 `difficulty`）：
 
 | 字段 | 内容 |
 |---|---|
 | `task_type` | 任务类型，**必填**。它决定 Task Agents 用哪套提示词和 Skills |
-| `level`、`summary` | 难度（可选）、任务包的简介 |
+| `summary` | 任务包的简介 |
 | `data_sources` | 数据源目录：每个数据源是一张表。字段有名字（a-z、0-9、`_`，字母开头；不能是 SQLite 自己用的名字：`main`、`temp`、`sqlite_` 开头的名字、`json_each`、`json_tree`）、文件（CSV 带表头，或 JSON 对象数组）、类型、行数、字段字典（一份文档）和说明 |
 | `documents` | 题目里的术语以之为准的文档，比如业务手册 |
 | `compute` | 计算配额：`query_timeout_seconds` 是每条查询的时限，`max_rows` 和 `max_result_bytes` 是每条查询最多带回的行数和字节数，`max_queries` 是一个任务最多查询几次；四项都必须大于 0 |
@@ -80,7 +80,7 @@ go run ./cmd/fetch dabstep  # 只下载一个
 - 一个文件既是文档又是某个数据源的字段字典，或者文档的内容和某个字段字典一模一样（文档人人可读，字典只随数据源的授权可读）；
 - 文档或字段字典就是某个数据源的数据文件，或者内容和它一模一样（SHA-256 相同）：那样数据就能绕过授权被读出来；
 - 配额没有设置；
-- `[metadata]` 里有不认识的字段。
+- `[metadata.fuwalls]` 里有不认识的字段（`[metadata]` 里其他的键归 Harbor 任务自己，不检查）。
 
 题目就是 `instruction.md`，答案交付到 `artifacts` 那个路径。判分不归任务包管：verifier 由 Evaluation 按 Harbor 的方式运行。
 
@@ -124,7 +124,7 @@ host 自己就是这个工具服务：Agent 的 harness 用 `host taskpack-tools
 |---|---|---|---|---|
 | `dabstep` | 支付数据分析 | 13.8 万条支付交易（21 个字段，约 23.6 MB）、1,000 条费率规则、30 家商户资料、769 个商户类别码、8 个收单国家，加一份定义业务概念的手册 | 10 道开发题，每题一个 Harbor 任务，verifier 用 DABstep 官方的判分规则比对标准答案 | CC BY 4.0 |
 
-`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。各任务的 `tests/score.py` 里是 DABstep 官方的判分代码（[adyen/DABstep](https://huggingface.co/spaces/adyen/DABstep) 的 `dabstep_benchmark/evaluation/scorer.py`，同样以 CC BY 4.0 授权），原样保留，外面加了几项检查：官方判分按单词子集匹配，数值只取第一个数、不看正负号，有数字的答案只比数字，罗列几个答案、在答案后附说明、只交部分答案、把符号写反、数字对而标签错都会被判对；所以答案的词数和不是数字的词都要和标准答案一样，数值的正负号要一致（空白和换行不算，列表可以分行写）。判分结果连同原因写进 `/logs/verifier/result.json`。`tests/cases.json` 是每题必须判对和必须判错的答案，`python3 tests/selftest.py` 逐例核对。第 2697 题的格式模板上游写成了 `{card_scheme}:{fee}`，而题目要的、答案给的都是 ACI，这里改成 `{aci}:{fee}`。450 道正式题的答案不公开，没有打包；要用时可以打包成没有 `tests/` 的盲测任务。
+`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。各任务的 `tests/score.py` 里是 DABstep 官方的判分代码（[adyen/DABstep](https://huggingface.co/spaces/adyen/DABstep) 的 `dabstep_benchmark/evaluation/scorer.py`，同样以 CC BY 4.0 授权），原样保留，外面加了几项检查：官方判分按单词子集匹配，数值只取第一个数、不看正负号，有数字的答案只比数字，罗列几个答案、在答案后附说明、只交部分答案、把符号写反、数字对而标签错都会被判对；所以答案的词数和不是数字的词都要和标准答案一样，数值的正负号要一致（空白和换行不算，列表可以分行写；数值后面写上币种 EUR、省掉小数点前的 0、用 Unicode 的减号都算合法写法）。判分结果连同原因写进 `/logs/verifier/result.json`。`tests/cases.json` 是每题必须判对和必须判错的答案，`python3 tests/selftest.py` 逐例核对。第 2697 题的格式模板上游写成了 `{card_scheme}:{fee}`，而题目要的、答案给的都是 ACI，这里改成 `{aci}:{fee}`。450 道正式题的答案不公开，没有打包；要用时可以打包成没有 `tests/` 的盲测任务。
 
 [packages/dabstep/REVIEW.md](packages/dabstep/REVIEW.md) 记着这些任务过了哪些检查：Harbor 任务的两道检查脚本（任务内容、verifier）各轮的发现和处理，Harbor 实跑 oracle agent（交参考答案）10 题都得 1 分、nop agent（什么都不交）10 题都得 0 分，以及真模型作答的结果。记录放在 dataset 这一层，不放进任务目录，任务目录里只留运行和判分要用的文件。
 

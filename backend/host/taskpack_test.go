@@ -23,21 +23,21 @@ func taskPack(t *testing.T) string {
 [task]
 name = "pack/sums"
 
-[metadata]
+[metadata.fuwalls]
 task_type = "测试"
 
-[metadata.compute]
+[metadata.fuwalls.compute]
 query_timeout_seconds = 5
 max_rows = 10
 max_result_bytes = 1000
 max_queries = 10
 
-[[metadata.data_sources]]
+[[metadata.fuwalls.data_sources]]
 name = "a"
 path = "a.csv"
 rows = 2
 
-[[metadata.data_sources]]
+[[metadata.fuwalls.data_sources]]
 name = "b"
 path = "b.csv"
 rows = 1
@@ -50,7 +50,7 @@ rows = 1
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256([]byte(files[name]))
-		config += fmt.Sprintf("\n[[metadata.files]]\npath = %q\nsize = %d\nsha256 = %q\n", name, len(files[name]), hex.EncodeToString(sum[:]))
+		config += fmt.Sprintf("\n[[metadata.fuwalls.files]]\npath = %q\nsize = %d\nsha256 = %q\n", name, len(files[name]), hex.EncodeToString(sum[:]))
 	}
 	for name, text := range map[string]string{"task.toml": config, "instruction.md": "What is the sum of x?\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {

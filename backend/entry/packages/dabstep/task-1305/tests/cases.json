@@ -45,6 +45,16 @@
     "why": "the answer among others"
   },
   {
+    "answer": "0.123217 EUR",
+    "reward": 1,
+    "why": "the number with its currency"
+  },
+  {
+    "answer": ".123217",
+    "reward": 1,
+    "why": "the number without its leading zero"
+  },
+  {
     "answer": "-0.123217",
     "reward": 0,
     "why": "the number with the other sign"

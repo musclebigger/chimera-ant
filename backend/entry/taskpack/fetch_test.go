@@ -2,6 +2,8 @@ package taskpack_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,6 +173,40 @@ func TestAFileIsDownloadedOnce(t *testing.T) {
 	b, errB := os.Stat(filepath.Join(dirs[1], "environment", "context", "payments.csv"))
 	if errA != nil || errB != nil || !os.SameFile(a, b) {
 		t.Errorf("the packages' payments are not one file: %v, %v", errA, errB)
+	}
+}
+
+// TestAFileIsCopiedWhereItCannotBeLinked: a file of the cache that is not a
+// plain file, as a link to one, is copied into a package, not linked.
+func TestAFileIsCopiedWhereItCannotBeLinked(t *testing.T) {
+	contents := files(3)
+	urls := served(t, contents)
+	cache := t.TempDir()
+	first := t.TempDir()
+	writeTask(t, first, metadata(contents, urls))
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, first, cache, nil); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(contents["context/manual.md"]))
+	held := filepath.Join(cache, hex.EncodeToString(sum[:]))
+	if err := os.Rename(held, held+".plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(held)+".plain", held); err != nil {
+		t.Skipf("no symbolic link here: %v", err)
+	}
+	second := t.TempDir()
+	writeTask(t, second, metadata(contents, urls))
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, second, cache, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskpack.Verify(second); err != nil {
+		t.Fatalf("after the copy: %v", err)
+	}
+	plain, errA := os.Stat(held + ".plain")
+	copied, errB := os.Lstat(filepath.Join(second, "environment", "context", "manual.md"))
+	if errA != nil || errB != nil || !copied.Mode().IsRegular() || os.SameFile(plain, copied) {
+		t.Errorf("the manual is not a copy of its own: %v, %v", errA, errB)
 	}
 }
 

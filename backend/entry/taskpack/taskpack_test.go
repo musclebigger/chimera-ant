@@ -49,7 +49,7 @@ func metadata(contents map[string]string, edit func(m map[string]any)) map[strin
 		list = append(list, fileEntry(path, contents[path]))
 	}
 	m := map[string]any{
-		"task_type": "测试", "level": "easy", "summary": "a fixture",
+		"task_type": "测试", "summary": "a fixture",
 		"data_sources": []any{
 			map[string]any{"name": "payments", "path": "context/payments.csv", "kind": "表", "rows": rowsOf(contents["context/payments.csv"]), "dictionary": "context/payments-readme.md", "description": "payments"},
 			map[string]any{"name": "rules", "path": "context/rules.json", "kind": "规则", "rows": rowsOf(contents["context/rules.json"]), "description": "rules"},
@@ -99,9 +99,11 @@ func fixture(t *testing.T, rows int, edit func(m map[string]any)) string {
 	return dir
 }
 
-// writeTask writes in dir the Harbor task of metadata m: its instruction,
-// its environment's Dockerfile, and its task.toml, delivering the answer at /app/answer.txt. It has no
-// verifier: it is answered blind.
+// writeTask writes in dir the Harbor task of metadata m, its fuwalls table:
+// its instruction, its environment's Dockerfile, and its task.toml,
+// delivering the answer at /app/answer.txt, with the metadata Harbor's own
+// task template keeps beside the fuwalls table. It has no verifier: it is
+// answered blind.
 func writeTask(t *testing.T, dir string, m map[string]any) {
 	t.Helper()
 	write(t, dir, "instruction.md", "Which country has the most payments? Write its code to /app/answer.txt.\n")
@@ -111,7 +113,7 @@ func writeTask(t *testing.T, dir string, m map[string]any) {
 		"artifacts":      []any{"/app/answer.txt"},
 		"task":           map[string]any{"name": "fixture/countries"},
 		"verifier":       map[string]any{"timeout_sec": 60},
-		"metadata":       m,
+		"metadata":       map[string]any{"difficulty": "easy", "category": "data", "fuwalls": m},
 	})
 }
 
@@ -191,7 +193,7 @@ func TestAPackageMustBeWhole(t *testing.T) {
 		{"no limit of a result's bytes", "max_result_bytes", func(m map[string]any) {
 			m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 100}
 		}},
-		{"an unknown field", `unknown field "metadata.environment"`, func(m map[string]any) { m["environment"] = map[string]any{} }},
+		{"an unknown field", `unknown field "metadata.fuwalls.environment"`, func(m map[string]any) { m["environment"] = map[string]any{} }},
 	} {
 		_, err := taskpack.Load(fixture(t, 3, c.edit))
 		if err == nil || !strings.Contains(err.Error(), c.says) {
@@ -680,9 +682,10 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 }
 
 // TestATaskIsAHarborTask: a package is read from the Harbor task it is: its
-// name, its instruction and the one artifact its answer is delivered at, as
-// a path or a table of its source; a task without one of them, or of steps,
-// is refused, saying why. Harbor's own settings are Harbor's.
+// name, its instruction, its difficulty and the one artifact its answer is
+// delivered at, as a path or a table of its source; a task without one of
+// them, or of steps, is refused, saying why. Harbor's own settings are
+// Harbor's, and so is what its metadata keeps beside the fuwalls table.
 func TestATaskIsAHarborTask(t *testing.T) {
 	p, err := taskpack.Load(fixture(t, 3, nil))
 	if err != nil {
@@ -696,7 +699,7 @@ func TestATaskIsAHarborTask(t *testing.T) {
 			"schema_version": "1.4",
 			"artifacts":      []any{"/app/answer.txt"},
 			"task":           map[string]any{"name": "fixture/countries"},
-			"metadata":       metadata(files(3), nil),
+			"metadata":       map[string]any{"fuwalls": metadata(files(3), nil)},
 		}
 		edit(c)
 		return c
@@ -707,6 +710,8 @@ func TestATaskIsAHarborTask(t *testing.T) {
 	}{
 		{"no name", `[task] name ""`, func(c map[string]any) { delete(c, "task") }},
 		{"a name not org/name", `[task] name "countries"`, func(c map[string]any) { c["task"] = map[string]any{"name": "countries"} }},
+		{"a name with ..", `[task] name "a..b/c"`, func(c map[string]any) { c["task"] = map[string]any{"name": "a..b/c"} }},
+		{"no fuwalls table", "task_type is required", func(c map[string]any) { c["metadata"] = map[string]any{"difficulty": "easy"} }},
 		{"no artifact", "artifacts: 0", func(c map[string]any) { delete(c, "artifacts") }},
 		{"two artifacts", "artifacts: 2", func(c map[string]any) { c["artifacts"] = []any{"/app/a.txt", "/app/b.txt"} }},
 		{"an artifact not an absolute path", "is not an absolute path", func(c map[string]any) { c["artifacts"] = []any{"answer.txt"} }},

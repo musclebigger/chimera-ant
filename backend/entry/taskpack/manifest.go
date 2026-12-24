@@ -8,8 +8,9 @@
 // served to an agent's harness as tools over MCP (see Serve).
 //
 // A package is a Harbor task: a directory with instruction.md, what is asked;
-// task.toml, Harbor's configuration of the task, whose metadata says what the
-// agents need of its environment (see Package); environment/, the files an
+// task.toml, Harbor's configuration of the task, whose metadata keeps, in its
+// fuwalls table, what the agents need of its environment (see Package), and
+// whatever else Harbor's tasks keep there; environment/, the files an
 // agent may see; and, when the task is scored, tests/, its verifier, which
 // with solution/, its reference solution, is never the agents' to see. Every
 // file of the environment the agents read is listed in the metadata with its
@@ -36,17 +37,18 @@ import (
 
 // Package is what a task package says of itself: its name, what is asked,
 // where the answer is delivered and whether it is scored, from the Harbor
-// task; and, from the metadata of its task.toml, its task type and the
-// execution environment it brings. The paths of the metadata are in the
-// task's environment/ directory.
+// task, with its difficulty, as Harbor's metadata has it; and, from the
+// fuwalls table of that metadata, [metadata.fuwalls], its task type and the
+// execution environment it brings. The paths of that table are in the task's
+// environment/ directory.
 type Package struct {
 	Name        string `toml:"-"` // the task's name, org/name, as task.toml's [task] has it
 	Instruction string `toml:"-"` // instruction.md: what is asked, and how the answer is to be given
 	Artifact    string `toml:"-"` // the one path the answer is delivered at, as task.toml's artifacts have it
 	Scored      bool   `toml:"-"` // whether the task has a verifier, tests/; one without is answered blind
+	Level       string `toml:"-"` // its difficulty, metadata's difficulty, as Harbor's tasks give it
 
 	TaskType string `toml:"task_type"` // required: it decides which prompts and Skills a task is worked with
-	Level    string `toml:"level"`
 	Summary  string `toml:"summary"`
 
 	DataSources []Source       `toml:"data_sources"`
@@ -156,9 +158,12 @@ type config struct {
 	Task *struct {
 		Name string `toml:"name"`
 	} `toml:"task"`
-	Metadata  Package `toml:"metadata"`
-	Artifacts []any   `toml:"artifacts"`
-	Steps     []any   `toml:"steps"`
+	Metadata struct {
+		Fuwalls    Package `toml:"fuwalls"`
+		Difficulty any     `toml:"difficulty"`
+	} `toml:"metadata"`
+	Artifacts []any `toml:"artifacts"`
+	Steps     []any `toml:"steps"`
 }
 
 // load reads the package in dir, opened as root.
@@ -174,17 +179,22 @@ func load(root *os.Root, dir string) (Package, error) {
 		return Package{}, fmt.Errorf("taskpack: %s: %w", where, err)
 	}
 	var problems []error
+	// Metadata is any task's to keep what it will in; the fuwalls table is
+	// read whole, a key it does not know a mistake.
 	for _, k := range md.Undecoded() {
-		if k[0] == "metadata" {
+		if len(k) > 2 && k[0] == "metadata" && k[1] == "fuwalls" {
 			problems = append(problems, fmt.Errorf("unknown field %q", k.String()))
 		}
 	}
-	p := c.Metadata
+	p := c.Metadata.Fuwalls
+	if level, ok := c.Metadata.Difficulty.(string); ok {
+		p.Level = level
+	}
 	if c.Task != nil {
 		p.Name = c.Task.Name
 	}
-	if !taskName.MatchString(p.Name) {
-		problems = append(problems, fmt.Errorf("[task] name %q: org/name, as Harbor names a task", p.Name))
+	if !taskName.MatchString(p.Name) || strings.Contains(p.Name, "..") {
+		problems = append(problems, fmt.Errorf("[task] name %q: org/name, without .., as Harbor names a task", p.Name))
 	}
 	if len(c.Steps) > 0 {
 		problems = append(problems, errors.New("a task of steps is not answered here: a task is one question, answered once"))

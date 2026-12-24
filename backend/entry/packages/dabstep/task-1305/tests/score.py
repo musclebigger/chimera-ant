@@ -186,10 +186,15 @@ def compare_lists(list1: str, list2: str) -> bool:
 #   numbers without their sign.
 #
 # Spacing, line breaks included, is not part of an answer: a list may be
-# written over several lines. Anything that fails, such as an unreadable
-# file, scores 0.
+# written over several lines. Nor is the currency a number is given in
+# (0.120132 EUR), and a minus sign may be written as such (U+2212). Anything
+# that fails, such as an unreadable file, scores 0.
 
-WORD = re.compile(r"\b\w+\b")
+# A word is a number, as 0.120132 or .5, or a run of letters.
+WORD = re.compile(r"\d*\.\d+|\d+|[^\W\d_]+")
+# The unit an answer in a currency may name after its number, as the
+# guidelines name it ("a number expressed in EUR").
+UNIT = re.compile(r"\s*(eur|euros?|€)\s*$", re.IGNORECASE)
 SIGNED = re.compile(r"(-?)\s*\$?(\d*\.\d+|\d+)")
 
 
@@ -200,7 +205,7 @@ def sign(value: str) -> str:
 
 def labels(value: str) -> list:
     """The words of value that are not numbers, in lower case, in order."""
-    return [w.lower() for w in WORD.findall(value) if not w.isdigit()]
+    return [w.lower() for w in WORD.findall(value) if not w[0].isdigit() and w[0] != "."]
 
 
 def items(value: str) -> set:
@@ -209,7 +214,9 @@ def items(value: str) -> set:
 
 def score(answer: str, expected: str) -> tuple:
     """Whether answer is expected, and why."""
-    a, e = " ".join(answer.split()), " ".join(expected.split())
+    a, e = " ".join(answer.replace("\u2212", "-").split()), " ".join(expected.split())
+    if extract_numeric(e.lower()) is not None and not UNIT.search(e):
+        a = UNIT.sub("", a)
     if not a or not e:
         # The guidelines ask for an empty answer where the expected answer is
         # an empty list; anywhere else an empty answer is no answer.

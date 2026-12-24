@@ -143,13 +143,18 @@ func download(ctx context.Context, client *http.Client, root *os.Root, f File) e
 // place puts the file held at held, in store, at f's path in env, the
 // environment at envDir, through a file of its own made new beside it, which
 // replaces it only once it matches f: a link to held, or a copy of it where
-// it cannot be linked, as on another volume.
+// it cannot be linked, as on another volume, or held is not a plain file of
+// the store, as a link to one. The link is made by path, not through env: a
+// directory of the environment swapped for a link to elsewhere between
+// partOf making it and the link being made would take the link there; the
+// file is then not found in env, and refused.
 func place(store *os.Root, held string, env *os.Root, envDir string, f File) error {
 	part, err := partOf(env, f)
 	if err != nil {
 		return err
 	}
-	if os.Link(held, filepath.Join(envDir, filepath.FromSlash(part))) != nil {
+	info, err := store.Lstat(f.SHA256)
+	if err != nil || !info.Mode().IsRegular() || os.Link(held, filepath.Join(envDir, filepath.FromSlash(part))) != nil {
 		if err := copyTo(store, f.SHA256, env, part); err != nil {
 			env.Remove(filepath.FromSlash(part))
 			return err

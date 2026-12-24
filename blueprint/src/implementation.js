@@ -43,15 +43,15 @@ const objectProgress = {
   52: [
     ['任务定义', [
       ['接收任务输入', 'partial', '任务包是一个 Harbor 任务：题面是 instruction.md，答案交付到 task.toml 唯一的 artifact（#42，backend/entry/taskpack）；经 Task Board 接收任务还没有（对象 58）'],
-      ['任务类型（必填）', 'done', 'task.toml 的 [metadata] 没有任务类型就拒绝加载（#37、#42）'],
+      ['任务类型（必填）', 'done', 'task.toml 的 [metadata.fuwalls] 没有任务类型就拒绝加载（#37、#42）'],
       ['题目与标准答案', 'done', '题目是 instruction.md；标准答案和评分规则只在 tests/（verifier）和 solution/ 里，从不交给答题的 agent，environment/ 里有和它们内容相同的文件就拒绝；没有 tests/ 的是盲测任务。DABstep 的 10 道开发题各是一个 Harbor 任务，verifier 用官方判分规则，Harbor 实跑 oracle 全得 1 分、nop 全得 0 分（#42）。判分归 Evaluation'],
     ]],
     ['任务包带来的执行环境', [
-      ['数据源目录与字段字典', 'done', '每个数据源一张表，字段字典是一份文档；数据、字典、文档都要在 [metadata] 的 files 里，打开前逐个校验 SHA-256（#37、#42）'],
+      ['数据源目录与字段字典', 'done', '每个数据源一张表，字段字典是一份文档；数据、字典、文档都要在 [metadata.fuwalls] 的 files 里，打开前逐个校验 SHA-256（#37、#42）'],
       ['查询接口', 'done', 'MCP 的 list_sources、query、read_document，由 host taskpack-tools 在 agent 的 stdio 上提供（#37）'],
-      ['弹性计算配额', 'partial', '配额由 [metadata] 的 compute 给出：每条查询的时限、带回行数，一个任务的查询次数，查询在数据所在处执行（#37）；按需扩缩计算还没有'],
+      ['弹性计算配额', 'partial', '配额由 [metadata.fuwalls] 的 compute 给出：每条查询的时限、带回行数，一个任务的查询次数，查询在数据所在处执行（#37）；按需扩缩计算还没有'],
       ['访问权限（只读，按任务授权）', 'done', '任务只读被授权的数据源，由 SQLite 的 authorizer 在引擎层逐条语句把关（#37）'],
-      ['任务参数（如重要性水平）', 'done', '[metadata] 的 parameters，经 list_sources 告诉任务（#37、#42）'],
+      ['任务参数（如重要性水平）', 'done', '[metadata.fuwalls] 的 parameters，经 list_sources 告诉任务（#37、#42）'],
     ]],
   ],
   58: [
