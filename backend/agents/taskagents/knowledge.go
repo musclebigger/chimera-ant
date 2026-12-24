@@ -91,13 +91,14 @@ func (k Knowledge) Server() *mcp.Server {
 		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
 	})
 	type itemsIn struct {
-		Q string `json:"q,omitempty" jsonschema:"关键词，在事项的 ID、说明和关于的对象里找，不区分大小写；不写就列出全部"`
+		Q      string `json:"q,omitempty" jsonschema:"关键词，在事项的 ID、说明和关于的对象里找，不区分大小写；不写就列出全部"`
+		Offset int    `json:"offset,omitempty" jsonschema:"跳过前面多少个找到的事项，接着上一页看；不写从头开始"`
 	}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "semantic_open_items",
-		Description: "语义层交回的补做：开着的证据不足、互相矛盾事项，每个给出 ID、种类、关于哪些对象、说明。派题针对它们时，把事项 ID 写进那道题的 covers。" + limits,
+		Description: "语义层交回的补做：开着的证据不足、互相矛盾事项，每个给出 ID、种类、关于哪些对象、说明。派题针对它们时，把事项 ID 写进那道题的 covers。一页列不下时，结果最后会写明用哪个 offset 接着看。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in itemsIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q) })
+		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q, in.Offset) })
 	})
 	return s
 }
@@ -129,21 +130,43 @@ func item(u *semantic.Unresolved) string {
 	return fmt.Sprintf("- %s（%s，关于 %s）：%s\n", u.ID, handBack[u.Kind], strings.Join(about, "、"), u.Note)
 }
 
-func openItems(snap runtime.Snapshot, b *strings.Builder, q string) error {
+// maxPage is how much of an answer one page of items takes, well within
+// maxAnswer: the next page is asked for by offset, so that none is cut off.
+const maxPage = maxAnswer - 1<<10
+
+// openItems writes the items handed back that q finds, past the first offset
+// of them, a page at a time.
+func openItems(snap runtime.Snapshot, b *strings.Builder, q string, offset int) error {
 	items, err := handedBack(snap)
 	if err != nil {
 		return err
 	}
 	q = strings.ToLower(q)
-	n := 0
+	var found []string
 	for _, u := range items {
 		if line := item(u); strings.Contains(strings.ToLower(line), q) {
-			b.WriteString(line)
-			n++
+			found = append(found, line)
 		}
 	}
-	if n == 0 {
+	if len(found) == 0 {
 		b.WriteString("没有这样的事项\n")
+		return nil
+	}
+	offset = min(max(offset, 0), len(found))
+	fmt.Fprintf(b, "找到 %d 个事项", len(found))
+	if offset > 0 {
+		fmt.Fprintf(b, "，从第 %d 个起", offset+1)
+	}
+	b.WriteString("\n")
+	next := offset
+	for ; next < len(found); next++ {
+		if next > offset && b.Len()+len(found[next]) > maxPage {
+			break
+		}
+		b.WriteString(found[next])
+	}
+	if next < len(found) {
+		fmt.Fprintf(b, "还有 %d 个没有列出：用 offset=%d 接着看。\n", len(found)-next, next)
 	}
 	return nil
 }

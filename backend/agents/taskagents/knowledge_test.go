@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,6 +198,45 @@ func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
 	}
 	if none, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "nothing like it"}); !strings.Contains(none, "没有这样的事项") {
 		t.Errorf("no item found:\n%s", none)
+	}
+}
+
+// TestEveryItemHandedBackIsReachedPageByPage: items past a page are reached
+// by offset, each once, none cut off.
+func TestEveryItemHandedBackIsReachedPageByPage(t *testing.T) {
+	f := newFixture(t, nil)
+	populate(t, f.e.Knowledge)
+	ops := []semantic.Op{semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"}}
+	for i := 1; i <= 120; i++ {
+		ops = append(ops, semantic.RaiseUnresolved{ID: fmt.Sprintf("U-%03d", i), Index: "I1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}, Note: strings.Repeat("同一个说明", 20)})
+	}
+	v := submit(t, f.e.Knowledge, "many open", ops...)
+	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 100, Usage: filepath.Join(t.TempDir(), "asks")})
+	seen := map[string]int{}
+	offset, pages := 0, 0
+	for {
+		page, isErr := ask(t, s, "semantic_open_items", map[string]any{"q": "N3", "offset": offset})
+		if isErr || len(page) > maxAnswer || strings.Contains(page, "结果太长") {
+			t.Fatalf("page at offset %d cut or failed:\n%s", offset, page)
+		}
+		pages++
+		for _, id := range regexp.MustCompile(`U-\d{3}`).FindAllString(page, -1) {
+			seen[id]++
+		}
+		m := regexp.MustCompile(`用 offset=(\d+) 接着看`).FindStringSubmatch(page)
+		if m == nil {
+			break
+		}
+		offset, _ = strconv.Atoi(m[1])
+	}
+	if len(seen) != 120 || pages < 2 {
+		t.Errorf("reached %d of 120 items in %d pages", len(seen), pages)
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("%s listed %d times", id, n)
+		}
 	}
 }
 
