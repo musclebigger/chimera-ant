@@ -252,7 +252,7 @@ func (e *Env) describe(ctx context.Context) (string, error) {
 		}
 		fmt.Fprintf(&b, "\n### 表 %s（%s，%d 行）\n%s\n", s.Name, s.Kind, s.Rows, s.Description)
 		if s.Dictionary != "" {
-			fmt.Fprintf(&b, "字段说明见文档 %s。\n", documentName(s.Dictionary))
+			fmt.Fprintf(&b, "字段说明见文档 %s。\n", DocumentName(s.Dictionary))
 		}
 		rows, err := e.conn.QueryContext(ctx, "SELECT name, type FROM pragma_table_info(?, ?)", s.Name, s.Name)
 		if err != nil {
@@ -612,7 +612,7 @@ type document struct{ name, path, description string }
 func (e *Env) documents() []document {
 	var out []document
 	for _, d := range e.pkg.Documents {
-		out = append(out, document{documentName(d.Path), d.Path, d.Description})
+		out = append(out, document{DocumentName(d.Path), d.Path, d.Description})
 	}
 	dictionaries := map[string]int{} // path -> its place in out
 	for _, s := range e.pkg.DataSources {
@@ -625,12 +625,14 @@ func (e *Env) documents() []document {
 			continue
 		}
 		dictionaries[s.Dictionary] = len(out)
-		out = append(out, document{documentName(s.Dictionary), s.Dictionary, "字段说明：表 " + s.Name})
+		out = append(out, document{DocumentName(s.Dictionary), s.Dictionary, "字段说明：表 " + s.Name})
 	}
 	return out
 }
 
-func documentName(path string) string {
+// DocumentName is the name a document of a package, or a data source's
+// dictionary, is read by: its file's name without the extension.
+func DocumentName(path string) string {
 	base := filepath.Base(filepath.FromSlash(path))
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }

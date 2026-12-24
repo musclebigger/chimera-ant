@@ -298,7 +298,7 @@ func node(snap runtime.Snapshot, b *strings.Builder, id string) error {
 	if n.MergedInto != "" {
 		fmt.Fprintf(b, "已归并进 %s：问它\n", n.MergedInto)
 	}
-	merged, err := snap.MergedInto(n.ID)
+	merged, err := mergedInto(snap, n.ID)
 	if err != nil {
 		return err
 	}
@@ -367,6 +367,23 @@ func validity(v semantic.Validity) string {
 		return "已不成立（核对后，对来源现在的样子不再成立）"
 	}
 	return "有效"
+}
+
+// mergedInto returns the nodes merged into the node, at any depth: those
+// merged into one merged into it are its too, with their evidence.
+func mergedInto(snap runtime.Snapshot, node string) ([]*semantic.Node, error) {
+	var out []*semantic.Node
+	for queue := []string{node}; len(queue) > 0; queue = queue[1:] {
+		direct, err := snap.MergedInto(queue[0])
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range direct {
+			out = append(out, m)
+			queue = append(queue, m.ID)
+		}
+	}
+	return out, nil
 }
 
 func ids(nodes []*semantic.Node) []string {

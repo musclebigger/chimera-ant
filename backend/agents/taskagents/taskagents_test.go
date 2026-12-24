@@ -143,6 +143,7 @@ type gate struct {
 	log        *log
 	dispatched []string
 	dropped    []string
+	drops      int // the calls that dropped tasks
 	running    int
 	claimed    int // times another has claimed it, yet to keep it building
 	release    int
@@ -151,9 +152,10 @@ type gate struct {
 	onRelease  func()
 }
 
-func (g *gate) Dropped(_ context.Context, evaluation, task string) (krunner.Build, error) {
-	g.dropped = append(g.dropped, task)
-	g.log.add("gate dropped %s", task)
+func (g *gate) Dropped(_ context.Context, evaluation string, tasks ...string) (krunner.Build, error) {
+	g.dropped = append(g.dropped, tasks...)
+	g.drops++
+	g.log.add("gate dropped %s", strings.Join(tasks, ","))
 	return krunner.Build{Evaluation: evaluation, State: krunner.BuildWaiting}, nil
 }
 
@@ -176,9 +178,12 @@ func (g *gate) Advance(_ context.Context, evaluation string) (krunner.Build, err
 	return g.attempt(evaluation), nil
 }
 
-func (g *gate) Retry(_ context.Context, evaluation string) (krunner.Build, error) {
+func (g *gate) Retry(_ context.Context, b krunner.Build, most int) (krunner.Build, error) {
 	g.log.add("gate retry")
-	return g.attempt(evaluation), nil
+	if b.Attempt >= most {
+		return b, nil
+	}
+	return g.attempt(b.Evaluation), nil
 }
 
 func (g *gate) attempt(evaluation string) krunner.Build {
@@ -636,8 +641,8 @@ func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 		t.Fatalf("a first round a task of which failed: %v", err)
 	}
 	slices.Sort(f.gate.dropped)
-	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || len(f.workers.written) != 1 {
-		t.Errorf("dropped %v, written %v; want both dropped, t1 written", f.gate.dropped, f.workers.written)
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || f.gate.drops != 1 || len(f.workers.written) != 1 {
+		t.Errorf("dropped %v in %d calls, written %v; want both dropped at once, t1 written", f.gate.dropped, f.gate.drops, f.workers.written)
 	}
 }
 
@@ -775,8 +780,11 @@ func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
 		r := goodReport(a)
 		r.Candidates[0].Fields = append(r.Candidates[0].Fields, fields[min(done, 2)])
 		if done == 2 {
+			// The dictionary of payments by its path, and by the name the
+			// package's tools read it by.
 			r.Candidates[0].Fields = append(r.Candidates[0].Fields,
-				production.Field{Source: "context/payments-readme.md", Type: semantic.Document, Name: "issuing_country", Locator: "issuing_country", Version: "v1"})
+				production.Field{Source: "context/payments-readme.md", Type: semantic.Document, Name: "issuing_country", Locator: "issuing_country", Version: "v1"},
+				production.Field{Source: "payments-readme", Type: semantic.Document, Name: "psp_reference", Locator: "psp_reference", Version: "v1"})
 		}
 		done++
 		return r

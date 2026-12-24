@@ -180,6 +180,37 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	}
 }
 
+// TestANodeIsToldWithAllMergedIntoIt: a node merged into one merged into
+// another is the last one's too, with its evidence.
+func TestANodeIsToldWithAllMergedIntoIt(t *testing.T) {
+	f := newFixture(t, nil)
+	rt := f.e.Knowledge
+	populate(t, rt)
+	field := production.Field{Source: "payments", Type: semantic.Database, Name: "card_scheme", Version: "sha256:ab"}
+	if err := rt.WriteWork(ctx, semantic.Caller{Role: semantic.RoleWorker, Name: "worker-2"}, "W2", "T2",
+		[]production.Candidate{{ID: "c4", Kind: semantic.Fact, Statement: "NL issues the most, again", Fields: []production.Field{field}}},
+		production.Acceptance{Task: "T2", Worker: "worker-2", By: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	v := submit(t, rt, "a chain of merges",
+		semantic.AddNode{ID: "N4", Domain: "D-pay", Kind: semantic.Fact, Statement: "NL issues the most, again", Sources: []semantic.Source{{Work: "W2", Candidate: "c4"}}},
+		semantic.ClassifyNode{Node: "N4", Concept: "C-volume"},
+		semantic.RecordEvidence{ID: "E4", Source: semantic.Source{Work: "W2", Candidate: "c4"}, Field: semantic.Field{Source: "payments", Name: "card_scheme"}, Quote: "again"},
+		semantic.LinkEvidence{ID: "L4", Evidence: "E4", Node: "N4", Stance: semantic.Supports, Degree: semantic.Strong},
+		semantic.AddNode{ID: "N5", Domain: "D-pay", Kind: semantic.Fact, Statement: "the top issuer", Sources: []semantic.Source{{Work: "W2", Candidate: "c4"}}},
+		semantic.ClassifyNode{Node: "N5", Concept: "C-volume"},
+		semantic.MergeNodes{Into: "N5", Nodes: []string{"N4"}},
+		semantic.MergeNodes{Into: "N1", Nodes: []string{"N5"}},
+	)
+	dir := t.TempDir()
+	got, _ := ask(t, serveKnowledge(t, Knowledge{Runtime: rt, Version: v, MaxAsks: 5, Usage: filepath.Join(dir, "asks")}), "semantic_node", map[string]any{"id": "N1"})
+	for _, w := range []string{"归并进来的：N5", "归并进来的：N4", "证据 E4（supports）：payments.card_scheme"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("node N1 lacks %q:\n%s", w, got)
+		}
+	}
+}
+
 // TestADecisionAsksNoMoreThanItMay: the asks of one decision are counted
 // across the tool servers its members start, and past the most it may, an
 // ask is refused, saying to decide on what was asked.

@@ -190,7 +190,7 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 // is kept; dropping it again, or one never dispatched, changes nothing; a
 // build that started refuses a task dropped; one left waiting for no task
 // never starts. The first round is what it was confirmed as, the tasks
-// dropped with the rest.
+// dropped with the rest. Tasks dropped together are dropped in one revision.
 func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
 	ctx := context.Background()
 	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
@@ -221,8 +221,11 @@ func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
 		t.Errorf("dropping a task of a build that started: %v", err)
 	}
 
-	must(t, errOf(g.Dispatched(ctx, "E2", []string{"T5"})))
-	must(t, errOf(g.Dropped(ctx, "E2", "T5")))
+	must(t, errOf(g.Dispatched(ctx, "E2", []string{"T5", "T6"})))
+	saves := bs.saves
+	if b, err := g.Dropped(ctx, "E2", "T5", "T6"); err != nil || len(b.Tasks) != 0 || bs.saves != saves+1 {
+		t.Errorf("dropping two tasks: %+v, %v, %d revisions", b, err, bs.saves-saves)
+	}
 	if b, err := g.Advance(ctx, "E2"); err != nil || b.State != BuildWaiting || len(b.Problems) != 1 || len(s.scopes) != 1 {
 		t.Errorf("a build waiting for no task: %+v, %v, %d runs", b, err, len(s.scopes))
 	}
@@ -251,13 +254,26 @@ func TestAFirstBuildThatLeavesNoUsableLayerFails(t *testing.T) {
 	if again, _ := g.Advance(ctx, "E1"); again.State != BuildFailed || len(s.scopes) != 1 {
 		t.Errorf("advancing a failed build: %+v, ran %d times", again, len(s.scopes))
 	}
-	bs.version, bs.problems = "v3", nil
-	b, err = g.Retry(ctx, "E1")
-	if err != nil || !b.Released() || b.Attempt != 2 || b.Run != "first-build/E1/2" || b.Version != "v3" {
-		t.Fatalf("tried again: %+v, %v", b, err)
+	failed := b
+	if at, err := g.Retry(ctx, failed, 1); err != nil || at.Revision != failed.Revision || len(s.scopes) != 1 {
+		t.Errorf("trying again a build that made the most attempts: %+v, %v, ran %d times", at, err, len(s.scopes))
 	}
-	if _, err := g.Retry(ctx, "E1"); err == nil {
-		t.Error("trying a ready build again")
+	again, err := g.Retry(ctx, failed, 3)
+	if err != nil || again.State != BuildFailed || again.Attempt != 2 || len(s.scopes) != 2 {
+		t.Fatalf("tried again, the layer still not usable: %+v, %v", again, err)
+	}
+	// Found failed by one who tried it again meanwhile, failing again: as it
+	// is kept, not tried a third time.
+	if at, err := g.Retry(ctx, failed, 0); err != nil || at.Revision != again.Revision || len(s.scopes) != 2 {
+		t.Errorf("trying again revision %d of a build kept at %d: %+v, %v, ran %d times", failed.Revision, again.Revision, at, err, len(s.scopes))
+	}
+	bs.version, bs.problems = "v3", nil
+	b, err = g.Retry(ctx, again, 3)
+	if err != nil || !b.Released() || b.Attempt != 3 || b.Run != "first-build/E1/3" || b.Version != "v3" {
+		t.Fatalf("tried a third time: %+v, %v", b, err)
+	}
+	if at, err := g.Retry(ctx, b, 0); err != nil || at.Revision != b.Revision || len(s.scopes) != 3 {
+		t.Errorf("trying a ready build again: %+v, %v, ran %d times", at, err, len(s.scopes))
 	}
 
 	k = &knowledge{failOut: errors.New("the database is gone")}

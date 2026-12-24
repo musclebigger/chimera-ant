@@ -152,27 +152,31 @@ func (b Build) dispatched() []string {
 	return slices.Sorted(slices.Values(append(slices.Clone(b.Tasks), b.Dropped...)))
 }
 
-// Dropped takes task out of the first round the Evaluation's build waits for:
-// Task Agents ended it without accepting its work, so none of it will be
-// kept, or stopped the Evaluation, so that what was kept is organized beside
-// the main line, which leaves alone only the work of the tasks a build not
-// ready waits for. A task dropped is still of the first round that dispatched
-// it. Dropping a task the build does not wait for, or again, changes nothing;
-// once the build started, a task of it is refused with an error that wraps
-// ErrNotWaiting. A build left waiting for no task never starts.
-func (g *Gate) Dropped(ctx context.Context, evaluation, task string) (Build, error) {
+// Dropped takes tasks out of the first round the Evaluation's build waits
+// for, all in one revision, so that the build is never seen waiting for some
+// of them alone: Task Agents ended them without accepting their work, so none
+// of it will be kept, or stopped the Evaluation, so that what was kept is
+// organized beside the main line, which leaves alone only the work of the
+// tasks a build not ready waits for. A task dropped is still of the first
+// round that dispatched it. Dropping tasks the build does not wait for, or
+// again, changes nothing; once the build started, tasks of it are refused
+// with an error that wraps ErrNotWaiting. A build left waiting for no task
+// never starts.
+func (g *Gate) Dropped(ctx context.Context, evaluation string, tasks ...string) (Build, error) {
 	for {
 		b, err := g.load(ctx, evaluation)
-		switch {
-		case err != nil:
+		if err != nil {
 			return Build{}, err
-		case !slices.Contains(b.Tasks, task):
+		}
+		dropping := slices.DeleteFunc(slices.Clone(tasks), func(t string) bool { return !slices.Contains(b.Tasks, t) })
+		switch {
+		case len(dropping) == 0:
 			return b, nil
 		case b.State != BuildWaiting:
 			return b, fmt.Errorf("%w: %s's first build is %s", ErrNotWaiting, evaluation, b.State)
 		}
-		b.Tasks = slices.DeleteFunc(slices.Clone(b.Tasks), func(t string) bool { return t == task })
-		b.Dropped = slices.Sorted(slices.Values(append(slices.Clone(b.Dropped), task)))
+		b.Tasks = slices.DeleteFunc(slices.Clone(b.Tasks), func(t string) bool { return slices.Contains(dropping, t) })
+		b.Dropped = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(b.Dropped), dropping...))))
 		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
 			return b, err
 		}
@@ -230,16 +234,20 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 	}
 }
 
-// Retry tries a failed first build again, as a Semantic Run of its own.
-func (g *Gate) Retry(ctx context.Context, evaluation string) (Build, error) {
-	b, err := g.load(ctx, evaluation)
-	if err != nil {
+// Retry tries the failed first build b, as its caller found it, again, as
+// a Semantic Run of its own, if it made fewer attempts than most; 0 sets no
+// most. A build kept otherwise meanwhile, as when another tries it again, or
+// not failed, or that made most attempts, is returned as it is kept, and not
+// tried: whoever retries a build, its attempts stay within most.
+func (g *Gate) Retry(ctx context.Context, b Build, most int) (Build, error) {
+	kept, err := g.load(ctx, b.Evaluation)
+	switch {
+	case err != nil:
 		return Build{}, err
+	case kept.Revision != b.Revision, kept.State != BuildFailed, most > 0 && kept.Attempt >= most:
+		return kept, nil
 	}
-	if b.State != BuildFailed {
-		return b, fmt.Errorf("runner: the first build of %s is %s, not failed", evaluation, b.State)
-	}
-	return g.next(ctx, b)
+	return g.next(ctx, kept)
 }
 
 func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {

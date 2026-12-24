@@ -83,9 +83,9 @@ type Report struct {
 // Gate is Knowledge Runner's gate of the first build (#9).
 type Gate interface {
 	Dispatched(ctx context.Context, evaluation string, tasks []string) (krunner.Build, error)
-	Dropped(ctx context.Context, evaluation, task string) (krunner.Build, error)
+	Dropped(ctx context.Context, evaluation string, tasks ...string) (krunner.Build, error)
 	Advance(ctx context.Context, evaluation string) (krunner.Build, error)
-	Retry(ctx context.Context, evaluation string) (krunner.Build, error)
+	Retry(ctx context.Context, b krunner.Build, most int) (krunner.Build, error)
 }
 
 // Space is the space of Task Agents, assembled by component management: its
@@ -222,9 +222,10 @@ func (r *run) firstBuild(ctx context.Context) error {
 			}
 			b, err = r.e.Gate.Advance(ctx, r.e.ID)
 			continue
-		// The attempts made, by whoever made them, as the gate kept them.
+		// The attempts made, by whoever made them, as the gate kept them:
+		// it tries the build again only as found, and within the most.
 		case b.State == krunner.BuildFailed && b.Attempt < maxBuilds:
-			b, err = r.e.Gate.Retry(ctx, r.e.ID)
+			b, err = r.e.Gate.Retry(ctx, b, maxBuilds)
 			continue
 		}
 		break
@@ -394,19 +395,23 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	return err
 }
 
-// release drops from the first build every first-round task it waits for:
-// those not accepted, whose work will not come, and those accepted, whose
-// work is then left to organizing beside the main line.
+// release drops from the first build every first-round task it waits for,
+// at once: those not accepted, whose work will not come, and those accepted,
+// whose work is then left to organizing beside the main line.
 func (r *run) release(ctx context.Context) error {
-	var errs []error
+	var tasks []string
 	for _, t := range r.tracks() {
 		if t.Round == 1 && t.State != Dropped {
-			if _, err := r.e.Gate.Dropped(ctx, r.e.ID, t.Task); err != nil {
-				errs = append(errs, fmt.Errorf("taskagents: dropping task %s from the first build: %w", t.Task, err))
-			}
+			tasks = append(tasks, t.Task)
 		}
 	}
-	return errors.Join(errs...)
+	if len(tasks) == 0 {
+		return nil
+	}
+	if _, err := r.e.Gate.Dropped(ctx, r.e.ID, tasks...); err != nil {
+		return fmt.Errorf("taskagents: letting go of the first round's tasks: %w", err)
+	}
+	return nil
 }
 
 // work has a Worker group do a and the space review each report, returning
@@ -474,15 +479,17 @@ func (r *run) check(a Assignment, rep Report) (verdict, error) {
 
 // granted fails unless every field rep's candidates rest on is of a data
 // source the assignment was granted, the dictionary of one, or a document of
-// the package.
+// the package; a document, by its path or by the name the package's tools
+// read it by.
 func (r *run) granted(a Assignment, rep Report) error {
 	documents := map[string]bool{}
+	read := func(path string) { documents[path], documents[taskpack.DocumentName(path)] = true, true }
 	for _, d := range r.task.Package.Documents {
-		documents[d.Path] = true
+		read(d.Path)
 	}
 	for _, src := range r.task.Package.DataSources {
 		if src.Dictionary != "" && slices.Contains(a.Sources, src.Name) {
-			documents[src.Dictionary] = true
+			read(src.Dictionary)
 		}
 	}
 	for _, c := range rep.Candidates {
