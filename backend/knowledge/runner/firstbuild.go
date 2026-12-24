@@ -244,7 +244,8 @@ func (g *Gate) Ended(ctx context.Context, evaluation string) (Build, error) {
 		case err == nil:
 			return ended, nil
 		case !errors.Is(err, ErrStaleBuild):
-			// Not kept: the build is as it was found.
+			// The keeping failed: the build is returned as it was found,
+			// a write of it made, its answer lost, found the next call.
 			return b, err
 		}
 	}
@@ -277,7 +278,8 @@ func (g *Gate) endLeft(ctx context.Context, b Build) (Build, error) {
 	ended := b
 	ended.State, ended.Problems = BuildEnded, []string{left}
 	if err := g.keep(ctx, &ended); err != nil {
-		// Not kept: the build is as it was found.
+		// The keeping failed: the build is returned as it was found, a
+		// write of it made, its answer lost, found the next call.
 		return b, err
 	}
 	return ended, nil
