@@ -1,16 +1,18 @@
 package taskpack
 
 import (
+	"bufio"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,165 +22,116 @@ import (
 	_ "modernc.org/sqlite" // the "sqlite" driver, pure Go
 )
 
-// format is the version of how data sources are loaded: a database another
-// version built is built again.
-const format = 6
-
-// built is the table a source's database records what it was built from in;
-// a data source's name starts with a letter, so none is named so, and a task
-// reads nothing of a database but its source's table.
-const built = "_taskpack"
-
-// fingerprint is what source s's database is made from and checked against:
-// how sources are loaded, and the source's name, file, checksum and rows.
-func (p Package) fingerprint(s Source) string {
-	sum := ""
+// file is the file of p at path.
+func (p Package) file(path string) File {
 	for _, f := range p.Files {
-		if f.Path == s.Path {
-			sum = f.SHA256
+		if f.Path == path {
+			return f
 		}
 	}
-	h := sha256.New()
-	fmt.Fprintf(h, "format %d\n%s %s %s %d\n", format, s.Name, s.Path, sum, s.Rows)
-	return hex.EncodeToString(h.Sum(nil))
+	return File{}
 }
 
-// databaseFile is the name of source's database made from what fingerprint
-// names. A source's name has no hyphen, so the names of one source's
-// databases match a pattern no other source's do.
-func databaseFile(source, fingerprint string) string {
-	return "taskpack-" + source + "-" + fingerprint[:16] + ".sqlite"
-}
-
-// build makes sure each of p's data sources named has a database of its own,
-// in p's directory dir, holding its table, and returns where each is. A
-// database is named by what it is made from and built in a file of its own,
-// which takes the name only once whole: tasks opening the package at once
-// each find it whole or build it, and one still reading an older database
-// reads on. A source's older databases are removed, those still open where
-// they can be. They are made from the data, so they are not kept in the
-// repository either.
-func build(dir string, p Package, sources []string) (map[string]string, error) {
-	out := map[string]string{}
+// build builds a database of each of p's data sources named, holding its
+// table, reading their data from root, and returns the URI each is opened by.
+// The databases are in the process's memory, each by a name made for the task
+// alone, by which another connection of the process finds it: none is built
+// where others may read or change it, shared between tasks, or left behind,
+// and each task builds its own from the data it checked. A database lasts
+// while a connection has it open; build's own are closed by close, once the
+// databases are attached elsewhere. Building stops once ctx ends.
+func build(ctx context.Context, root *os.Root, p Package, sources []string) (uris map[string]string, close func() error, err error) {
+	var builders []*sql.DB
+	close = func() error {
+		var errs []error
+		for _, db := range builders {
+			errs = append(errs, db.Close())
+		}
+		return errors.Join(errs...)
+	}
+	uris = map[string]string{}
 	for _, s := range p.DataSources {
 		if !slices.Contains(sources, s.Name) {
 			continue
 		}
-		path, err := buildSource(dir, p, s)
+		uri := "file:/taskpack-" + rand.Text() + "?vfs=memdb"
+		db, err := sql.Open("sqlite", uri)
 		if err != nil {
-			return nil, err
+			return nil, nil, errors.Join(err, close())
 		}
-		out[s.Name] = path
+		builders = append(builders, db)
+		if err := fill(ctx, db, root, p.file(s.Path), s); err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err), close())
+		}
+		uris[s.Name] = uri
 	}
-	return out, nil
+	return uris, close, nil
 }
 
-func buildSource(dir string, p Package, s Source) (string, error) {
-	want := p.fingerprint(s)
-	target := filepath.Join(dir, databaseFile(s.Name, want))
-	if have, err := fingerprintOf(target); err == nil && have == want {
-		return target, nil
+// fill loads data source s, in file f of root, into a table of its name in
+// the empty database db, refusing it unless it has the rows the manifest
+// says.
+func fill(ctx context.Context, db *sql.DB, root *os.Root, f File, s Source) error {
+	rows, err := loadSource(ctx, db, root, f, s.Name)
+	if err == nil && rows != s.Rows {
+		// Tasks are told of a source by its manifest.
+		err = fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
 	}
-	part, err := os.CreateTemp(dir, ".taskpack-*.part")
+	return err
+}
+
+// loadSource reads data source file f of root into a new table, and says how
+// many rows it has. The file was checked with the package, but may have
+// changed since: what is loaded is checked again, as it is read, and refused
+// unless it is f.
+func loadSource(ctx context.Context, db *sql.DB, root *os.Root, f File, table string) (int, error) {
+	in, err := root.Open(filepath.FromSlash(f.Path))
 	if err != nil {
-		return "", err
+		return 0, err
 	}
-	part.Close()
-	if err := fill(part.Name(), filepath.Join(dir, filepath.FromSlash(s.Path)), s, want); err != nil {
-		os.Remove(part.Name())
-		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
-	}
-	if err := os.Rename(part.Name(), target); err != nil {
-		os.Remove(part.Name())
-		// Another task built it meanwhile, and has it open.
-		if have, ferr := fingerprintOf(target); ferr != nil || have != want {
-			return "", err
-		}
-	}
-	// Matched by name alone: the directory's path may hold what a pattern
-	// would read as its own.
-	entries, _ := os.ReadDir(dir)
-	pattern := databaseFile(s.Name, strings.Repeat("?", 16))
-	for _, e := range entries {
-		if ok, _ := filepath.Match(pattern, e.Name()); ok && e.Name() != filepath.Base(target) {
-			os.Remove(filepath.Join(dir, e.Name())) // in use by a task still reading it, it stays
-		}
-	}
-	return target, nil
-}
-
-// fill loads data source s, in file, into a table of its name in the empty
-// database at path, refusing it unless it has the rows the manifest says, and
-// records fingerprint in it.
-func fill(path, file string, s Source, fingerprint string) error {
-	db, err := sql.Open("sqlite", databaseURI(path, "rwc"))
-	if err != nil {
-		return err
-	}
-	loadErr := func() error {
-		rows, err := load(db, file, s.Name)
-		if err != nil {
-			return err
-		}
-		if rows != s.Rows {
-			// Tasks are told of a source by its manifest.
-			return fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
-		}
-		_, err = db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
-		return err
-	}()
-	return errors.Join(loadErr, db.Close())
-}
-
-// fingerprintOf is what the database at path records it was made from.
-func fingerprintOf(path string) (string, error) {
-	if _, err := os.Stat(path); err != nil {
-		return "", err
-	}
-	db, err := sql.Open("sqlite", databaseURI(path, "ro"))
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	var f string
-	err = db.QueryRow(fmt.Sprintf("SELECT fingerprint FROM %s", ident(built))).Scan(&f)
-	return f, err
-}
-
-// databaseURI is the URI that opens the database at path in mode (ro, or rwc
-// to create it), whatever the path holds: a plain path SQLite would cut at
-// its first ?.
-func databaseURI(path, mode string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
-	slashed := filepath.ToSlash(abs)
-	if !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed // a drive letter: file:///C:/...
-	}
-	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=" + mode}).String()
-}
-
-// load reads a data source into a new table, and says how many rows it has.
-func load(db *sql.DB, path, table string) (int, error) {
+	defer in.Close()
+	h := sha256.New()
+	until := readerUntil{ctx, in}
+	r := io.TeeReader(until, h)
 	var (
 		columns []column
 		rows    [][]any
-		err     error
 	)
-	switch strings.ToLower(filepath.Ext(path)) {
+	switch strings.ToLower(path.Ext(f.Path)) {
 	case ".csv":
-		columns, rows, err = readCSV(path)
+		columns, rows, err = readCSV(ctx, r)
 	case ".json":
-		columns, rows, err = readJSON(path)
+		columns, rows, err = readJSON(ctx, r)
 	default:
-		return 0, fmt.Errorf("no loader for %s files", filepath.Ext(path))
+		return 0, fmt.Errorf("no loader for %s files", path.Ext(f.Path))
 	}
 	if err != nil {
 		return 0, err
 	}
-	return len(rows), insert(db, table, columns, rows)
+	if _, err := io.Copy(h, until); err != nil { // what follows what was read
+		return 0, err
+	}
+	n, err := in.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	if err := matches(n, h.Sum(nil), f); err != nil {
+		return 0, fmt.Errorf("changed since it was checked: %w", err)
+	}
+	return len(rows), insert(ctx, db, table, columns, rows)
+}
+
+// readerUntil reads from r until ctx ends.
+type readerUntil struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (u readerUntil) Read(b []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.r.Read(b)
 }
 
 // columnNames are the columns named as a source names them, made each a
@@ -224,13 +177,15 @@ type column struct{ name, kind string }
 // such as 0742 is text, as are Go's other ways of writing numbers and the
 // words for infinity and not-a-number. A column without a name, such as the
 // index a data frame was saved with, is called unnamed_ and its position.
-func readCSV(path string) ([]column, [][]any, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
+// Once ctx ends, it reads and converts no further.
+func readCSV(ctx context.Context, in io.Reader) ([]column, [][]any, error) {
+	// Spreadsheets save CSV with a byte order mark: it is not the first
+	// column's name, nor its quote's start.
+	b := bufio.NewReader(in)
+	if mark, _ := b.Peek(len(byteOrderMark)); string(mark) == byteOrderMark {
+		b.Discard(len(byteOrderMark))
 	}
-	defer f.Close()
-	r := csv.NewReader(f)
+	r := csv.NewReader(b)
 	header, err := r.Read()
 	if err != nil {
 		return nil, nil, err
@@ -246,9 +201,9 @@ func readCSV(path string) ([]column, [][]any, error) {
 		}
 		records = append(records, rec)
 	}
-	// Spreadsheets save CSV with a byte order mark: it is not the first
-	// column's name.
-	header[0] = strings.TrimPrefix(header[0], "\ufeff")
+	// One after a blank line is not seen at the start, and reaches the
+	// first column's name.
+	header[0] = strings.TrimPrefix(header[0], byteOrderMark)
 	names := make([]string, len(header))
 	for i, h := range header {
 		names[i] = strings.TrimSpace(h)
@@ -256,10 +211,16 @@ func readCSV(path string) ([]column, [][]any, error) {
 	names = columnNames(names)
 	columns := make([]column, len(header))
 	for i := range header {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		columns[i] = column{name: names[i], kind: csvKind(records, i)}
 	}
 	rows := make([][]any, len(records))
 	for n, rec := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		row := make([]any, len(header))
 		for i, v := range rec {
 			row[i] = csvValue(v, columns[i].kind)
@@ -268,6 +229,9 @@ func readCSV(path string) ([]column, [][]any, error) {
 	}
 	return columns, rows, nil
 }
+
+// byteOrderMark is UTF-8's.
+const byteOrderMark = "\ufeff"
 
 // boolean is the kind of a CSV column of true and false, stored as INTEGER.
 const boolean = "BOOLEAN"
@@ -355,16 +319,16 @@ func csvValue(v, kind string) any {
 // readJSON reads a JSON array of objects: its columns are the objects' keys,
 // in the order they first appear. Arrays and objects are kept as JSON text,
 // to be read with SQLite's JSON functions; true and false become 1 and 0.
-func readJSON(path string) ([]column, [][]any, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
+// Once ctx ends, it reads and converts no further.
+func readJSON(ctx context.Context, in io.Reader) ([]column, [][]any, error) {
+	dec := json.NewDecoder(in)
 	dec.UseNumber()
 	notObjects := errors.New("want a JSON array of objects")
-	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+	// What is read is told apart from failing to read it, as when the
+	// context it is read until ends.
+	if t, err := dec.Token(); err != nil {
+		return nil, nil, err
+	} else if t != json.Delim('[') {
 		return nil, nil, notObjects
 	}
 	var names []string
@@ -372,7 +336,9 @@ func readJSON(path string) ([]column, [][]any, error) {
 	var objects []map[string]any
 	for dec.More() {
 		// Read key by key: a map would lose the order the keys come in.
-		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		if t, err := dec.Token(); err != nil {
+			return nil, nil, err
+		} else if t != json.Delim('{') {
 			return nil, nil, notObjects
 		}
 		obj := map[string]any{}
@@ -414,6 +380,9 @@ func readJSON(path string) ([]column, [][]any, error) {
 	}
 	rows := make([][]any, len(objects))
 	for n, obj := range objects {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		row := make([]any, len(names))
 		for i, name := range names {
 			row[i] = jsonValue(obj[name])
@@ -466,7 +435,7 @@ func jsonValue(v any) any {
 
 // insert creates table with columns and fills it with rows, in one
 // transaction.
-func insert(db *sql.DB, table string, columns []column, rows [][]any) error {
+func insert(ctx context.Context, db *sql.DB, table string, columns []column, rows [][]any) error {
 	defs := make([]string, len(columns))
 	marks := make([]string, len(columns))
 	for i, c := range columns {
@@ -477,21 +446,21 @@ func insert(db *sql.DB, table string, columns []column, rows [][]any) error {
 		defs[i] = ident(c.name) + " " + kind
 		marks[i] = "?"
 	}
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(fmt.Sprintf("CREATE TABLE %s (%s)", ident(table), strings.Join(defs, ", "))); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s (%s)", ident(table), strings.Join(defs, ", "))); err != nil {
 		return err
 	}
-	stmt, err := tx.Prepare(fmt.Sprintf("INSERT INTO %s VALUES (%s)", ident(table), strings.Join(marks, ", ")))
+	stmt, err := tx.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s VALUES (%s)", ident(table), strings.Join(marks, ", ")))
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, row := range rows {
-		if _, err := stmt.Exec(row...); err != nil {
+		if _, err := stmt.ExecContext(ctx, row...); err != nil {
 			return err
 		}
 	}

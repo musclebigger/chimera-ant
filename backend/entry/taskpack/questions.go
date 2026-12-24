@@ -3,6 +3,7 @@ package taskpack
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +34,16 @@ type question struct {
 }
 
 // Questions reads the questions of the package in dir's task set at path, and
-// refuses a file that has not as many as the manifest says, a question
-// without its ID or text, or, in a set with answers, one without its answer.
+// refuses a file that does not match the manifest or has not as many as it
+// says, a question without its ID or text, or, in a set with answers, one
+// without its answer.
 func Questions(dir, path string) ([]Question, error) {
-	p, err := Load(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	p, err := load(root, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -49,9 +56,13 @@ func Questions(dir, path string) ([]Question, error) {
 	if set == nil {
 		return nil, fmt.Errorf("taskpack: %s has no task set %q", p.Name, path)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(path)))
+	data, err := root.ReadFile(filepath.FromSlash(path))
 	if err != nil {
 		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if err := matches(int64(len(data)), sum[:], p.file(path)); err != nil {
+		return nil, fmt.Errorf("taskpack: %s: %s: %w", p.Name, path, err)
 	}
 	var out []Question
 	scanner := bufio.NewScanner(bytes.NewReader(data))

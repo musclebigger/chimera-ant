@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,8 +47,7 @@ func files(rows int) map[string]string {
 func manifest(contents map[string]string, edit func(m map[string]any)) map[string]any {
 	var list []any
 	for _, path := range []string{"context/payments.csv", "context/payments-readme.md", "context/rules.json", "context/secret.csv", "context/secret-dict.md", "context/manual.md", "tasks/dev.jsonl"} {
-		sum := sha256.Sum256([]byte(contents[path]))
-		list = append(list, map[string]any{"path": path, "url": "https://example.com/" + path, "size": len(contents[path]), "sha256": hex.EncodeToString(sum[:])})
+		list = append(list, fileEntry(path, contents[path]))
 	}
 	m := map[string]any{
 		"name": "fixture", "title": "A fixture", "task_type": "测试", "summary": "a fixture",
@@ -67,6 +67,12 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 		edit(m)
 	}
 	return m
+}
+
+// fileEntry is a manifest's entry of the file at path holding data.
+func fileEntry(path, data string) map[string]any {
+	sum := sha256.Sum256([]byte(data))
+	return map[string]any{"path": path, "url": "https://example.com/" + path, "size": len(data), "sha256": hex.EncodeToString(sum[:])}
 }
 
 // rowsOf is how many rows a fixture's data holds: the lines after a CSV's
@@ -216,45 +222,45 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 	}
 }
 
-// TestTheDatabaseIsBuiltOnceFromItsData: a package's database is built once,
-// and again only when its data changes.
-func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
+// TestATasksDatabasesAreItsOwn: a task's databases are built where no one
+// else reads or changes them: in no file, neither in the package's directory,
+// which stays as it is, nor among temporary files.
+func TestATasksDatabasesAreItsOwn(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(name, temp)
+	}
 	dir := fixture(t, 3, nil)
-	open(t, dir, everyFixtureSource).Close()
-	databases, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite"))
-	if len(databases) != 1 {
-		t.Fatalf("databases %v", databases)
+	before := listing(t, dir)
+	env := open(t, dir, everyFixtureSource)
+	if got := query(t, env, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("payments: %s", got)
 	}
-	db := databases[0]
-	first, err := os.Stat(db)
-	if err != nil {
-		t.Fatal(err)
+	if built := listing(t, temp); built != temp+"\n" {
+		t.Errorf("among temporary files:\n%s", built)
 	}
-	time.Sleep(20 * time.Millisecond)
-	open(t, dir, everyFixtureSource).Close()
-	if again, _ := os.Stat(db); !again.ModTime().Equal(first.ModTime()) {
-		t.Error("the database was built again from the same data")
-	}
-	// Five payments now, and the manifest's checksums with them.
-	contents := files(5)
-	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
-	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
-		t.Errorf("not built again from the new data: %s", got)
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack-*.part")); len(left) > 0 {
-		t.Errorf("partial databases were left: %v", left)
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite")); len(left) != 1 || left[0] == db {
-		t.Errorf("the databases after the data changed: %v, the old one %s", left, db)
+	if after := listing(t, dir); after != before {
+		t.Errorf("the package's directory, before:\n%s\nafter:\n%s", before, after)
 	}
 }
 
+// listing is every file in dir, by its path.
+func listing(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		fmt.Fprintln(&b, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 // TestATaskReadsWhatItIsGranted: a task reads the data sources it is granted
-// and nothing else: not another source, not the schema, not what the
-// database records of itself; it writes nothing, attaches nothing, sets no
-// pragma. It sees only the granted sources and their dictionaries.
+// and nothing else: not another source, not the schema; it writes nothing,
+// attaches nothing, sets no pragma. It sees only the granted sources and their dictionaries.
 func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	env := open(t, dir, taskpack.Task{Sources: []string{"payments", "rules"}})
@@ -278,7 +284,6 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 		"SELECT name FROM temp.sqlite_master",
 		"SELECT name FROM sqlite_master",
 		"SELECT name FROM sqlite_schema",
-		"SELECT * FROM _taskpack",
 		"SELECT name FROM pragma_table_info('secret')",
 		"PRAGMA query_only = OFF",
 		"ATTACH 'other.db' AS other",
@@ -629,10 +634,8 @@ func TestATableNotGrantedIsNotThere(t *testing.T) {
 			}
 		}
 	}
-	for _, sql := range []string{"SELECT name FROM payments.sqlite_master", "SELECT * FROM payments._taskpack"} {
-		if _, err := env.Query(context.Background(), sql); !errors.Is(err, taskpack.ErrNotGranted) {
-			t.Errorf("%s: %v, want it refused", sql, err)
-		}
+	if _, err := env.Query(context.Background(), "SELECT name FROM payments.sqlite_master"); !errors.Is(err, taskpack.ErrNotGranted) {
+		t.Errorf("a granted source's schema: %v, want it refused", err)
 	}
 }
 
@@ -752,16 +755,6 @@ func TestAPackageOpensFromAnyDirectory(t *testing.T) {
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("payments, its data changed: %s", got)
 	}
-	entries, _ := os.ReadDir(dir)
-	var databases []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "taskpack-payments-") {
-			databases = append(databases, e.Name())
-		}
-	}
-	if len(databases) != 1 {
-		t.Errorf("payments' databases, its data changed: %v", databases)
-	}
 }
 
 // TestAPackageOpensFromADirectoryWithAQuestionMark: where a file's name may
@@ -870,8 +863,9 @@ func TestATaskIsGrantedAtMostTenSources(t *testing.T) {
 func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
 	dir := t.TempDir()
 	contents := files(3)
-	// Saved with a byte order mark, as spreadsheets save CSV.
-	contents["context/secret.csv"] = "\ufeffzip,period,odd,rate,big,count\n" +
+	// Saved with a byte order mark, as spreadsheets save CSV, its first name
+	// quoted.
+	contents["context/secret.csv"] = "\ufeff\"zip\",period,odd,rate,big,count\n" +
 		"01234,2024_01,nan,0.5,1e3,-7\n" +
 		"0742,2024_02,Inf,-2.25,2.5E-3,0\n" +
 		"9999,2024_03,0x1p3,10,3,12\n"
@@ -952,9 +946,9 @@ func TestDocumentNamesAreOneEach(t *testing.T) {
 	}
 }
 
-// TestPackagesOpenTogether: tasks opening a package at once, its database not
-// built yet, all open it whole; and one opening it after its data changed
-// opens the new data while another still reads the old.
+// TestPackagesOpenTogether: tasks opening a package at once all open it
+// whole; and one opening it after its data changed opens the new data while
+// another still reads the old.
 func TestPackagesOpenTogether(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	const n = 8
@@ -1026,5 +1020,58 @@ func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
 	}
 	if _, err := alone.Query(context.Background(), "SELECT 4"); !errors.Is(err, taskpack.ErrQuotaUsed) {
 		t.Errorf("a fourth query without a usage file: %v", err)
+	}
+}
+
+// TestQuestionsMatchTheManifest: a question file is read only as the
+// manifest has it, so that an answer changed since is not taken for the
+// package's.
+func TestQuestionsMatchTheManifest(t *testing.T) {
+	dir := fixture(t, 3, nil)
+	write(t, dir, "tasks/dev.jsonl", strings.Replace(files(3)["tasks/dev.jsonl"], `"answer": "NL"`, `"answer": "BE"`, 1))
+	if _, err := taskpack.Questions(dir, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("an answer changed: %v", err)
+	}
+}
+
+// TestColumnNamesAreWithinTheResultsBytes: the columns' names are of what a
+// query brings back, and as many bytes as a row: cut with the rest, saying
+// so, even of a query with no rows.
+func TestColumnNamesAreWithinTheResultsBytes(t *testing.T) {
+	dir := fixture(t, 3, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 300, "max_queries": 100}
+	})
+	env := open(t, dir, everyFixtureSource)
+	long := strings.Repeat("x", 400)
+	for _, sql := range []string{
+		fmt.Sprintf(`SELECT 1 AS %q WHERE 0`, long),
+		fmt.Sprintf(`SELECT merchant AS %q FROM payments`, long),
+	} {
+		got := query(t, env, sql)
+		body, note, ok := strings.Cut(got, "（")
+		if !ok || len(body) > 300 || !strings.Contains(note, "超过 300 字节") {
+			t.Errorf("%.40s: %d bytes before the note %q", sql, len(body), note)
+		}
+	}
+}
+
+// TestAByteOrderMarkIsNoColumnsName: a byte order mark is not of the first
+// column's name, before a quoted name or after a blank line alike.
+func TestAByteOrderMarkIsNoColumnsName(t *testing.T) {
+	for _, data := range []string{"\ufeff\"who\",salary\nann,100\n", "\n\ufeffwho,salary\nann,100\n"} {
+		dir := t.TempDir()
+		contents := files(3)
+		contents["context/secret.csv"] = data
+		for name, data := range contents {
+			write(t, dir, name, data)
+		}
+		m, _ := json.Marshal(manifest(contents, func(m map[string]any) {
+			m["data_sources"].([]any)[2].(map[string]any)["rows"] = 1 // a blank line is no row
+		}))
+		write(t, dir, "package.json", string(m))
+		env := open(t, dir, taskpack.Task{Sources: []string{"secret"}})
+		if want := "字段：who TEXT, salary INTEGER\n"; !strings.Contains(env.Sources(), want) {
+			t.Errorf("%q: the columns, want %q:\n%s", data, want, env.Sources())
+		}
 	}
 }

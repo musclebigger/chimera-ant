@@ -105,7 +105,19 @@ var (
 // file that is not among its files (and so cannot be checked), a file outside
 // the package, or a compute limit not set.
 func Load(dir string) (Package, error) {
-	data, err := os.ReadFile(filepath.Join(dir, manifestFile))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Package{}, err
+	}
+	defer root.Close()
+	return load(root, dir)
+}
+
+// load reads the manifest of the package in dir, opened as root. A package's
+// files are read and written through its root, so that none is reached
+// outside its directory, as through a link in it to elsewhere.
+func load(root *os.Root, dir string) (Package, error) {
+	data, err := root.ReadFile(manifestFile)
 	if err != nil {
 		return Package{}, err
 	}

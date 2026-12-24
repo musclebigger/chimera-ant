@@ -2,6 +2,7 @@ package taskpack
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -16,19 +18,23 @@ import (
 // match the manifest, and checks each one it downloads. It tells progress,
 // which may be nil, each file it downloads.
 func Fetch(ctx context.Context, client *http.Client, dir string, progress func(path string)) error {
-	p, err := Load(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	p, err := load(root, dir)
 	if err != nil {
 		return err
 	}
 	for _, f := range p.Files {
-		target := filepath.Join(dir, filepath.FromSlash(f.Path))
-		if Check(target, f) == nil {
+		if check(root, f.Path, f) == nil {
 			continue
 		}
 		if progress != nil {
 			progress(f.Path)
 		}
-		if err := download(ctx, client, f, target); err != nil {
+		if err := download(ctx, client, root, f); err != nil {
 			return fmt.Errorf("taskpack: %s: %s: %w", p.Name, f.Path, err)
 		}
 	}
@@ -37,17 +43,22 @@ func Fetch(ctx context.Context, client *http.Client, dir string, progress func(p
 
 // Verify checks every file of the package in dir against the manifest.
 func Verify(dir string) error {
-	p, err := Load(dir)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	return p.verify(dir)
+	defer root.Close()
+	p, err := load(root, dir)
+	if err != nil {
+		return err
+	}
+	return p.verify(root)
 }
 
-func (p Package) verify(dir string) error {
+func (p Package) verify(root *os.Root) error {
 	var problems []error
 	for _, f := range p.Files {
-		if err := Check(filepath.Join(dir, filepath.FromSlash(f.Path)), f); err != nil {
+		if err := check(root, f.Path, f); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", f.Path, err))
 		}
 	}
@@ -57,9 +68,10 @@ func (p Package) verify(dir string) error {
 	return nil
 }
 
-// Check fails unless the file at path has f's size and checksum.
-func Check(path string, f File) error {
-	in, err := os.Open(path)
+// check fails unless the file at name, slash-separated in root, has f's size
+// and checksum.
+func check(root *os.Root, name string, f File) error {
+	in, err := root.Open(filepath.FromSlash(name))
 	if err != nil {
 		return err
 	}
@@ -69,18 +81,23 @@ func Check(path string, f File) error {
 	if err != nil {
 		return err
 	}
+	return matches(n, h.Sum(nil), f)
+}
+
+// matches fails unless n bytes of SHA-256 sum are f's size and checksum.
+func matches(n int64, sum []byte, f File) error {
 	if n != f.Size {
 		return fmt.Errorf("size %d, want %d", n, f.Size)
 	}
-	if sum := hex.EncodeToString(h.Sum(nil)); sum != f.SHA256 {
-		return fmt.Errorf("sha256 %s, want %s", sum, f.SHA256)
+	if s := hex.EncodeToString(sum); s != f.SHA256 {
+		return fmt.Errorf("sha256 %s, want %s", s, f.SHA256)
 	}
 	return nil
 }
 
-// download writes f to target through a temporary file, which replaces target
-// only once it matches the manifest.
-func download(ctx context.Context, client *http.Client, f File, target string) error {
+// download writes f into root through a file of this download's own, made
+// new beside it, which replaces it only once it matches the manifest.
+func download(ctx context.Context, client *http.Client, root *os.Root, f File) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return err
@@ -93,22 +110,27 @@ func download(ctx context.Context, client *http.Client, f File, target string) e
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", f.URL, resp.Status)
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	dir := path.Dir(f.Path)
+	if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
 		return err
 	}
-	part := target + ".part"
-	out, err := os.Create(part)
+	part := path.Join(dir, "."+rand.Text()+".part") // as long as any name, whatever f's is
+	out, err := root.OpenFile(filepath.FromSlash(part), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
 	_, copyErr := io.Copy(out, resp.Body)
 	if err := errors.Join(copyErr, out.Close()); err != nil {
-		os.Remove(part)
+		root.Remove(filepath.FromSlash(part))
 		return err
 	}
-	if err := Check(part, f); err != nil {
-		os.Remove(part)
+	if err := check(root, part, f); err != nil {
+		root.Remove(filepath.FromSlash(part))
 		return err
 	}
-	return os.Rename(part, target)
+	if err := root.Rename(filepath.FromSlash(part), filepath.FromSlash(f.Path)); err != nil {
+		root.Remove(filepath.FromSlash(part))
+		return err
+	}
+	return nil
 }
