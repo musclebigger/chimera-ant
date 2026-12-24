@@ -1,0 +1,62 @@
+[
+  {
+    "answer": "E:13.57",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  e:13.57\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "E:13.57\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is E:13.57",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "57",
+    "reward": 0,
+    "why": "part of the answer"
+  },
+  {
+    "answer": "A:13.57",
+    "reward": 0,
+    "why": "another label beside the right value"
+  },
+  {
+    "answer": "Not Applicable",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "E:13.57 or Not Applicable",
+    "reward": 0,
+    "why": "the answer among others"
+  },
+  {
+    "answer": "E:-13.57",
+    "reward": 0,
+    "why": "the number with the other sign"
+  },
+  {
+    "answer": "E:28.14",
+    "reward": 0,
+    "why": "another number"
+  }
+]

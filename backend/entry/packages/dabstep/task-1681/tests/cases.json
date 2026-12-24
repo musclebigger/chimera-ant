@@ -1,0 +1,57 @@
+[
+  {
+    "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477, 286",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  741, 709, 454, 813, 381, 536, 473, 572, 477, 286\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477, 286\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is 741, 709, 454, 813, 381, 536, 473, 572, 477, 286",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "Not Applicable",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "286, 477, 572, 473, 536, 381, 813, 454, 709, 741",
+    "reward": 1,
+    "why": "the list in another order"
+  },
+  {
+    "answer": "[741,\n709,\n454,\n813,\n381,\n536,\n473,\n572,\n477,\n286]",
+    "reward": 1,
+    "why": "the list over several lines, in brackets"
+  },
+  {
+    "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477",
+    "reward": 0,
+    "why": "the list without its last item"
+  },
+  {
+    "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477, 286, 99999",
+    "reward": 0,
+    "why": "the list with an item more"
+  }
+]

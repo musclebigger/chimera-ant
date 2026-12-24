@@ -124,9 +124,9 @@ host 自己就是这个工具服务：Agent 的 harness 用 `host taskpack-tools
 |---|---|---|---|---|
 | `dabstep` | 支付数据分析 | 13.8 万条支付交易（21 个字段，约 23.6 MB）、1,000 条费率规则、30 家商户资料、769 个商户类别码、8 个收单国家，加一份定义业务概念的手册 | 10 道开发题，每题一个 Harbor 任务，verifier 用 DABstep 官方的判分规则比对标准答案 | CC BY 4.0 |
 
-`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。各任务的 `tests/score.py` 里是 DABstep 官方的判分代码（[adyen/DABstep](https://huggingface.co/spaces/adyen/DABstep) 的 `dabstep_benchmark/evaluation/scorer.py`，同样以 CC BY 4.0 授权），原样保留。450 道正式题的答案不公开，没有打包；要用时可以打包成没有 `tests/` 的盲测任务。
+`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。各任务的 `tests/score.py` 里是 DABstep 官方的判分代码（[adyen/DABstep](https://huggingface.co/spaces/adyen/DABstep) 的 `dabstep_benchmark/evaluation/scorer.py`，同样以 CC BY 4.0 授权），原样保留，外面加了几项检查：官方判分按单词子集匹配，数值只取第一个数、不看正负号，有数字的答案只比数字，罗列几个答案、在答案后附说明、只交部分答案、把符号写反、数字对而标签错都会被判对；所以答案的词数和不是数字的词都要和标准答案一样，数值的正负号要一致（空白和换行不算，列表可以分行写）。判分结果连同原因写进 `/logs/verifier/result.json`。`tests/cases.json` 是每题必须判对和必须判错的答案，`python3 tests/selftest.py` 逐例核对。第 2697 题的格式模板上游写成了 `{card_scheme}:{fee}`，而题目要的、答案给的都是 ACI，这里改成 `{aci}:{fee}`。450 道正式题的答案不公开，没有打包；要用时可以打包成没有 `tests/` 的盲测任务。
 
-用 Harbor 实跑验证过：oracle agent（交参考答案）10 题都得 1 分，nop agent（什么都不交）10 题都得 0 分。
+[packages/dabstep/REVIEW.md](packages/dabstep/REVIEW.md) 记着这些任务过了哪些检查：Harbor 任务的两道检查脚本（任务内容、verifier）各轮的发现和处理，Harbor 实跑 oracle agent（交参考答案）10 题都得 1 分、nop agent（什么都不交）10 题都得 0 分，以及真模型作答的结果。记录放在 dataset 这一层，不放进任务目录，任务目录里只留运行和判分要用的文件。
 
 ## 测试
 

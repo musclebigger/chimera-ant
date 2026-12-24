@@ -4,3 +4,5 @@
 /.cache/
 /*/*/environment/*
 !/*/*/environment/Dockerfile
+# Left by running a verifier's selftest.
+__pycache__/

@@ -7,9 +7,12 @@ David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf,
 Leandro Von Werra, licensed under CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/).
 
-Usage: score.py <answer file> <expected answer file>; exits 0 when the answer
-matches, 1 when it does not or there is none.
+score() adds to it the checks of what the task asks of an answer (see
+below). Usage: score.py <answer file> <expected answer file> [result file];
+it prints the result, writes it to the result file when one is named, and
+exits 0 when the answer matches, 1 when it does not or there is none.
 """
+import json
 import sys
 
 import re
@@ -160,18 +163,90 @@ def compare_lists(list1: str, list2: str) -> bool:
     return True
 
 
+# --- What the task asks of an answer, beyond DABstep's own scorer ---------
+#
+# instruction.md asks for (1) the answer at /app/answer.txt, (2) with nothing
+# in the file but the answer, (3) in the form the guidelines give, (4) or
+# 'Not Applicable' when there is no answer. question_scorer above decides
+# whether an answer is right, as DABstep does (3, 4), with its tolerance of
+# numbers, case, spacing, punctuation and list order. Its leniency also
+# passes what is not the answer, which these checks refuse:
+#
+# - no file is no answer, nor is an empty one, unless the expected answer
+#   is empty: an empty list, which the guidelines ask to answer so (1, 3);
+# - the answer has as many words as the expected answer (2, 3):
+#   question_scorer takes the first number of a text and a word among the
+#   words of another, so an answer naming several answers, explaining
+#   itself, or giving part of the answer would pass;
+# - its words that are not numbers are the expected answer's (3):
+#   question_scorer compares an answer with a number in it by the number
+#   alone, so a wrong label beside the right number (A:13.57 for E:13.57)
+#   would pass;
+# - a number has the expected answer's sign (3): question_scorer reads
+#   numbers without their sign.
+#
+# Spacing, line breaks included, is not part of an answer: a list may be
+# written over several lines. Anything that fails, such as an unreadable
+# file, scores 0.
+
+WORD = re.compile(r"\b\w+\b")
+SIGNED = re.compile(r"(-?)\s*\$?(\d*\.\d+|\d+)")
+
+
+def sign(value: str) -> str:
+    m = SIGNED.search(value)
+    return m.group(1) if m else ""
+
+
+def labels(value: str) -> list:
+    """The words of value that are not numbers, in lower case, in order."""
+    return [w.lower() for w in WORD.findall(value) if not w.isdigit()]
+
+
+def items(value: str) -> set:
+    return {i.strip().lower() for i in re.split(r"[,;]", re.sub(r"^\[|\]$", "", value.strip())) if i.strip()}
+
+
+def score(answer: str, expected: str) -> tuple:
+    """Whether answer is expected, and why."""
+    a, e = " ".join(answer.split()), " ".join(expected.split())
+    if not a or not e:
+        # The guidelines ask for an empty answer where the expected answer is
+        # an empty list; anywhere else an empty answer is no answer.
+        if a == e:
+            return True, "the answer is empty, as the expected answer is"
+        return False, "the answer is empty" if not a else "the answer is not empty, the expected answer is"
+    if len(WORD.findall(a)) != len(WORD.findall(e)):
+        return False, "the answer has %d words, the expected answer %d: it is not one answer as asked" % (len(WORD.findall(a)), len(WORD.findall(e)))
+    if labels(a) != labels(e):
+        return False, "the answer's words are not the expected answer's"
+    if extract_numeric(e.lower()) is not None and sign(a) != sign(e):
+        return False, "the answer's sign is not the expected answer's"
+    if not question_scorer(a, e):
+        if "," in e or ";" in e:
+            missing, extra = sorted(items(e) - items(a)), sorted(items(a) - items(e))
+            return False, "the list does not match the expected list: missing %s, extra %s" % (missing, extra)
+        return False, "the answer does not match the expected answer under DABstep's scorer"
+    return True, "the answer matches the expected answer under DABstep's scorer"
+
+
 def main() -> int:
+    """score.py <answer file> <expected answer file> [result file]"""
+    answer = expected = None
     try:
+        expected = open(sys.argv[2], encoding="utf-8").read()
         with open(sys.argv[1], encoding="utf-8") as f:
             answer = f.read()
-    except OSError as e:
-        print(f"no answer: {e}")
-        return 1
-    with open(sys.argv[2], encoding="utf-8") as f:
-        expected = f.read()
-    matches = question_scorer(answer, expected)
-    print(f"answer {answer.strip()!r}, expected {expected.strip()!r}: {'matches' if matches else 'does not match'}")
-    return 0 if matches else 1
+        ok, reason = score(answer, expected)
+    except Exception as err:  # noqa: BLE001 - whatever fails scores 0, saying why
+        ok, reason = False, f"the answer could not be scored: {type(err).__name__}: {err}"
+    result = {"reward": 1 if ok else 0, "reason": reason, "answer": answer,
+              "expected": expected.strip() if expected is not None else None}
+    print(json.dumps(result, ensure_ascii=False))
+    if len(sys.argv) > 3:
+        with open(sys.argv[3], "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

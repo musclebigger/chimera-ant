@@ -1,0 +1,42 @@
+[
+  {
+    "answer": "NL",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  nl\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "NL\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is NL",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "Not Applicable",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "NL or Not Applicable",
+    "reward": 0,
+    "why": "the answer among others"
+  }
+]

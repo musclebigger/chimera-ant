@@ -1,0 +1,52 @@
+[
+  {
+    "answer": "B. BE",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  b. be\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "B. BE\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is B. BE",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "BE",
+    "reward": 0,
+    "why": "part of the answer"
+  },
+  {
+    "answer": "A. BE",
+    "reward": 0,
+    "why": "another label beside the right value"
+  },
+  {
+    "answer": "Not Applicable",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "B. BE or Not Applicable",
+    "reward": 0,
+    "why": "the answer among others"
+  }
+]
