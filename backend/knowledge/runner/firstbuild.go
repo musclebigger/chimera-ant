@@ -214,8 +214,11 @@ func Dropping(k, b Build) bool {
 // how many attempts the build made does not tell it, how many there may be
 // being theirs to set. A build waiting or failed is ended in one revision,
 // the attempts it made and why the last failed kept; one ended already, or
-// ready, which holds no work back, is returned as it is; one an attempt is
-// being made at is left to it, with an error that wraps ErrBuilding.
+// ready, which holds no work back, is returned as it is. One building is
+// left to the attempt being made at it, with an error that wraps
+// ErrBuilding; found building with no attempt made at it, as left by a
+// failure or a restart, it is ended too, its run ended as abandoned, not
+// made.
 func (g *Gate) Ended(ctx context.Context, evaluation string) (Build, error) {
 	for {
 		b, err := g.load(ctx, evaluation)
@@ -226,13 +229,51 @@ func (g *Gate) Ended(ctx context.Context, evaluation string) (Build, error) {
 		case BuildEnded, BuildReady:
 			return b, nil
 		case BuildRunning:
-			return b, fmt.Errorf("%w: %s, attempt %d", ErrBuilding, evaluation, b.Attempt)
+			if !g.Runner.claim(b.Run) {
+				return b, fmt.Errorf("%w: %s, attempt %d", ErrBuilding, evaluation, b.Attempt)
+			}
+			ended, err := g.endLeft(ctx, b)
+			if !errors.Is(err, ErrStaleBuild) {
+				return ended, err
+			}
+			continue
 		}
 		b.State = BuildEnded
 		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
 			return b, err
 		}
 	}
+}
+
+// endLeft ends b, found building with its attempt's run claimed here, so no
+// attempt is being made at it: its run, if kept running, is ended as
+// abandoned, as after a restart, or, if never kept, fenced off, as one that
+// never ran; then the build is ended. One kept otherwise meanwhile is not,
+// with an error that wraps ErrStaleBuild.
+func (g *Gate) endLeft(ctx context.Context, b Build) (Build, error) {
+	defer g.Runner.release(b.Run)
+	if kept, err := g.load(ctx, b.Evaluation); err != nil {
+		return b, err
+	} else if kept.Revision != b.Revision {
+		return kept, fmt.Errorf("runner: %s's first build: %w", b.Evaluation, ErrStaleBuild)
+	}
+	const left = "the attempt was found left building, no one making it, as the Evaluation ended"
+	if _, kept, err := g.Runner.takeUp(ctx, b.Run); err != nil {
+		return b, err
+	} else if !kept {
+		scope, err := g.firstScope(ctx, b.Tasks)
+		if err != nil {
+			return b, err
+		}
+		if _, err := g.Runner.fenceOff(ctx, b.Run, scope, Abandoned, left); err != nil {
+			return b, err
+		}
+	}
+	b.State, b.Problems = BuildEnded, []string{left}
+	if err := g.keep(ctx, &b); err != nil {
+		return b, err
+	}
+	return b, nil
 }
 
 // Advance takes the Evaluation's first build as far as it goes now, and
@@ -289,7 +330,12 @@ func (g *Gate) Retry(ctx context.Context, b Build, most int) (Build, error) {
 	case kept.Revision != b.Revision, kept.State != BuildFailed, most > 0 && kept.Attempt >= most:
 		return kept, nil
 	}
-	return g.next(ctx, kept)
+	tried, err := g.next(ctx, kept)
+	if errors.Is(err, ErrStaleBuild) {
+		// Kept otherwise as the attempt was being kept: as it is kept.
+		return g.load(context.WithoutCancel(ctx), b.Evaluation)
+	}
+	return tried, err
 }
 
 func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {
