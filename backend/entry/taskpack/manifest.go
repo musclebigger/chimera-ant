@@ -180,15 +180,21 @@ func load(root *os.Root, dir string) (Package, error) {
 	}
 	var problems []error
 	// Metadata is any task's to keep what it will in; the fuwalls table is
-	// read whole, a key it does not know a mistake.
+	// read whole, a key it does not know a mistake. Its parameters are the
+	// task's own, however deep: the decoder does not count the keys of a
+	// table among them as read.
 	for _, k := range md.Undecoded() {
-		if len(k) > 2 && k[0] == "metadata" && k[1] == "fuwalls" {
+		if len(k) > 2 && k[0] == "metadata" && k[1] == "fuwalls" && k[2] != "parameters" {
 			problems = append(problems, fmt.Errorf("unknown field %q", k.String()))
 		}
 	}
 	p := c.Metadata.Fuwalls
-	if level, ok := c.Metadata.Difficulty.(string); ok {
+	switch level := c.Metadata.Difficulty.(type) {
+	case nil:
+	case string:
 		p.Level = level
+	default:
+		problems = append(problems, fmt.Errorf("[metadata] difficulty %v is not a word, as Harbor's tasks give it", level))
 	}
 	if c.Task != nil {
 		p.Name = c.Task.Name
@@ -235,7 +241,7 @@ func artifact(artifacts []any) (string, error) {
 		a = t["source"]
 	}
 	s, ok := a.(string)
-	if !ok || !path.IsAbs(s) || path.Clean(s) != s {
+	if !ok || !path.IsAbs(s) || path.Clean(s) != s || s == "/" {
 		return "", fmt.Errorf("artifacts: %v is not an absolute path", artifacts[0])
 	}
 	return s, nil

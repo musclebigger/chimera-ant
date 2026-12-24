@@ -36,11 +36,12 @@ func Fetch(ctx context.Context, client *http.Client, dir, cache string, progress
 	}
 	defer store.Close()
 	for _, f := range p.Files {
-		if check(env, f.Path, f) == nil {
+		err := check(env, f.Path, f)
+		if err == nil {
 			continue
 		}
 		if f.URL == "" {
-			return fmt.Errorf("taskpack: %s: %s is not kept with the task, and has no url", p.Name, f.Path)
+			return fmt.Errorf("taskpack: %s: %s has no url, and the task does not keep it as listed: %w", p.Name, f.Path, err)
 		}
 		held := File{Path: f.SHA256, URL: f.URL, Size: f.Size, SHA256: f.SHA256}
 		if check(store, held.Path, held) != nil {

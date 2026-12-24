@@ -162,10 +162,18 @@ func query(t *testing.T, env *taskpack.Env, sql string) string {
 // TestAPackageMustBeWhole: a package is refused, saying why, without a task
 // type, with a data source, dictionary or document not among its files, with
 // a file outside its environment, with no compute limits, or with a field of
-// its metadata it does not know.
+// its fuwalls table it does not know; a table in its parameters is the
+// task's own.
 func TestAPackageMustBeWhole(t *testing.T) {
 	if _, err := taskpack.Load(fixture(t, 3, nil)); err != nil {
 		t.Fatalf("the fixture: %v", err)
+	}
+	// Parameters are the task's own, tables in them too.
+	nested, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["parameters"] = map[string]any{"significance": 0.05, "bands": map[string]any{"low": map[string]any{"below": 10}}, "groups": []any{map[string]any{"name": "a"}}}
+	}))
+	if err != nil || fmt.Sprint(nested.Parameters["bands"]) != "map[low:map[below:10]]" {
+		t.Errorf("nested parameters: %v, %v", nested.Parameters, err)
 	}
 	for _, c := range []struct {
 		name, says string
@@ -715,6 +723,10 @@ func TestATaskIsAHarborTask(t *testing.T) {
 		{"no artifact", "artifacts: 0", func(c map[string]any) { delete(c, "artifacts") }},
 		{"two artifacts", "artifacts: 2", func(c map[string]any) { c["artifacts"] = []any{"/app/a.txt", "/app/b.txt"} }},
 		{"an artifact not an absolute path", "is not an absolute path", func(c map[string]any) { c["artifacts"] = []any{"answer.txt"} }},
+		{"the root as the artifact", "is not an absolute path", func(c map[string]any) { c["artifacts"] = []any{"/"} }},
+		{"a difficulty not a word", "difficulty 3 is not a word", func(c map[string]any) {
+			c["metadata"].(map[string]any)["difficulty"] = 3
+		}},
 		{"steps", "a task of steps", func(c map[string]any) { c["steps"] = []any{map[string]any{"name": "one"}} }},
 	} {
 		dir := fixture(t, 3, nil)

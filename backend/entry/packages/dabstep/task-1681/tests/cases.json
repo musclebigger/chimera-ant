@@ -53,5 +53,15 @@
     "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477, 286, 99999",
     "reward": 0,
     "why": "the list with an item more"
+  },
+  {
+    "answer": "741,709,454,813,381,536,473,572,477,286",
+    "reward": 1,
+    "why": "the list without spaces"
+  },
+  {
+    "answer": "741, 709, 454, 813, 381, 536, 473, 572, 477, -286",
+    "reward": 0,
+    "why": "the list with its last number negated"
   }
 ]

@@ -226,7 +226,7 @@ func TestAFileKeptWithTheTaskIsNotDownloaded(t *testing.T) {
 	dir := t.TempDir()
 	writeTask(t, dir, metadata(contents, keptManual))
 	err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil)
-	if err == nil || !strings.Contains(err.Error(), "context/manual.md is not kept with the task, and has no url") {
+	if err == nil || !strings.Contains(err.Error(), "context/manual.md has no url, and the task does not keep it as listed") {
 		t.Errorf("a task without the file it keeps: %v", err)
 	}
 	write(t, dir, "environment/context/manual.md", contents["context/manual.md"])

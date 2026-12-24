@@ -1,10 +1,10 @@
-# Harbor tasks run in Linux containers: their scripts, verifiers and
-# Dockerfiles keep LF line ends wherever they are checked out. Other files,
-# such as data a task keeps, are left as they are, byte for byte.
-*.sh text eol=lf
-*.py text eol=lf
-*.md text eol=lf
-*.json text eol=lf
-*.toml text eol=lf
-*.txt text eol=lf
-Dockerfile text eol=lf
+# Harbor tasks run in Linux containers: their scripts, verifiers, solutions
+# and Dockerfiles keep LF line ends wherever they are checked out, as do
+# their instructions and configurations. The files of their environment,
+# such as data a task keeps, are left as they are, byte for byte: their
+# checksums are in task.toml.
+*/*/instruction.md text eol=lf
+*/*/task.toml text eol=lf
+*/*/tests/** text eol=lf
+*/*/solution/** text eol=lf
+*/*/environment/Dockerfile text eol=lf

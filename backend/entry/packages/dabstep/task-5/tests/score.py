@@ -182,13 +182,14 @@ def compare_lists(list1: str, list2: str) -> bool:
 #   question_scorer compares an answer with a number in it by the number
 #   alone, so a wrong label beside the right number (A:13.57 for E:13.57)
 #   would pass;
-# - a number has the expected answer's sign (3): question_scorer reads
+# - its numbers have the expected answer's signs (3): question_scorer reads
 #   numbers without their sign.
 #
 # Spacing, line breaks included, is not part of an answer: a list may be
-# written over several lines. Nor is the currency a number is given in
-# (0.120132 EUR), and a minus sign may be written as such (U+2212). Anything
-# that fails, such as an unreadable file, scores 0.
+# written over several lines, with or without spaces after its commas. Nor
+# is the currency a number is given in (0.120132 EUR), and a minus sign may
+# be written as such (U+2212). Anything that fails, such as an unreadable
+# file, scores 0.
 
 # A word is a number, as 0.120132 or .5, or a run of letters.
 WORD = re.compile(r"\d*\.\d+|\d+|[^\W\d_]+")
@@ -198,9 +199,9 @@ UNIT = re.compile(r"\s*(eur|euros?|€)\s*$", re.IGNORECASE)
 SIGNED = re.compile(r"(-?)\s*\$?(\d*\.\d+|\d+)")
 
 
-def sign(value: str) -> str:
-    m = SIGNED.search(value)
-    return m.group(1) if m else ""
+def signs(value: str) -> list:
+    """The signs of the numbers of value, in order."""
+    return [m.group(1) for m in SIGNED.finditer(value)]
 
 
 def labels(value: str) -> list:
@@ -214,7 +215,12 @@ def items(value: str) -> set:
 
 def score(answer: str, expected: str) -> tuple:
     """Whether answer is expected, and why."""
-    a, e = " ".join(answer.replace("\u2212", "-").split()), " ".join(expected.split())
+    # One space after a list's separators, none before: DABstep's scorer
+    # takes 741,709,454 for one number with thousands separators.
+    def spaced(value):
+        return re.sub(r"\s*([,;])\s*", r"\1 ", " ".join(value.split())).strip()
+
+    a, e = spaced(answer.replace("\u2212", "-")), spaced(expected)
     if extract_numeric(e.lower()) is not None and not UNIT.search(e):
         a = UNIT.sub("", a)
     if not a or not e:
@@ -227,8 +233,8 @@ def score(answer: str, expected: str) -> tuple:
         return False, "the answer has %d words, the expected answer %d: it is not one answer as asked" % (len(WORD.findall(a)), len(WORD.findall(e)))
     if labels(a) != labels(e):
         return False, "the answer's words are not the expected answer's"
-    if extract_numeric(e.lower()) is not None and sign(a) != sign(e):
-        return False, "the answer's sign is not the expected answer's"
+    if signs(a) != signs(e):
+        return False, "the answer's numbers are not signed as the expected answer's"
     if not question_scorer(a, e):
         if "," in e or ";" in e:
             missing, extra = sorted(items(e) - items(a)), sorted(items(a) - items(e))
