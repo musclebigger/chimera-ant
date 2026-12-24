@@ -40,8 +40,11 @@ func (rt *Runtime) LoadBuild(ctx context.Context, evaluation string) (runner.Bui
 // first of one never kept; otherwise it fails with an error that wraps
 // runner.ErrStaleBuild. The first naming a task of another Evaluation's build
 // fails with an error that wraps runner.ErrTaskTaken: work is kept by task,
-// so the other's work would be taken for its own. A later one waits for the
-// tasks the first did, or fails with an error that wraps runner.ErrOtherTasks.
+// so the other's work would be taken for its own; a task dropped is still of
+// the Evaluation that dispatched it. The first drops no task. A later one
+// waits for the tasks the first did, having dropped the same, or, while the
+// build waits, drops more (runner.Dropping); any other fails with an error
+// that wraps runner.ErrOtherTasks.
 func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 	if b.Evaluation == "" {
 		return fmt.Errorf("%w: a build names its Evaluation", semantic.ErrInvalid)
@@ -53,6 +56,9 @@ func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 			if b.Revision != 1 {
 				return fmt.Errorf("runtime: build of %s, revision %d of none kept: %w", b.Evaluation, b.Revision, runner.ErrStaleBuild)
 			}
+			if len(b.Dropped) > 0 {
+				return fmt.Errorf("runtime: build of %s: a first round starts with no task dropped: %w", b.Evaluation, runner.ErrOtherTasks)
+			}
 			if err := ownTasks(tx, b); err != nil {
 				return err
 			}
@@ -60,8 +66,8 @@ func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 			return err
 		case b.Revision != k.Revision+1:
 			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, k.Revision, runner.ErrStaleBuild)
-		case !slices.Equal(b.Tasks, k.Tasks):
-			return fmt.Errorf("runtime: build of %s waits for %v, not %v: %w", b.Evaluation, k.Tasks, b.Tasks, runner.ErrOtherTasks)
+		case !(slices.Equal(b.Tasks, k.Tasks) && slices.Equal(b.Dropped, k.Dropped)) && !runner.Dropping(*k, b):
+			return fmt.Errorf("runtime: build of %s waits for %v, %v dropped, not %v, %v dropped: %w", b.Evaluation, k.Tasks, k.Dropped, b.Tasks, b.Dropped, runner.ErrOtherTasks)
 		}
 		return tx.KeepBuild(b)
 	})

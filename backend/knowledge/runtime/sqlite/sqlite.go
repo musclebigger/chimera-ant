@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -63,6 +64,28 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("sqlite: adopt the objects written without the change log: %w", err)
 	}
 	return s, nil
+}
+
+// OpenReadOnly opens the database at path, which Open made, to read alone:
+// it creates, migrates and adopts nothing, and refuses every write, so that
+// what only reads it, such as a tool server, needs no right to write and
+// changes nothing.
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	dsn := (&url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path),
+		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
 }
 
 // Close closes the database.
@@ -810,8 +833,11 @@ func (t *txn) Build(evaluation string) (*runner.Build, error) {
 // BuildFor implements runtime.Reader.
 func (t *txn) BuildFor(task string) (string, error) {
 	var evaluation string
+	// A task dropped is still of the first round that dispatched it.
 	err := t.q.QueryRowContext(t.ctx, `SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Tasks')
-		WHERE json_each.value = ?`, task).Scan(&evaluation)
+		WHERE json_each.value = ?1
+		UNION SELECT evaluation FROM builds, json_each(CAST(builds.body AS TEXT), '$.Dropped')
+		WHERE json_each.value = ?1`, task).Scan(&evaluation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: first build waiting for task %s", semantic.ErrNotFound, task)
 	}

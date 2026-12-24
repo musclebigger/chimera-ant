@@ -125,7 +125,8 @@ func TestACandidateIsNamedApartFromEveryOther(t *testing.T) {
 // TestATaskIsOfOneFirstRound: a task the first round of one Evaluation
 // dispatched is of no other's: work is kept by task, so another's build would
 // take it for its own. A build waits for the tasks it was first kept with,
-// revision after revision.
+// revision after revision, or, while it waits, for fewer, those dropped,
+// which stay its own; it starts with none dropped.
 func TestATaskIsOfOneFirstRound(t *testing.T) {
 	rt := fixture(t)
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildWaiting, Revision: 1}))
@@ -136,5 +137,27 @@ func TestATaskIsOfOneFirstRound(t *testing.T) {
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildRunning, Revision: 2}))
 	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T2", "T3"}, State: runner.BuildRunning, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
 		t.Errorf("E2's build taking T2, E1's, in a later revision: %v", err)
+	}
+
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4", "T5"}, State: runner.BuildWaiting, Revision: 1}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4", "T6"}, State: runner.BuildWaiting, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E3 trading T5 for T6: %v", err)
+	}
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildWaiting, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E3 waiting for T4 alone, T5 neither waited for nor dropped: %v", err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, Dropped: []string{"T5"}, State: runner.BuildWaiting, Revision: 2}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E4", Tasks: []string{"T5"}, State: runner.BuildWaiting, Revision: 1}); !errors.Is(err, runner.ErrTaskTaken) {
+		t.Errorf("E4 dispatching T5, which E3 dispatched and dropped: %v", err)
+	}
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildWaiting, Revision: 3}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E3 forgetting T5 was dropped: %v", err)
+	}
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E5", Tasks: []string{"T7"}, Dropped: []string{"T8"}, State: runner.BuildWaiting, Revision: 1}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("a first round starting with a task dropped: %v", err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, Dropped: []string{"T5"}, State: runner.BuildRunning, Revision: 3}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: nil, Dropped: []string{"T4", "T5"}, State: runner.BuildRunning, Revision: 4}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("dropping a task of a build that started: %v", err)
 	}
 }

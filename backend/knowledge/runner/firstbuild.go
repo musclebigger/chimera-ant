@@ -43,11 +43,14 @@ const (
 // from being released.
 type Build struct {
 	Evaluation string
-	Tasks      []string
-	State      BuildState
-	Attempt    int    `json:",omitempty"`
-	Run        string `json:",omitempty"`
-	Version    string `json:",omitempty"`
+	// Tasks are the first round's tasks the build waits for; Dropped, those
+	// of them Task Agents dropped since, waited for no longer.
+	Tasks   []string
+	Dropped []string `json:",omitempty"`
+	State   BuildState
+	Attempt int    `json:",omitempty"`
+	Run     string `json:",omitempty"`
+	Version string `json:",omitempty"`
 	// Problems say why the build failed, or, for one waiting, which tasks'
 	// work is not kept yet.
 	Problems []string `json:",omitempty"`
@@ -66,7 +69,8 @@ type Builds interface {
 	LoadBuild(ctx context.Context, evaluation string) (Build, bool, error)
 	// SaveBuild keeps b if it is the next revision of the build kept, or
 	// the first of one never kept; otherwise it fails with an error that
-	// wraps ErrStaleBuild. The first of one never kept naming a task of
+	// wraps ErrStaleBuild. A later revision waits for the tasks the first
+	// did, or, Dropping them, fewer. The first of one never kept naming a task of
 	// another Evaluation's build fails with an error that wraps ErrTaskTaken.
 	SaveBuild(ctx context.Context, b Build) error
 	// Unkept returns those of the tasks no accepted work of which is kept.
@@ -87,6 +91,10 @@ var ErrStaleBuild = errors.New("runner: the build was changed meanwhile")
 // ErrOtherTasks is wrapped by the error of confirming, for a first round
 // confirmed already, other tasks.
 var ErrOtherTasks = errors.New("runner: the first round was confirmed with other tasks")
+
+// ErrNotWaiting is wrapped by the error of dropping a task of a first round
+// whose build no longer waits for it.
+var ErrNotWaiting = errors.New("runner: the first build waits for its first round no longer")
 
 // ErrTaskTaken is wrapped by the error of confirming, for a first round,
 // a task another Evaluation's first round dispatched: work is kept by task,
@@ -126,7 +134,7 @@ func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string
 		switch {
 		case err != nil:
 			return Build{}, err
-		case ok && slices.Equal(b.Tasks, tasks):
+		case ok && slices.Equal(b.dispatched(), tasks):
 			return b, nil
 		case ok:
 			return b, fmt.Errorf("%w: %s dispatched %v", ErrOtherTasks, evaluation, b.Tasks)
@@ -136,6 +144,53 @@ func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string
 			return b, err
 		}
 	}
+}
+
+// dispatched are the tasks the first round dispatched: those the build waits
+// for and those dropped, in order.
+func (b Build) dispatched() []string {
+	return slices.Sorted(slices.Values(append(slices.Clone(b.Tasks), b.Dropped...)))
+}
+
+// Dropped takes tasks out of the first round the Evaluation's build waits
+// for, all in one revision, so that the build is never seen waiting for some
+// of them alone: Task Agents ended them without accepting their work, so none
+// of it will be kept, or stopped the Evaluation, so that what was kept is
+// organized beside the main line, which leaves alone only the work of the
+// tasks a build not ready waits for. A task dropped is still of the first
+// round that dispatched it. Dropping tasks the build does not wait for, or
+// again, changes nothing; once the build started, tasks of it are refused
+// with an error that wraps ErrNotWaiting. A build left waiting for no task
+// never starts.
+func (g *Gate) Dropped(ctx context.Context, evaluation string, tasks ...string) (Build, error) {
+	for {
+		b, err := g.load(ctx, evaluation)
+		if err != nil {
+			return Build{}, err
+		}
+		dropping := slices.DeleteFunc(slices.Clone(tasks), func(t string) bool { return !slices.Contains(b.Tasks, t) })
+		switch {
+		case len(dropping) == 0:
+			return b, nil
+		case b.State != BuildWaiting:
+			return b, fmt.Errorf("%w: %s's first build is %s", ErrNotWaiting, evaluation, b.State)
+		}
+		b.Tasks = slices.DeleteFunc(slices.Clone(b.Tasks), func(t string) bool { return slices.Contains(dropping, t) })
+		b.Dropped = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(b.Dropped), dropping...))))
+		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
+			return b, err
+		}
+	}
+}
+
+// Dropping reports whether b is kept build k with tasks of its first round
+// dropped: both waiting, b waiting for fewer of k's tasks and no other, the
+// rest dropped. Builds keep such a revision as they keep one waiting for the
+// same tasks.
+func Dropping(k, b Build) bool {
+	return k.State == BuildWaiting && b.State == BuildWaiting && len(b.Tasks) < len(k.Tasks) &&
+		!slices.ContainsFunc(b.Tasks, func(t string) bool { return !slices.Contains(k.Tasks, t) }) &&
+		slices.Equal(b.dispatched(), k.dispatched())
 }
 
 // Advance takes the Evaluation's first build as far as it goes now, and
@@ -155,6 +210,10 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 		case BuildRunning:
 			return g.takeUp(ctx, b)
 		case BuildWaiting:
+			if len(b.Tasks) == 0 {
+				b.Problems = []string{"every task of the first round was dropped: there is nothing to build from"}
+				return b, nil
+			}
 			unkept, err := g.unkept(ctx, b.Tasks)
 			if err != nil {
 				return b, err
@@ -175,16 +234,20 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 	}
 }
 
-// Retry tries a failed first build again, as a Semantic Run of its own.
-func (g *Gate) Retry(ctx context.Context, evaluation string) (Build, error) {
-	b, err := g.load(ctx, evaluation)
-	if err != nil {
+// Retry tries the failed first build b, as its caller found it, again, as
+// a Semantic Run of its own, if it made fewer attempts than most; 0 sets no
+// most. A build kept otherwise meanwhile, as when another tries it again, or
+// not failed, or that made most attempts, is returned as it is kept, and not
+// tried: whoever retries a build, its attempts stay within most.
+func (g *Gate) Retry(ctx context.Context, b Build, most int) (Build, error) {
+	kept, err := g.load(ctx, b.Evaluation)
+	switch {
+	case err != nil:
 		return Build{}, err
+	case kept.Revision != b.Revision, kept.State != BuildFailed, most > 0 && kept.Attempt >= most:
+		return kept, nil
 	}
-	if b.State != BuildFailed {
-		return b, fmt.Errorf("runner: the first build of %s is %s, not failed", evaluation, b.State)
-	}
-	return g.next(ctx, b)
+	return g.next(ctx, kept)
 }
 
 func (g *Gate) load(ctx context.Context, evaluation string) (Build, error) {

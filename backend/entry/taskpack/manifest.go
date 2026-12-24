@@ -208,7 +208,7 @@ func (p Package) check() error {
 			}
 		}
 	}
-	// A document or dictionary is read by its name (see documentName): one
+	// A document or dictionary is read by its name (see DocumentName): one
 	// name, one file; and never a data source's data, read with its grant
 	// alone, nor a task set's answers, whether the same file or a copy of it.
 	named := map[string]string{} // a name, folded -> its file
@@ -229,7 +229,7 @@ func (p Package) check() error {
 			bad("%s %q holds data source %s's data, read with its grant alone", what, path, source)
 			return
 		}
-		n := documentName(path)
+		n := DocumentName(path)
 		if other, ok := named[fold(n)]; ok && !strings.EqualFold(other, path) {
 			bad("%s %q is called %q, as %q is", what, path, n, other)
 		}

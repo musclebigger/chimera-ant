@@ -5,7 +5,8 @@
 // database among it. Started with a tool server's name first, it serves the
 // tools of that name over MCP on its stdio instead, for the agents it runs:
 // kcp-tools, the Knowledge Control Plane assistant's; taskpack-tools, a
-// task's external test task package.
+// task's external test task package; knowledge-tools, the semantic layer Task
+// Agents ask of.
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"entry/taskpack"
+	"taskagents"
 
 	"knowledge/runtime"
 	knowledgesql "knowledge/runtime/sqlite"
@@ -32,8 +34,9 @@ import (
 // toolServers are the tool servers the service is, started with one's name
 // first: each serves on the stdio of the agent that starts it.
 var toolServers = map[string]func(args []string) error{
-	"kcp-tools":      func(args []string) error { return serveTools(args, os.Stdin, os.Stdout) },
-	"taskpack-tools": func(args []string) error { return serveTaskPack(args, os.Stdin, os.Stdout) },
+	"kcp-tools":       func(args []string) error { return serveTools(args, os.Stdin, os.Stdout) },
+	"taskpack-tools":  func(args []string) error { return serveTaskPack(args, os.Stdin, os.Stdout) },
+	"knowledge-tools": func(args []string) error { return serveKnowledge(args, os.Stdin, os.Stdout) },
 }
 
 func main() {
@@ -135,4 +138,35 @@ func serveTaskPack(args []string, in io.ReadCloser, out io.WriteCloser) error {
 		return errors.New("taskpack-tools: -package names the task package's directory, -grant the data sources the task may read")
 	}
 	return taskpack.Serve(context.Background(), *dir, taskpack.Task{Sources: strings.Split(*grant, ","), Usage: *usage}, in, out)
+}
+
+// serveKnowledge serves Task Agents the semantic layer to ask of over MCP,
+// reading in and answering on out: that of the knowledge database args name
+// with -knowledge, opened to read alone, at the semantic version -version,
+// for as many asks as -max-asks, counted in the file -usage names across
+// every server one decision's members start, and those that read it in the
+// file -reads names, which an answer rests on. An asker of Task Agents
+// starts it on its stdio, as the service's own executable, with
+// "knowledge-tools" first.
+func serveKnowledge(args []string, in io.ReadCloser, out io.WriteCloser) error {
+	fs := flag.NewFlagSet("knowledge-tools", flag.ContinueOnError)
+	knowledge := fs.String("knowledge", "", "the knowledge database")
+	version := fs.Int64("version", 0, "the semantic version asked of")
+	maxAsks := fs.Int("max-asks", 0, "how many asks one decision may make")
+	usage := fs.String("usage", "", "the file the decision's asks are counted in")
+	reads := fs.String("reads", "", "the file the asks that read the semantic layer are counted in")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *knowledge == "" || *version <= 0 || *maxAsks <= 0 || *usage == "" || *reads == "" {
+		return errors.New("knowledge-tools: -knowledge, -version, -max-asks, -usage and -reads are required")
+	}
+	store, err := knowledgesql.OpenReadOnly(*knowledge)
+	if err != nil {
+		return err
+	}
+	rt := runtime.New(store)
+	defer rt.Close()
+	k := taskagents.Knowledge{Runtime: rt, Version: runtime.Version(*version), MaxAsks: *maxAsks, Usage: *usage, Reads: *reads}
+	return taskagents.ServeKnowledge(context.Background(), k, in, out)
 }
