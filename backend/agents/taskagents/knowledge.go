@@ -47,7 +47,7 @@ const maxAnswer = 20 << 10
 const maxFound = 50
 
 // Server is an MCP server offering Task Agents the semantic layer to ask of:
-// semantic_overview, semantic_find and semantic_node.
+// semantic_overview, semantic_find, semantic_node and semantic_open_items.
 func (k Knowledge) Server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "knowledge", Version: "v1"}, nil)
 	answer := func(ctx context.Context, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
@@ -90,7 +90,62 @@ func (k Knowledge) Server() *mcp.Server {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nodeIn) (*mcp.CallToolResult, any, error) {
 		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
 	})
+	type itemsIn struct {
+		Q string `json:"q,omitempty" jsonschema:"关键词，在事项的 ID、说明和关于的对象里找，不区分大小写；不写就列出全部"`
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "semantic_open_items",
+		Description: "语义层交回的补做：开着的证据不足、互相矛盾事项，每个给出 ID、种类、关于哪些对象、说明。派题针对它们时，把事项 ID 写进那道题的 covers。" + limits,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in itemsIn) (*mcp.CallToolResult, any, error) {
+		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q) })
+	})
 	return s
+}
+
+// handBack are the kinds of open item the semantic layer hands back to Task
+// Agents, as they are told them: those more data may settle.
+var handBack = map[semantic.UnresolvedKind]string{
+	semantic.WeakEvidence:     "证据不足",
+	semantic.SemanticConflict: "互相矛盾",
+}
+
+// handedBack are the open items of snap of the kinds handed back: the way the
+// Semantic Agents ask for work they cannot do themselves, facts coming only
+// from Work accepted. An index leaving items open stays live.
+func handedBack(snap runtime.Snapshot) ([]*semantic.Unresolved, error) {
+	open, err := snap.OpenUnresolved()
+	return slices.DeleteFunc(open, func(u *semantic.Unresolved) bool {
+		_, ok := handBack[u.Kind]
+		return !ok
+	}), err
+}
+
+// item is an item handed back, on a line.
+func item(u *semantic.Unresolved) string {
+	about := make([]string, len(u.Subjects))
+	for i, sub := range u.Subjects {
+		about[i] = string(sub.Kind) + " " + sub.ID
+	}
+	return fmt.Sprintf("- %s（%s，关于 %s）：%s\n", u.ID, handBack[u.Kind], strings.Join(about, "、"), u.Note)
+}
+
+func openItems(snap runtime.Snapshot, b *strings.Builder, q string) error {
+	items, err := handedBack(snap)
+	if err != nil {
+		return err
+	}
+	q = strings.ToLower(q)
+	n := 0
+	for _, u := range items {
+		if line := item(u); strings.Contains(strings.ToLower(line), q) {
+			b.WriteString(line)
+			n++
+		}
+	}
+	if n == 0 {
+		b.WriteString("没有这样的事项\n")
+	}
+	return nil
 }
 
 // ServeKnowledge serves k's tools over MCP on in and out, until in ends or ctx

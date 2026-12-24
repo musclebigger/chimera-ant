@@ -164,6 +164,10 @@ func parseVerdict(reply string, left int) (verdict, error) {
 	return v, nil
 }
 
+// maxHandedBack is about how much of the situation the items handed back
+// take: the rest are counted, to be asked for.
+const maxHandedBack = 4 << 10
+
 // decide is what the space is told to decide a round.
 func (s situation) decide() string {
 	r, e := s.run, s.run.e
@@ -179,12 +183,17 @@ func (s situation) decide() string {
 	fmt.Fprintf(&b, "空闲的 Worker 运行组：%d 个。一个 Worker 一题，题目之间互不依赖、并发执行；派发数不能超过空闲数，可以少派。\n", s.idle)
 	if len(s.handed) > 0 {
 		b.WriteString("\n## 语义层交回的补做\n语义层组织时发现下面这些证据不够、或者互相矛盾，要补查数据才能定。和题目有关的，可以派题去查，在那道题的 covers 里写上对应的事项；和题目无关的不用管。补查回来的 Work 由语义层组织之后，事项由它自己了结。\n")
+		start, listed := b.Len(), 0
 		for _, u := range s.handed {
-			about := make([]string, len(u.Subjects))
-			for i, sub := range u.Subjects {
-				about[i] = string(sub.Kind) + " " + sub.ID
+			line := item(u)
+			if b.Len()-start+len(line) > maxHandedBack {
+				break
 			}
-			fmt.Fprintf(&b, "- %s（%s，关于 %s）：%s\n", u.ID, handBack[u.Kind], strings.Join(about, "、"), u.Note)
+			b.WriteString(line)
+			listed++
+		}
+		if left := len(s.handed) - listed; left > 0 {
+			fmt.Fprintf(&b, "还有 %d 项没有列出：%s 可以用 semantic_open_items 按关键词查。\n", left, strings.Join(e.Space.Askers, "、"))
 		}
 	}
 	if len(r.decisions) > 0 {

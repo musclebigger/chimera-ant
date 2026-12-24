@@ -326,36 +326,15 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	return d, nil
 }
 
-// handBack are the kinds of open item the semantic layer hands back to Task
-// Agents, as they are told them: those more data may settle.
-var handBack = map[semantic.UnresolvedKind]string{
-	semantic.WeakEvidence:     "证据不足",
-	semantic.SemanticConflict: "互相矛盾",
-}
-
-// handedBack are the open items at version of the kinds handed back: the way
-// the Semantic Agents ask for work they cannot do themselves, facts coming
-// only from Work accepted. An index leaving items open stays live.
+// handedBack are the items the semantic layer hands back at version.
 func (r *run) handedBack(ctx context.Context, version runtime.Version) ([]*semantic.Unresolved, error) {
 	if version == runtime.InitialVersion {
 		return nil, nil
 	}
 	var out []*semantic.Unresolved
-	err := r.e.Knowledge.At(ctx, version, func(snap runtime.Snapshot) error {
-		ids, err := snap.IDs(semantic.KindUnresolved)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			u, err := snap.Unresolved(id)
-			if err != nil {
-				return err
-			}
-			if _, ok := handBack[u.Kind]; ok && u.State == semantic.ItemOpen {
-				out = append(out, u)
-			}
-		}
-		return nil
+	err := r.e.Knowledge.At(ctx, version, func(snap runtime.Snapshot) (err error) {
+		out, err = handedBack(snap)
+		return err
 	})
 	return out, err
 }
@@ -418,13 +397,13 @@ func (r *run) turn(ctx context.Context, name, input string, tools func(attempt i
 // dropped. A task that fails stops the others, and the round fails with it.
 func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	var (
-		wg     sync.WaitGroup
-		review sync.Mutex // the space reviews one report at a time
-		mu     sync.Mutex // the first task that failed, and whether the caller had stopped then
-		failed = -1
-		caller bool
-		errs   = make([]error, len(tasks))
-		ids    = make([]string, len(tasks))
+		wg       sync.WaitGroup
+		review   sync.Mutex // the space reviews one report at a time
+		mu       sync.Mutex // the first task that failed, and whether its failure stopped the round
+		failed   = -1
+		stopping bool
+		errs     = make([]error, len(tasks))
+		ids      = make([]string, len(tasks))
 	)
 	working, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -457,14 +436,18 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 			}
 			mu.Lock()
 			if failed < 0 {
-				failed, caller = i, ctx.Err() != nil
-				stop(err)
+				// The round stops for the failure unless the caller stopped
+				// it first: the cause that took effect says which.
+				f := &failure{err}
+				stop(f)
+				failed, stopping = i, context.Cause(working) == error(f)
 			}
-			first, byFailure := ids[failed], !caller
+			first, byFailure := ids[failed], stopping
 			mu.Unlock()
-			// Stopped by another task's failure, the caller still going on
-			// then, it fails for that task; else for what it failed with.
-			if first != id && byFailure && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(working))) {
+			// Stopped by the round stopping for another task's failure, it
+			// fails for that task; else for what it failed with.
+			var stopped *failure
+			if first != id && byFailure && (errors.Is(err, context.Canceled) || errors.As(err, &stopped)) {
 				r.update(id, func(t *Track) { t.State, t.Reason = Failed, fmt.Sprintf("stopped as task %s failed", first) })
 				return
 			}
@@ -475,6 +458,12 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	wg.Wait()
 	return errors.Join(errs...)
 }
+
+// failure is what a round is stopped with as one of its tasks fails.
+type failure struct{ err error }
+
+func (f *failure) Error() string { return f.err.Error() }
+func (f *failure) Unwrap() error { return f.err }
 
 // release drops from the first build every first-round task it waits for,
 // at once: those not accepted, whose work will not come, and those accepted,

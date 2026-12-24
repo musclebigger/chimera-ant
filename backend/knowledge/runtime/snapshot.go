@@ -52,6 +52,8 @@ type Snapshot interface {
 	Recheck(id string) (*semantic.Recheck, error)
 	// MergedInto returns the nodes merged into the node.
 	MergedInto(node string) ([]*semantic.Node, error)
+	// OpenUnresolved returns the items open at the version, in order.
+	OpenUnresolved() ([]*semantic.Unresolved, error)
 	// LinksOf returns the evidence links to the node or the relation, and
 	// LinksFrom those of the evidence: invalidated ones included, in order.
 	LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error)

@@ -969,6 +969,37 @@ func TestWhatTheSemanticLayerHandsBackCanBeDispatched(t *testing.T) {
 	}
 }
 
+// TestWhatIsHandedBackTakesAPartOfTheSituation: past about maxHandedBack,
+// the items handed back are counted, not listed, and a task may still cover
+// one not listed.
+func TestWhatIsHandedBackTakesAPartOfTheSituation(t *testing.T) {
+	covering := `<decision>{"dispatch": [{"subject": "N3", "scope": "all", "measure": "count", "brief": "back N3", "sources": ["payments"], "covers": ["U-40"]}], "basis": "U-40"}</decision>`
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, covering, answer))
+	f.agent.asks = func(int) bool { return true }
+	populate(t, f.e.Knowledge)
+	ops := []semantic.Op{semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"}}
+	for i := 1; i <= 40; i++ {
+		ops = append(ops, semantic.RaiseUnresolved{ID: fmt.Sprintf("U-%d", i), Index: "I1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}, Note: strings.Repeat("证据不够", 50)})
+	}
+	f.gate.version = fmt.Sprint(submit(t, f.e.Knowledge, "many open", ops...))
+	res, err := f.e.Run(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := f.agent.inputs[0]
+	// The section runs from its heading to the next one.
+	section := first[strings.Index(first, "## 语义层交回的补做"):]
+	section, _, _ = strings.Cut(section[1:], "\n## ")
+	listed := strings.Count(first, "（证据不足，关于 node N3）")
+	if listed == 0 || listed == 40 || len(section) > 2*maxHandedBack || !strings.Contains(first, fmt.Sprintf("还有 %d 项没有列出", 40-listed)) || !strings.Contains(first, "semantic_open_items") {
+		t.Errorf("listed %d of 40 items; the situation:\n%s", listed, first)
+	}
+	if len(res.Tracks) != 1 || !slices.Equal(res.Tracks[0].Covers, []string{"U-40"}) {
+		t.Errorf("a task covering an item not listed: %+v", res.Tracks)
+	}
+}
+
 // TestATaskCoversOnlyWhatIsHandedBack: a task covering an item not handed
 // back is refused, and the space told why.
 func TestATaskCoversOnlyWhatIsHandedBack(t *testing.T) {

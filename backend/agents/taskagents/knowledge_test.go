@@ -121,7 +121,7 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	s := serveKnowledge(t, k)
 
 	tools, err := s.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 4 {
 		t.Fatalf("tools %v, %v", tools, err)
 	}
 	// A client refuses every tool for one whose properties are not an object.
@@ -177,6 +177,25 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	k.Version = later
 	if got, _ := ask(t, serveKnowledge(t, k), "semantic_node", map[string]any{"id": "N1"}); !strings.Contains(got, "证据 E1（supports）：payments.issuing_country，来源版本 sha256:ab，待复核") {
 		t.Errorf("evidence pending told as valid:\n%s", got)
+	}
+}
+
+// TestTheItemsHandedBackAreAskedFor: semantic_open_items lists the items
+// handed back at the version, those a keyword finds; none else.
+func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
+	f := newFixture(t, nil)
+	v := leaveOpen(t, f.e.Knowledge)
+	dir := t.TempDir()
+	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks")})
+	all, _ := ask(t, s, "semantic_open_items", nil)
+	if !strings.Contains(all, "U1（证据不足，关于 node N3）：only one field backs NL") || !strings.Contains(all, "U2（互相矛盾") || strings.Contains(all, "U3") || strings.Contains(all, "U4") {
+		t.Errorf("the items handed back:\n%s", all)
+	}
+	if some, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "MERCHANTS"}); !strings.Contains(some, "U2") || strings.Contains(some, "U1") {
+		t.Errorf("the items a keyword finds:\n%s", some)
+	}
+	if none, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "nothing like it"}); !strings.Contains(none, "没有这样的事项") {
+		t.Errorf("no item found:\n%s", none)
 	}
 }
 

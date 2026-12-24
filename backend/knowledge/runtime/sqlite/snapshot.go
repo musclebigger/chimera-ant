@@ -257,6 +257,10 @@ func (s *snapshot) MergedInto(node string) ([]*semantic.Node, error) {
 	return where[semantic.Node](s, semantic.KindNode, "MergedInto", node)
 }
 
+func (s *snapshot) OpenUnresolved() ([]*semantic.Unresolved, error) {
+	return where[semantic.Unresolved](s, semantic.KindUnresolved, "State", string(semantic.ItemOpen))
+}
+
 func (s *snapshot) LinksOf(kind semantic.ObjectKind, id string) ([]*semantic.EvidenceLink, error) {
 	field := map[semantic.ObjectKind]string{semantic.KindNode: "Node", semantic.KindRelation: "Relation"}[kind]
 	if field == "" {
