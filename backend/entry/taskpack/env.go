@@ -136,7 +136,7 @@ func (p Package) granted(sources []string) (map[string]bool, error) {
 // connection refuse writes and let a statement read nothing but the sources'
 // tables.
 func (e *Env) open(ctx context.Context) (err error) {
-	uris, closeBuilt, err := build(e.root, e.pkg, slices.Collect(maps.Keys(e.grant)))
+	uris, closeBuilt, err := build(ctx, e.root, e.pkg, slices.Collect(maps.Keys(e.grant)))
 	if err != nil {
 		return err
 	}

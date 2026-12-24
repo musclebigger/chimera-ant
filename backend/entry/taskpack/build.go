@@ -2,6 +2,7 @@ package taskpack
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -38,8 +39,8 @@ func (p Package) file(path string) File {
 // where others may read or change it, shared between tasks, or left behind,
 // and each task builds its own from the data it checked. A database lasts
 // while a connection has it open; build's own are closed by close, once the
-// databases are attached elsewhere.
-func build(root *os.Root, p Package, sources []string) (uris map[string]string, close func() error, err error) {
+// databases are attached elsewhere. Building stops once ctx ends.
+func build(ctx context.Context, root *os.Root, p Package, sources []string) (uris map[string]string, close func() error, err error) {
 	var builders []*sql.DB
 	close = func() error {
 		var errs []error
@@ -59,7 +60,7 @@ func build(root *os.Root, p Package, sources []string) (uris map[string]string, 
 			return nil, nil, errors.Join(err, close())
 		}
 		builders = append(builders, db)
-		if err := fill(db, root, p.file(s.Path), s); err != nil {
+		if err := fill(ctx, db, root, p.file(s.Path), s); err != nil {
 			return nil, nil, errors.Join(fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err), close())
 		}
 		uris[s.Name] = uri
@@ -70,8 +71,8 @@ func build(root *os.Root, p Package, sources []string) (uris map[string]string, 
 // fill loads data source s, in file f of root, into a table of its name in
 // the empty database db, refusing it unless it has the rows the manifest
 // says.
-func fill(db *sql.DB, root *os.Root, f File, s Source) error {
-	rows, err := loadSource(db, root, f, s.Name)
+func fill(ctx context.Context, db *sql.DB, root *os.Root, f File, s Source) error {
+	rows, err := loadSource(ctx, db, root, f, s.Name)
 	if err == nil && rows != s.Rows {
 		// Tasks are told of a source by its manifest.
 		err = fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
@@ -83,14 +84,14 @@ func fill(db *sql.DB, root *os.Root, f File, s Source) error {
 // many rows it has. The file was checked with the package, but may have
 // changed since: what is loaded is checked again, as it is read, and refused
 // unless it is f.
-func loadSource(db *sql.DB, root *os.Root, f File, table string) (int, error) {
+func loadSource(ctx context.Context, db *sql.DB, root *os.Root, f File, table string) (int, error) {
 	in, err := root.Open(filepath.FromSlash(f.Path))
 	if err != nil {
 		return 0, err
 	}
 	defer in.Close()
 	h := sha256.New()
-	r := io.TeeReader(in, h)
+	r := io.TeeReader(readerUntil{ctx, in}, h)
 	var (
 		columns []column
 		rows    [][]any
@@ -116,7 +117,20 @@ func loadSource(db *sql.DB, root *os.Root, f File, table string) (int, error) {
 	if err := matches(n, h.Sum(nil), f); err != nil {
 		return 0, fmt.Errorf("changed since it was checked: %w", err)
 	}
-	return len(rows), insert(db, table, columns, rows)
+	return len(rows), insert(ctx, db, table, columns, rows)
+}
+
+// readerUntil reads from r until ctx ends.
+type readerUntil struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (u readerUntil) Read(b []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.r.Read(b)
 }
 
 // columnNames are the columns named as a source names them, made each a
@@ -400,7 +414,7 @@ func jsonValue(v any) any {
 
 // insert creates table with columns and fills it with rows, in one
 // transaction.
-func insert(db *sql.DB, table string, columns []column, rows [][]any) error {
+func insert(ctx context.Context, db *sql.DB, table string, columns []column, rows [][]any) error {
 	defs := make([]string, len(columns))
 	marks := make([]string, len(columns))
 	for i, c := range columns {
@@ -411,21 +425,21 @@ func insert(db *sql.DB, table string, columns []column, rows [][]any) error {
 		defs[i] = ident(c.name) + " " + kind
 		marks[i] = "?"
 	}
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(fmt.Sprintf("CREATE TABLE %s (%s)", ident(table), strings.Join(defs, ", "))); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s (%s)", ident(table), strings.Join(defs, ", "))); err != nil {
 		return err
 	}
-	stmt, err := tx.Prepare(fmt.Sprintf("INSERT INTO %s VALUES (%s)", ident(table), strings.Join(marks, ", ")))
+	stmt, err := tx.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s VALUES (%s)", ident(table), strings.Join(marks, ", ")))
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, row := range rows {
-		if _, err := stmt.Exec(row...); err != nil {
+		if _, err := stmt.ExecContext(ctx, row...); err != nil {
 			return err
 		}
 	}
