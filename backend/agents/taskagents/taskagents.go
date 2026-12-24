@@ -209,10 +209,12 @@ func (r *run) firstBuild(ctx context.Context) error {
 		return nil // nothing to build from: the second round asks of what is there
 	}
 	b, err := r.e.Gate.Advance(ctx, r.e.ID)
-	for attempt := 1; err == nil; {
+	for err == nil {
 		switch {
-		case b.State == krunner.BuildRunning:
-			// Another builds it: it is waited for.
+		// Another builds it, or has claimed it and is yet to keep it
+		// building: a build still waiting for work says which. It is waited
+		// for.
+		case b.State == krunner.BuildRunning, b.State == krunner.BuildWaiting && len(b.Problems) == 0:
 			select {
 			case <-ctx.Done():
 				return fmt.Errorf("taskagents: waiting for the first build: %w", context.Cause(ctx))
@@ -220,8 +222,8 @@ func (r *run) firstBuild(ctx context.Context) error {
 			}
 			b, err = r.e.Gate.Advance(ctx, r.e.ID)
 			continue
-		case b.State == krunner.BuildFailed && attempt < maxBuilds:
-			attempt++
+		// The attempts made, by whoever made them, as the gate kept them.
+		case b.State == krunner.BuildFailed && b.Attempt < maxBuilds:
 			b, err = r.e.Gate.Retry(ctx, r.e.ID)
 			continue
 		}
@@ -255,9 +257,12 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	if r.round == 2 && r.released != runtime.InitialVersion {
 		version = r.released
 	}
-	idle, err := r.e.Workers.Idle(ctx)
-	if err != nil {
-		return decision{}, err
+	// The last round dispatches nothing: the Workers are not asked.
+	idle := 0
+	if r.round < r.e.Rounds {
+		if idle, err = r.e.Workers.Idle(ctx); err != nil {
+			return decision{}, err
+		}
 	}
 	s := situation{run: r, version: version, idle: idle}
 	// Each attempt is a fresh collaboration, which does not see what an
@@ -468,12 +473,21 @@ func (r *run) check(a Assignment, rep Report) (verdict, error) {
 }
 
 // granted fails unless every field rep's candidates rest on is of a data
-// source the assignment was granted, or a document of the package.
+// source the assignment was granted, the dictionary of one, or a document of
+// the package.
 func (r *run) granted(a Assignment, rep Report) error {
+	documents := map[string]bool{}
+	for _, d := range r.task.Package.Documents {
+		documents[d.Path] = true
+	}
+	for _, src := range r.task.Package.DataSources {
+		if src.Dictionary != "" && slices.Contains(a.Sources, src.Name) {
+			documents[src.Dictionary] = true
+		}
+	}
 	for _, c := range rep.Candidates {
 		for _, f := range c.Fields {
-			isDocument := slices.ContainsFunc(r.task.Package.Documents, func(d taskpack.Document) bool { return d.Path == f.Source })
-			if !slices.Contains(a.Sources, f.Source) && !isDocument {
+			if !slices.Contains(a.Sources, f.Source) && !documents[f.Source] {
 				return fmt.Errorf("候选节点 %s 依据的 %s.%s 不在这道题的数据源（%s）或任务包的文档里", c.ID, f.Source, f.Name, strings.Join(a.Sources, "、"))
 			}
 		}

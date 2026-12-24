@@ -105,9 +105,10 @@ type workers struct {
 	most    int
 	report  func(a Assignment) Report
 	fail    string // the task whose doing fails, if any
+	idleErr error  // what telling the idle groups fails with, if anything
 }
 
-func (w *workers) Idle(context.Context) (int, error) { return w.idle, nil }
+func (w *workers) Idle(context.Context) (int, error) { return w.idle, w.idleErr }
 
 func (w *workers) Do(_ context.Context, a Assignment) (Report, error) {
 	w.mu.Lock()
@@ -143,6 +144,7 @@ type gate struct {
 	dispatched []string
 	dropped    []string
 	running    int
+	claimed    int // times another has claimed it, yet to keep it building
 	release    int
 	attempts   int
 	version    string
@@ -166,6 +168,10 @@ func (g *gate) Advance(_ context.Context, evaluation string) (krunner.Build, err
 	if g.running > 0 {
 		g.running--
 		return krunner.Build{Evaluation: evaluation, State: krunner.BuildRunning}, nil
+	}
+	if g.claimed > 0 {
+		g.claimed--
+		return krunner.Build{Evaluation: evaluation, State: krunner.BuildWaiting}, nil
 	}
 	return g.attempt(evaluation), nil
 }
@@ -666,12 +672,36 @@ func TestTheSecondRoundReadsWhatTheBuildReleased(t *testing.T) {
 // waited for until it is released.
 func TestAFirstBuildAnotherRunsIsWaitedFor(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
-	f.gate.running = 2
+	f.gate.running, f.gate.claimed = 1, 1
 	if _, err := f.e.Run(ctx, task); err != nil {
 		t.Fatal(err)
 	}
 	if n := strings.Count(strings.Join(f.log.all(), "\n"), "gate advance"); n != 3 {
-		t.Errorf("advanced %d times, want 3: twice while another built it, then released", n)
+		t.Errorf("advanced %d times, want 3: as another built it, as another had claimed it, then released", n)
+	}
+}
+
+// TestTheFirstBuildIsTriedAtMostThreeTimesInAll: the attempts another made
+// count: a build whose third attempt failed is not tried again.
+func TestTheFirstBuildIsTriedAtMostThreeTimesInAll(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.attempts, f.gate.release = 2, 0
+	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "not released") {
+		t.Fatalf("a build whose third attempt failed: %v", err)
+	}
+	if f.gate.attempts != maxBuilds {
+		t.Errorf("attempts %d, want %d: none beyond", f.gate.attempts, maxBuilds)
+	}
+}
+
+// TestTheLastRoundAsksNoWorker: the last round, which dispatches nothing,
+// answers whatever the Workers' state.
+func TestTheLastRoundAsksNoWorker(t *testing.T) {
+	f := newFixture(t, reviewing(nil, answer))
+	f.e.Rounds = 1
+	f.workers.idleErr = errors.New("the Worker groups cannot be reached")
+	if res, err := f.e.Run(ctx, task); err != nil || res.Answer != "NL" {
+		t.Errorf("result %+v, %v", res, err)
 	}
 }
 
@@ -723,28 +753,38 @@ func TestADispatchSaysWhatItCovers(t *testing.T) {
 }
 
 // TestWorkOnDataNotGrantedIsReturnedAsItIs: a report whose candidates rest
-// on a data source the task was not granted is returned, saying why, without
-// the space reviewing it; a document of the package may be rested on.
+// on a data source the task was not granted, or on its dictionary, is
+// returned, saying why, without the space reviewing it; a document of the
+// package, and the dictionary of a source granted, may be rested on.
 func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
 	f.e.Rounds = 2
 	task := task
 	task.Package.Documents = []taskpack.Document{{Path: "context/manual.md", Description: "the manual"}}
-	first := true
+	task.Package.DataSources = []taskpack.Source{
+		{Name: "payments", Kind: "表", Rows: 10, Description: "payments", Dictionary: "context/payments-readme.md"},
+		{Name: "fees", Kind: "规则", Rows: 2, Description: "fees", Dictionary: "context/fees-readme.md"},
+	}
+	fields := []production.Field{
+		{Source: "fees", Type: semantic.Database, Name: "rate", Version: "v1"},
+		{Source: "context/fees-readme.md", Type: semantic.Document, Name: "rate", Locator: "rate", Version: "v1"},
+		{Source: "context/manual.md", Type: semantic.Document, Name: "fraud", Locator: "section 7", Version: "v1"},
+	}
+	done := 0
 	f.workers.report = func(a Assignment) Report {
 		r := goodReport(a)
-		field := production.Field{Source: "context/manual.md", Type: semantic.Document, Name: "fraud", Locator: "section 7", Version: "v1"}
-		if first {
-			first = false
-			field = production.Field{Source: "fees", Type: semantic.Database, Name: "rate", Version: "v1"}
+		r.Candidates[0].Fields = append(r.Candidates[0].Fields, fields[min(done, 2)])
+		if done == 2 {
+			r.Candidates[0].Fields = append(r.Candidates[0].Fields,
+				production.Field{Source: "context/payments-readme.md", Type: semantic.Document, Name: "issuing_country", Locator: "issuing_country", Version: "v1"})
 		}
-		r.Candidates[0].Fields = append(r.Candidates[0].Fields, field)
+		done++
 		return r
 	}
 	if _, err := f.e.Run(ctx, task); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.workers.done) != 2 || !strings.Contains(strings.Join(f.workers.done[1].Returns, ""), "fees.rate") {
+	if len(f.workers.done) != 3 || !strings.Contains(f.workers.done[1].Returns[0], "fees.rate") || !strings.Contains(f.workers.done[2].Returns[1], "context/fees-readme.md") {
 		t.Errorf("done: %+v", f.workers.done)
 	}
 	if len(f.workers.written) != 1 {
