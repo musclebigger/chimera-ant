@@ -104,6 +104,8 @@ type Space struct {
 // Evaluation is Task Agents working on one task, with their required
 // parameters (relations 10 to 14).
 type Evaluation struct {
+	// ID names the Evaluation: one Run's, its first build's, and its tasks'
+	// prefix. Each Run takes a new one.
 	ID    string
 	Space Space
 	// Workers are the Worker groups that may be dispatched to.
@@ -167,7 +169,7 @@ func (e *Evaluation) Run(ctx context.Context, task Task) (Result, error) {
 	for r.round = 1; ; r.round++ {
 		if r.round == 2 {
 			if err := r.firstBuild(ctx); err != nil {
-				return r.result, err
+				return r.result, r.stop(ctx, err)
 			}
 		}
 		d, err := r.decide(ctx)
@@ -179,9 +181,20 @@ func (e *Evaluation) Run(ctx context.Context, task Task) (Result, error) {
 			return r.result, nil
 		}
 		if err := r.dispatch(ctx, d.Dispatch); err != nil {
+			if r.round == 1 {
+				err = r.stop(ctx, err)
+			}
 			return r.result, err
 		}
 	}
+}
+
+// stop ends the Evaluation, with err, before the first build is released:
+// the build waits for none of the first round's tasks any more, so that the
+// work accepted is organized beside the main line. It does so however ctx
+// ended.
+func (r *run) stop(ctx context.Context, err error) error {
+	return errors.Join(err, r.release(context.WithoutCancel(ctx)))
 }
 
 // run is the state of an Evaluation's Run.
@@ -364,22 +377,32 @@ func (r *run) turn(ctx context.Context, name, input string, tools func(attempt i
 
 // dispatch hands the tasks to Worker groups at once, one a group, and has
 // each report reviewed as it comes back, until every task is accepted or
-// dropped.
+// dropped. A task that fails stops the others, and the round fails with it.
 func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	var (
 		wg     sync.WaitGroup
 		review sync.Mutex // the space reviews one report at a time
-		errs   = make([]error, len(tasks))
+		mu     sync.Mutex // the failed task
+		failed = -1
+		cause  error
 		ids    = make([]string, len(tasks))
 	)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	for i := range tasks {
 		ids[i] = fmt.Sprintf("%s-r%d-t%d", r.e.ID, r.round, i+1)
 	}
 	// The first round's tasks are the first build's, before any of their
 	// work is written: organizing beside the main line leaves them to it.
 	if r.round == 1 {
-		if _, err := r.e.Gate.Dispatched(ctx, r.e.ID, ids); err != nil {
+		b, err := r.e.Gate.Dispatched(ctx, r.e.ID, ids)
+		if err != nil {
 			return fmt.Errorf("taskagents: first round: %w", err)
+		}
+		// A build the gate made before, and took further, is another Run's
+		// of the same ID: its work is not this one's.
+		if b.Revision != 1 {
+			return fmt.Errorf("taskagents: first round: %s has a first build of an earlier run, %s at revision %d: each Run takes a new ID", r.e.ID, b.State, b.Revision)
 		}
 	}
 	for i, d := range tasks {
@@ -389,25 +412,32 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 		go func() {
 			defer wg.Done()
 			a := Assignment{Task: id, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources}
-			if errs[i] = r.work(ctx, a, &review); errs[i] != nil {
-				r.update(id, func(t *Track) { t.State, t.Reason = Failed, errs[i].Error() })
+			err := r.work(ctx, a, &review)
+			if err == nil {
+				return
 			}
+			mu.Lock()
+			if failed < 0 {
+				failed, cause = i, err
+				stop(err)
+			}
+			first := ids[failed]
+			mu.Unlock()
+			reason := err.Error()
+			if first != id {
+				reason = fmt.Sprintf("stopped as task %s failed", first)
+			}
+			r.update(id, func(t *Track) { t.State, t.Reason = Failed, reason })
 		}()
 	}
 	wg.Wait()
-	err := errors.Join(errs...)
-	if err != nil && r.round == 1 {
-		// The Evaluation stops, and the first build with it: it waits for
-		// none of the first round's tasks any more, so that the work accepted
-		// is organized beside the main line.
-		err = errors.Join(err, r.release(context.WithoutCancel(ctx)))
-	}
-	return err
+	return cause
 }
 
 // release drops from the first build every first-round task it waits for,
 // at once: those not accepted, whose work will not come, and those accepted,
-// whose work is then left to organizing beside the main line.
+// whose work is then left to organizing beside the main line. A build no
+// longer waiting has taken the work up already, and is left as it is.
 func (r *run) release(ctx context.Context) error {
 	var tasks []string
 	for _, t := range r.tracks() {
@@ -418,7 +448,7 @@ func (r *run) release(ctx context.Context) error {
 	if len(tasks) == 0 {
 		return nil
 	}
-	if _, err := r.e.Gate.Dropped(ctx, r.e.ID, tasks...); err != nil {
+	if _, err := r.e.Gate.Dropped(ctx, r.e.ID, tasks...); err != nil && !errors.Is(err, krunner.ErrNotWaiting) {
 		return fmt.Errorf("taskagents: letting go of the first round's tasks: %w", err)
 	}
 	return nil

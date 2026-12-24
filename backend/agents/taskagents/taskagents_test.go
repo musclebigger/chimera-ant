@@ -94,7 +94,8 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 }
 
 // workers are scripted Worker groups: each does a task a little while, so
-// that tasks at once overlap, and reports what report says.
+// that tasks at once overlap, unless stopped, and reports what report says;
+// the task that fails fails at once.
 type workers struct {
 	mu      sync.Mutex
 	idle    int
@@ -110,20 +111,28 @@ type workers struct {
 
 func (w *workers) Idle(context.Context) (int, error) { return w.idle, w.idleErr }
 
-func (w *workers) Do(_ context.Context, a Assignment) (Report, error) {
+func (w *workers) Do(ctx context.Context, a Assignment) (Report, error) {
 	w.mu.Lock()
 	w.done = append(w.done, a)
 	w.running++
 	w.most = max(w.most, w.running)
 	w.mu.Unlock()
-	time.Sleep(30 * time.Millisecond)
-	w.mu.Lock()
-	w.running--
-	w.mu.Unlock()
-	w.log.add("do %s", a.Task)
+	defer func() {
+		w.mu.Lock()
+		w.running--
+		w.mu.Unlock()
+	}()
 	if a.Task == w.fail {
+		w.log.add("do %s", a.Task)
 		return Report{}, errors.New("the Worker group broke down")
 	}
+	select {
+	case <-ctx.Done():
+		w.log.add("stopped %s", a.Task)
+		return Report{}, context.Cause(ctx)
+	case <-time.After(30 * time.Millisecond):
+	}
+	w.log.add("do %s", a.Task)
 	return w.report(a), nil
 }
 
@@ -138,7 +147,9 @@ func (w *workers) Write(_ context.Context, r Report, acc production.Acceptance) 
 // gate is a scripted gate of the first build: another builds it the first
 // running times it is advanced; then it releases it at the attempt release
 // says, counted from 1, 0 never, at version, "0" if not set; onRelease, if
-// set, is called as it releases it.
+// set, is called as it releases it. Advancing fails with advanceErr, if set;
+// earlier, if set, is the build an earlier run of the ID left. As the gate
+// would, it drops tasks only from a build still waiting.
 type gate struct {
 	log        *log
 	dispatched []string
@@ -151,9 +162,15 @@ type gate struct {
 	attempts   int
 	version    string
 	onRelease  func()
+	advanceErr error
+	earlier    *krunner.Build
+	state      krunner.BuildState // as last returned
 }
 
 func (g *gate) Dropped(_ context.Context, evaluation string, tasks ...string) (krunner.Build, error) {
+	if g.state != krunner.BuildWaiting {
+		return krunner.Build{Evaluation: evaluation, State: g.state}, fmt.Errorf("%w: %s", krunner.ErrNotWaiting, g.state)
+	}
 	g.dropped = append(g.dropped, tasks...)
 	g.drops++
 	g.log.add("gate dropped %s", strings.Join(tasks, ","))
@@ -161,19 +178,28 @@ func (g *gate) Dropped(_ context.Context, evaluation string, tasks ...string) (k
 }
 
 func (g *gate) Dispatched(_ context.Context, evaluation string, tasks []string) (krunner.Build, error) {
-	g.dispatched = tasks
 	g.log.add("gate dispatched %s", strings.Join(tasks, ","))
-	return krunner.Build{Evaluation: evaluation, Tasks: tasks, State: krunner.BuildWaiting}, nil
+	if g.earlier != nil {
+		g.state = g.earlier.State
+		return *g.earlier, nil
+	}
+	g.dispatched, g.state = tasks, krunner.BuildWaiting
+	return krunner.Build{Evaluation: evaluation, Tasks: tasks, State: krunner.BuildWaiting, Revision: 1}, nil
 }
 
 func (g *gate) Advance(_ context.Context, evaluation string) (krunner.Build, error) {
 	g.log.add("gate advance")
+	if g.advanceErr != nil {
+		return krunner.Build{}, g.advanceErr
+	}
 	if g.running > 0 {
+		g.state = krunner.BuildRunning
 		g.running--
 		return krunner.Build{Evaluation: evaluation, State: krunner.BuildRunning}, nil
 	}
 	if g.claimed > 0 {
 		g.claimed--
+		g.state = krunner.BuildWaiting
 		return krunner.Build{Evaluation: evaluation, State: krunner.BuildWaiting}, nil
 	}
 	return g.attempt(evaluation), nil
@@ -193,7 +219,9 @@ func (g *gate) Retry(_ context.Context, b krunner.Build, most int) (krunner.Buil
 
 func (g *gate) attempt(evaluation string) krunner.Build {
 	g.attempts++
+	g.state = krunner.BuildReady
 	if g.attempts != g.release {
+		g.state = krunner.BuildFailed
 		return krunner.Build{Evaluation: evaluation, State: krunner.BuildFailed, Attempt: g.attempts, Revision: g.attempts, Problems: []string{"no usable layer"}}
 	}
 	if g.onRelease != nil {
@@ -647,11 +675,46 @@ func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 		t.Fatalf("a first round a task of which failed: %v", err)
 	}
 	slices.Sort(f.gate.dropped)
-	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || f.gate.drops != 1 || len(f.workers.written) != 1 {
-		t.Errorf("dropped %v in %d calls, written %v; want both dropped at once, t1 written", f.gate.dropped, f.gate.drops, f.workers.written)
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || f.gate.drops != 1 {
+		t.Errorf("dropped %v in %d calls; want both dropped at once", f.gate.dropped, f.gate.drops)
 	}
 	if tr := res.Tracks[1]; tr.State != Failed || !strings.Contains(tr.Reason, "broke down") {
 		t.Errorf("the failed task's track: %+v", tr)
+	}
+	// The other task stops with it: nothing of it is reviewed or written.
+	if tr := res.Tracks[0]; tr.State != Failed || tr.Reason != "stopped as task eval-1-r1-t2 failed" || len(f.workers.written) != 0 || strings.Contains(err.Error(), "stopped") {
+		t.Errorf("the other task's track %+v, written %v, error %v; want it stopped, nothing written, the error the failed task's", tr, f.workers.written, err)
+	}
+	if n := strings.Count(strings.Join(f.log.all(), "\n"), "space review"); n != 0 {
+		t.Errorf("%d reviews after the round failed", n)
+	}
+}
+
+// TestAFirstBuildThatFailsLetsGoOfTheFirstRound: an Evaluation that stops
+// before its first build is taken up, the first round done, drops the first
+// round's tasks, so that the work accepted is organized beside the main
+// line.
+func TestAFirstBuildThatFailsLetsGoOfTheFirstRound(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.advanceErr = context.Canceled
+	if _, err := f.e.Run(ctx, task); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a first build that could not be advanced: %v", err)
+	}
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1"}) || len(f.workers.written) != 1 {
+		t.Errorf("dropped %v, written %v; want the accepted task written and dropped", f.gate.dropped, f.workers.written)
+	}
+}
+
+// TestAnEarlierRunsIDIsRefused: a first build an earlier run of the same ID
+// took further is not this run's: the run stops before any task is done.
+func TestAnEarlierRunsIDIsRefused(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.earlier = &krunner.Build{Evaluation: "eval-1", Tasks: []string{"eval-1-r1-t1"}, State: krunner.BuildReady, Revision: 4, Version: "9"}
+	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "new ID") {
+		t.Fatalf("an ID an earlier run used: %v", err)
+	}
+	if len(f.workers.done) != 0 || f.gate.drops != 0 {
+		t.Errorf("done %v, dropped %v after refusing", f.workers.done, f.gate.dropped)
 	}
 }
 
@@ -715,7 +778,8 @@ func TestARetryAnotherClaimedIsWaitedFor(t *testing.T) {
 func TestTheFirstBuildIsTriedAtMostThreeTimesInAll(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
 	f.gate.attempts, f.gate.release = 2, 0
-	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "not released") {
+	// A failed build has taken the work up: letting go of it is not tried.
+	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "not released") || strings.Contains(err.Error(), "letting go") {
 		t.Fatalf("a build whose third attempt failed: %v", err)
 	}
 	if f.gate.attempts != maxBuilds {
