@@ -82,7 +82,7 @@ res, err := e.Run(ctx, taskagents.Task{Question: q, Package: pkg, Sources: grant
 
 事实只来自验收过的 Work，Semantic Agents 组织时发现证据不够、或者对象之间互相矛盾，自己补不了（直接加事实节点会被 Knowledge Runtime 拒绝，拒绝时也会说明该走这条路）。它们的出口是 Knowledge Runtime 已有的未解决事项：在索引上登记一个 `weak_evidence`（证据不足）或 `conflict`（互相矛盾）事项，写明关于哪些对象、缺什么。
 
-Task Agents 每轮在这次决定固定的语义版本上，读出这两类还开着的事项（Knowledge Runtime 按版本只取开着的事项，`Snapshot.OpenUnresolved`），写进局面（事项、种类、关于哪些对象、说明）。局面里这一段约 4 KiB 为限，列不下的只写还有几项，`Askers` 用知识工具 `semantic_open_items` 按关键词查；`covers` 写列出来的、没列出来的都可以。其他几类事项（未分类、重复候选、其他）是语义层自己的组织任务，不交回；和人设的规则冲突的事项（关于的对象里有规则）留给人判断，补查数据定不了，也不交回。空间判断和题目有关的，就派题去查，在那道题的 `covers` 里写上事项；追踪记录记下每道题针对哪些事项，后面各轮也看得到。补查回来的 Work 照常验收、写入，由 Semantic Agents 组织之后，事项由它们了结（`SettleUnresolved`）；Task Agents 不写语义层。
+Task Agents 每轮在这次决定固定的语义版本上，读出这两类还开着的事项（Knowledge Runtime 按版本只取开着的事项，`Snapshot.OpenUnresolved`），写进局面（事项、种类、关于哪些对象、说明）。局面里这一段约 4 KiB 为限，列不下的只写还有几项，`Askers` 用知识工具 `semantic_open_items` 按关键词查；`covers` 写列出来的、没列出来的都可以。其他几类事项（未分类、重复候选、其他）是语义层自己的组织任务，不交回；和人设的规则冲突的事项（关于的对象里有规则）留给人判断，补查数据定不了，也不交回。最后一轮不能派发，事项只作为回答时要留意的地方写给空间。其他轮，空间判断和题目有关的，就派题去查，在那道题的 `covers` 里写上事项；追踪记录记下每道题针对哪些事项，后面各轮也看得到。补查回来的 Work 照常验收、写入，由 Semantic Agents 组织之后，事项由它们了结（`SettleUnresolved`）；Task Agents 不写语义层。
 
 ## 问数的知识工具
 

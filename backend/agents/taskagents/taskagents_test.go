@@ -1004,11 +1004,28 @@ func TestWhatIsHandedBackTakesAPartOfTheSituation(t *testing.T) {
 	section := first[strings.Index(first, "## 语义层交回的补做"):]
 	section, _, _ = strings.Cut(section[1:], "\n## ")
 	listed := strings.Count(first, "（证据不足，关于 node N3）")
-	if listed == 0 || listed == 40 || len(section) > 2*maxHandedBack || !strings.Contains(first, fmt.Sprintf("还有 %d 项没有列出", 40-listed)) || !strings.Contains(first, "semantic_open_items") {
+	if listed == 0 || listed == 40 || len(section) > 2*maxHandedBack || !strings.Contains(first, fmt.Sprintf("还有 %d 项没有列出", 40-listed)) || !strings.Contains(first, "不算读到知识") {
 		t.Errorf("listed %d of 40 items; the situation:\n%s", listed, first)
 	}
 	if len(res.Tracks) != 1 || !slices.Equal(res.Tracks[0].Covers, []string{"U-40"}) {
 		t.Errorf("a task covering an item not listed: %+v", res.Tracks)
+	}
+}
+
+// TestTheLastRoundIsToldWhatIsHandedBackOnlyToHeed: the last round, which
+// dispatches nothing, is told the items handed back as what to heed, not
+// as what to dispatch.
+func TestTheLastRoundIsToldWhatIsHandedBackOnlyToHeed(t *testing.T) {
+	f := newFixture(t, reviewing(nil, answer))
+	f.agent.asks = func(int) bool { return true }
+	f.e.Rounds = 1
+	leaveOpen(t, f.e.Knowledge)
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	in := f.agent.inputs[0]
+	if !strings.Contains(in, "U1（证据不足") || !strings.Contains(in, "不能再派题去查") || strings.Contains(in, "covers") {
+		t.Errorf("the last round is told to dispatch for what is handed back:\n%s", in)
 	}
 }
 

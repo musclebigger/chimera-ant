@@ -182,7 +182,12 @@ func (s situation) decide() string {
 	}
 	fmt.Fprintf(&b, "空闲的 Worker 运行组：%d 个。一个 Worker 一题，题目之间互不依赖、并发执行；派发数不能超过空闲数，可以少派。\n", s.idle)
 	if len(s.handed) > 0 {
-		b.WriteString("\n## 语义层交回的补做\n语义层组织时发现下面这些证据不够、或者互相矛盾，要补查数据才能定。和题目有关的，可以派题去查，在那道题的 covers 里写上对应的事项；和题目无关的不用管。补查回来的 Work 由语义层组织之后，事项由它自己了结。\n")
+		b.WriteString("\n## 语义层交回的补做\n语义层组织时发现下面这些证据不够、或者互相矛盾，要补查数据才能定。")
+		if r.round < e.Rounds {
+			b.WriteString("和题目有关的，可以派题去查，在那道题的 covers 里写上对应的事项；和题目无关的不用管。补查回来的 Work 由语义层组织之后，事项由它自己了结。\n")
+		} else {
+			b.WriteString("这是最后一轮，不能再派题去查：回答时留意和题目有关的这几处。\n")
+		}
 		start, listed := b.Len(), 0
 		for _, u := range s.handed {
 			line := item(u)
@@ -193,7 +198,7 @@ func (s situation) decide() string {
 			listed++
 		}
 		if left := len(s.handed) - listed; left > 0 {
-			fmt.Fprintf(&b, "还有 %d 项没有列出：%s 可以用 semantic_open_items 按关键词查。\n", left, strings.Join(e.Space.Askers, "、"))
+			fmt.Fprintf(&b, "还有 %d 项没有列出：%s 可以用 semantic_open_items 按关键词查。查它也算一次问数，但不算读到知识：回答之前仍要用 semantic_overview、semantic_find、semantic_node 问到东西。\n", left, strings.Join(e.Space.Askers, "、"))
 		}
 	}
 	if len(r.decisions) > 0 {
