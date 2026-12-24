@@ -36,7 +36,7 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 		Field: semantic.Field{Source: "payments", Name: "merchant"}, Quote: "Crossfit Hanna"}, // 3
 		semantic.LinkEvidence{ID: "L3", Evidence: "E3", Node: "N3", Stance: semantic.Supports},
 		semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
-	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N2", Reason: "wrong"})     // 4
+	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindNode, ID: "N2", Reason: "wrong"})         // 4
 	apply(t, rt, person, semantic.Invalidate{Kind: semantic.KindEvidenceLink, ID: "L3", Reason: "wrong"}, // 5
 		semantic.Invalidate{Kind: semantic.KindEvidence, ID: "E3", Reason: "wrong"},
 		semantic.Invalidate{Kind: semantic.KindNode, ID: "N3", Reason: "wrong"})
@@ -99,6 +99,31 @@ func TestEveryVersionStaysReadableAsItWas(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestTheItemsOpenAtAVersionAreTheOpenOnes: a version reads the items open
+// then, not those settled since, nor those settled before.
+func TestTheItemsOpenAtAVersionAreTheOpenOnes(t *testing.T) {
+	rt := fixture(t)
+	organized(t, rt) // version 1
+	node := []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}}
+	apply(t, rt, agents, semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"}, // 2
+		semantic.RaiseUnresolved{ID: "U1", Index: "X1", Kind: semantic.WeakEvidence, Subjects: node, Note: "one field"},
+		semantic.RaiseUnresolved{ID: "U2", Index: "X1", Kind: semantic.SemanticConflict, Subjects: node, Note: "two sources"})
+	apply(t, rt, agents, semantic.SettleUnresolved{ID: "U1", State: semantic.ItemResolved, Basis: "a second field"}) // 3
+	for v, want := range map[runtime.Version][]string{1: nil, 2: {"U1", "U2"}, 3: {"U2"}} {
+		at(t, rt, v, func(s runtime.Snapshot) error {
+			open, err := s.OpenUnresolved()
+			var got []string
+			for _, u := range open {
+				got = append(got, u.ID)
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("open at version %d: %v, %v; want %v", v, got, err, want)
+			}
+			return nil
+		})
+	}
 }
 
 // TestTheLatestVersionIsTheSemanticLayerAsKept: every object at the latest

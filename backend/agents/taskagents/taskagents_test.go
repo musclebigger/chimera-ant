@@ -95,7 +95,8 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 
 // workers are scripted Worker groups: each does a task a little while, so
 // that tasks at once overlap, unless stopped, and reports what report says;
-// the tasks that fail fail at once. Holding, they do a task until stopped.
+// the tasks that fail fail at once. Holding, they do a task until stopped;
+// onStop, if set, is called as a task is stopped.
 type workers struct {
 	mu      sync.Mutex
 	idle    int
@@ -107,6 +108,7 @@ type workers struct {
 	report  func(a Assignment) Report
 	fail    []string // the tasks whose doing fails
 	hold    bool
+	onStop  func()
 	idleErr error // what telling the idle groups fails with, if anything
 }
 
@@ -134,6 +136,9 @@ func (w *workers) Do(ctx context.Context, a Assignment) (Report, error) {
 	select {
 	case <-ctx.Done():
 		w.log.add("stopped %s", a.Task)
+		if w.onStop != nil {
+			w.onStop()
+		}
 		return Report{}, context.Cause(ctx)
 	case <-done:
 	}
@@ -712,6 +717,23 @@ func TestTasksThatFailTogetherEachFailForThemselves(t *testing.T) {
 	}
 }
 
+// TestAStopIsTheFailuresWhateverTheCallerDoesLater: a task stopped by
+// another's failure fails for that task, though the caller stops too before
+// it is done.
+func TestAStopIsTheFailuresWhateverTheCallerDoesLater(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
+	stopping, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.workers.fail, f.workers.hold, f.workers.onStop = []string{"eval-1-r1-t2"}, true, cancel
+	res, err := f.e.Run(stopping, task)
+	if err == nil || strings.Count(err.Error(), "broke down") != 1 {
+		t.Fatalf("a round a task of which failed: %v", err)
+	}
+	if tr := res.Tracks[0]; tr.Reason != "stopped as task eval-1-r1-t2 failed" {
+		t.Errorf("the stopped task's track: %+v", tr)
+	}
+}
+
 // TestARunStoppedByItsCallerFailsEachTaskForItself: tasks the caller stops
 // fail for what they failed with, none for another.
 func TestARunStoppedByItsCallerFailsEachTaskForItself(t *testing.T) {
@@ -720,8 +742,8 @@ func TestARunStoppedByItsCallerFailsEachTaskForItself(t *testing.T) {
 	stopped, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	res, err := f.e.Run(stopped, task)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a run its caller stopped: %v", err)
+	if !errors.Is(err, context.DeadlineExceeded) || len(res.Tracks) != 2 {
+		t.Fatalf("a run its caller stopped: %v, tracks %+v; want both tasks dispatched", err, res.Tracks)
 	}
 	for _, tr := range res.Tracks {
 		if tr.State != Failed || !strings.Contains(tr.Reason, "deadline exceeded") {
@@ -769,7 +791,9 @@ func TestTheSecondRoundReadsWhatTheBuildReleased(t *testing.T) {
 	f.gate.version = fmt.Sprint(v)
 	f.gate.onRelease = func() {
 		later = submit(t, f.e.Knowledge, "a correction after the build was judged",
-			semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "later", Sources: []semantic.Source{{Work: "W1", Candidate: "c3"}}})
+			semantic.AddNode{ID: "N7", Domain: "D-pay", Kind: semantic.Fact, Statement: "later", Sources: []semantic.Source{{Work: "W1", Candidate: "c3"}}},
+			semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"},
+			semantic.RaiseUnresolved{ID: "U1", Index: "I1", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N7"}}, Note: "raised later"})
 	}
 	res, err := f.e.Run(ctx, task)
 	if err != nil {
@@ -782,6 +806,16 @@ func TestTheSecondRoundReadsWhatTheBuildReleased(t *testing.T) {
 	// Round 1 at v, round 2 at v as released, round 3 at the latest.
 	if len(read) != 3 || read[1] != v || read[2] != later || res.Version != later {
 		t.Errorf("versions read %v, answered at %d; want round 2 at %d and round 3 at %d", read, res.Version, v, later)
+	}
+	// What is handed back is read at the same versions.
+	var decides []string
+	for _, in := range f.agent.inputs {
+		if !strings.Contains(in, "## 验收任务") {
+			decides = append(decides, in)
+		}
+	}
+	if len(decides) != 3 || strings.Contains(decides[1], "raised later") || !strings.Contains(decides[2], "raised later") {
+		t.Errorf("an item raised after the build was released is told in round 2, or not in round 3")
 	}
 }
 
@@ -882,6 +916,145 @@ func TestADispatchSaysWhatItCovers(t *testing.T) {
 	}
 	if !strings.Contains(f.agent.inputs[1], "subject、scope、measure 和 brief 都不能为空") {
 		t.Errorf("a dispatch without its measure was not refused:\n%s", f.agent.inputs[1])
+	}
+}
+
+// leaveOpen has the semantic layer of populate leave open items: U1 of
+// evidence that does not suffice and U2 of objects in conflict, handed back;
+// U3 of an unclassified node, its own to organize; U4 settled; and U5 of a
+// conflict with a rule a person set, a person's to judge. It returns the
+// version it is left at.
+func leaveOpen(t *testing.T, rt *runtime.Runtime) runtime.Version {
+	t.Helper()
+	populate(t, rt)
+	node := []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}
+	submit(t, rt, "leave open",
+		semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"},
+		semantic.RaiseUnresolved{ID: "U1", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: "only one field backs NL"},
+		semantic.RaiseUnresolved{ID: "U2", Index: "I1", Kind: semantic.SemanticConflict, Subjects: node, Note: "merchants and payments disagree"},
+		semantic.RaiseUnresolved{ID: "U3", Index: "I1", Kind: semantic.UnclassifiedNodes, Subjects: node, Note: "N3 has no concept"},
+		semantic.RaiseUnresolved{ID: "U4", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: "settled already"},
+	)
+	submit(t, rt, "settle", semantic.SettleUnresolved{ID: "U4", State: semantic.ItemResolved, Basis: "a second field was found"})
+	// A rule is a person's, set as a correction.
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Correct(ctx, semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}},
+		runtime.ChangeRequest{Run: "kcp", Key: "rule", Base: v, Reason: "issuers are counted by card", Ops: []semantic.Op{semantic.SetRule{ID: "RULE-1", Statement: "issuers are counted by card", Scope: semantic.RuleScope{Domain: "D-pay"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	return submit(t, rt, "a conflict with the rule", semantic.RaiseUnresolved{ID: "U5", Index: "I1", Kind: semantic.SemanticConflict,
+		Subjects: []semantic.Subject{{Kind: semantic.KindRule, ID: "RULE-1"}, {Kind: semantic.KindNode, ID: "N3"}}, Note: "the data count by account"})
+}
+
+// TestWhatTheSemanticLayerHandsBackCanBeDispatched: the open items the
+// semantic layer hands back, of evidence that does not suffice or objects in
+// conflict, are told the space, which may dispatch tasks covering them; the
+// record of a task says what it covers.
+func TestWhatTheSemanticLayerHandsBackCanBeDispatched(t *testing.T) {
+	covering := `<decision>{"dispatch": [{"subject": "issuing country NL", "scope": "all payments", "measure": "count", "brief": "back NL with a second field", "sources": ["payments"], "covers": ["U1"]}], "basis": "U1"}</decision>`
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, covering, answer))
+	f.agent.asks = func(int) bool { return true }
+	f.gate.version = fmt.Sprint(leaveOpen(t, f.e.Knowledge))
+	res, err := f.e.Run(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := f.agent.inputs[0]
+	for _, want := range []string{"## 语义层交回的补做", "U1（证据不足，关于 node N3）：only one field backs NL", "U2（互相矛盾，关于 node N3）", `"covers"`} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the space was not told %q:\n%s", want, first)
+		}
+	}
+	for _, not := range []string{"U3", "U4", "U5"} {
+		if strings.Contains(first, not) {
+			t.Errorf("the space was told %s, not handed back", not)
+		}
+	}
+	if len(res.Tracks) != 1 || !slices.Equal(res.Tracks[0].Covers, []string{"U1"}) {
+		t.Fatalf("tracks %+v; want one covering U1", res.Tracks)
+	}
+	if later := f.agent.inputs[len(f.agent.inputs)-1]; !strings.Contains(later, "补做：U1") {
+		t.Errorf("a later round is not told what the task covers:\n%s", later)
+	}
+}
+
+// TestWhatIsHandedBackTakesAPartOfTheSituation: past about maxHandedBack,
+// the items handed back are counted, not listed, and a task may still cover
+// one not listed.
+func TestWhatIsHandedBackTakesAPartOfTheSituation(t *testing.T) {
+	covering := `<decision>{"dispatch": [{"subject": "N3", "scope": "all", "measure": "count", "brief": "back N3", "sources": ["payments"], "covers": ["U-40"]}], "basis": "U-40"}</decision>`
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, covering, answer))
+	f.agent.asks = func(int) bool { return true }
+	populate(t, f.e.Knowledge)
+	ops := []semantic.Op{semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"}}
+	for i := 1; i <= 40; i++ {
+		ops = append(ops, semantic.RaiseUnresolved{ID: fmt.Sprintf("U-%d", i), Index: "I1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}, Note: strings.Repeat("证据不够", 50)})
+	}
+	f.gate.version = fmt.Sprint(submit(t, f.e.Knowledge, "many open", ops...))
+	res, err := f.e.Run(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := f.agent.inputs[0]
+	// The section runs from its heading to the next one.
+	section := first[strings.Index(first, "## 语义层交回的补做"):]
+	section, _, _ = strings.Cut(section[1:], "\n## ")
+	listed := strings.Count(first, "（证据不足，关于 node N3）")
+	if listed == 0 || listed == 40 || len(section) > 2*maxHandedBack || !strings.Contains(first, fmt.Sprintf("还有 %d 项没有列出", 40-listed)) || !strings.Contains(first, "不算读到知识") {
+		t.Errorf("listed %d of 40 items; the situation:\n%s", listed, first)
+	}
+	if len(res.Tracks) != 1 || !slices.Equal(res.Tracks[0].Covers, []string{"U-40"}) {
+		t.Errorf("a task covering an item not listed: %+v", res.Tracks)
+	}
+}
+
+// TestTheLastRoundIsToldWhatIsHandedBackOnlyToHeed: the last round, which
+// dispatches nothing, is told the items handed back as what to heed, not
+// as what to dispatch.
+func TestTheLastRoundIsToldWhatIsHandedBackOnlyToHeed(t *testing.T) {
+	f := newFixture(t, reviewing(nil, answer))
+	f.agent.asks = func(int) bool { return true }
+	f.e.Rounds = 1
+	leaveOpen(t, f.e.Knowledge)
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	in := f.agent.inputs[0]
+	if !strings.Contains(in, "U1（证据不足") || !strings.Contains(in, "不能再派题去查") || strings.Contains(in, "covers") {
+		t.Errorf("the last round is told to dispatch for what is handed back:\n%s", in)
+	}
+}
+
+// TestATaskCoversOnlyWhatIsHandedBack: a task covering an item not handed
+// back is refused, and the space told why.
+func TestATaskCoversOnlyWhatIsHandedBack(t *testing.T) {
+	wrong := `<decision>{"dispatch": [{"subject": "N3", "scope": "all", "measure": "count", "brief": "classify N3", "sources": ["payments"], "covers": ["U3"]}], "basis": "U3"}</decision>`
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, wrong, dispatchOne, answer))
+	f.agent.asks = func(int) bool { return true }
+	f.gate.version = fmt.Sprint(leaveOpen(t, f.e.Knowledge))
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.agent.inputs[1], `covers 里的 "U3" 不是语义层交回的补做事项`) {
+		t.Errorf("the retry was not told why:\n%s", f.agent.inputs[1])
+	}
+}
+
+// TestNothingHandedBackIsToldNothing: with no item handed back, the space
+// is told of none.
+func TestNothingHandedBackIsToldNothing(t *testing.T) {
+	f := newFixture(t, reviewing(nil, answer))
+	f.agent.asks = func(int) bool { return true }
+	populate(t, f.e.Knowledge)
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if in := f.agent.inputs[0]; strings.Contains(in, "补做") || strings.Contains(in, "covers") {
+		t.Errorf("told of hand-backs there are none of:\n%s", in)
 	}
 }
 

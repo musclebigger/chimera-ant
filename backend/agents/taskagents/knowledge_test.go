@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,7 +123,7 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	s := serveKnowledge(t, k)
 
 	tools, err := s.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 4 {
 		t.Fatalf("tools %v, %v", tools, err)
 	}
 	// A client refuses every tool for one whose properties are not an object.
@@ -177,6 +179,92 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	k.Version = later
 	if got, _ := ask(t, serveKnowledge(t, k), "semantic_node", map[string]any{"id": "N1"}); !strings.Contains(got, "证据 E1（supports）：payments.issuing_country，来源版本 sha256:ab，待复核") {
 		t.Errorf("evidence pending told as valid:\n%s", got)
+	}
+}
+
+// TestTheItemsHandedBackAreAskedFor: semantic_open_items lists the items
+// handed back at the version, those a keyword finds; none else.
+func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
+	f := newFixture(t, nil)
+	v := leaveOpen(t, f.e.Knowledge)
+	dir := t.TempDir()
+	k := Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks"), Reads: filepath.Join(dir, "reads")}
+	s := serveKnowledge(t, k)
+	all, _ := ask(t, s, "semantic_open_items", nil)
+	if !strings.Contains(all, "U1（证据不足，关于 node N3）：only one field backs NL") || !strings.Contains(all, "U2（互相矛盾") || strings.Contains(all, "U3") || strings.Contains(all, "U4") || strings.Contains(all, "U5") {
+		t.Errorf("the items handed back:\n%s", all)
+	}
+	if some, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "MERCHANTS"}); !strings.Contains(some, "U2") || strings.Contains(some, "U1") {
+		t.Errorf("the items a keyword finds:\n%s", some)
+	}
+	if none, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "nothing like it"}); !strings.Contains(none, "没有这样的事项") {
+		t.Errorf("no item found:\n%s", none)
+	}
+	// Each is an ask, none a read an answer may rest on.
+	if used, _ := count(k.Usage); used != 3 {
+		t.Errorf("asks counted %d, want 3", used)
+	}
+	if reads, _ := count(k.Reads); reads != 0 {
+		t.Errorf("reads counted %d, want none", reads)
+	}
+}
+
+// TestAnItemLongerThanAPageLeavesTheNextPageTold: an item longer than a
+// page is cut, and the items after it are still reached.
+func TestAnItemLongerThanAPageLeavesTheNextPageTold(t *testing.T) {
+	f := newFixture(t, nil)
+	populate(t, f.e.Knowledge)
+	node := []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}
+	v := submit(t, f.e.Knowledge, "a long one",
+		semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"},
+		semantic.RaiseUnresolved{ID: "U-1", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: strings.Repeat("很长的说明", 3000)},
+		semantic.RaiseUnresolved{ID: "U-2", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: "short"})
+	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(t.TempDir(), "asks")})
+	first, _ := ask(t, s, "semantic_open_items", nil)
+	if len(first) > maxAnswer || !strings.Contains(first, "U-1") || !strings.Contains(first, "这个事项太长") || !strings.Contains(first, "用 offset=1 接着看") {
+		t.Fatalf("the first page, %d bytes:\n%.300s…%s", len(first), first, first[max(0, len(first)-300):])
+	}
+	if second, _ := ask(t, s, "semantic_open_items", map[string]any{"offset": 1}); !strings.Contains(second, "U-2（证据不足，关于 node N3）：short") {
+		t.Errorf("the item after the long one:\n%s", second)
+	}
+}
+
+// TestEveryItemHandedBackIsReachedPageByPage: items past a page are reached
+// by offset, each once, none cut off.
+func TestEveryItemHandedBackIsReachedPageByPage(t *testing.T) {
+	f := newFixture(t, nil)
+	populate(t, f.e.Knowledge)
+	ops := []semantic.Op{semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"}}
+	for i := 1; i <= 120; i++ {
+		ops = append(ops, semantic.RaiseUnresolved{ID: fmt.Sprintf("U-%03d", i), Index: "I1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}, Note: strings.Repeat("同一个说明", 20)})
+	}
+	v := submit(t, f.e.Knowledge, "many open", ops...)
+	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 100, Usage: filepath.Join(t.TempDir(), "asks")})
+	seen := map[string]int{}
+	offset, pages := 0, 0
+	for {
+		page, isErr := ask(t, s, "semantic_open_items", map[string]any{"q": "N3", "offset": offset})
+		if isErr || len(page) > maxAnswer || strings.Contains(page, "结果太长") {
+			t.Fatalf("page at offset %d cut or failed:\n%s", offset, page)
+		}
+		pages++
+		for _, id := range regexp.MustCompile(`U-\d{3}`).FindAllString(page, -1) {
+			seen[id]++
+		}
+		m := regexp.MustCompile(`用 offset=(\d+) 接着看`).FindStringSubmatch(page)
+		if m == nil {
+			break
+		}
+		offset, _ = strconv.Atoi(m[1])
+	}
+	if len(seen) != 120 || pages < 2 {
+		t.Errorf("reached %d of 120 items in %d pages", len(seen), pages)
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("%s listed %d times", id, n)
+		}
 	}
 }
 

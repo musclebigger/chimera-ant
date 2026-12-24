@@ -95,7 +95,13 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			return err
 		}
 		for _, s := range op.Sources {
-			if _, err := candidate(tx, s); err != nil {
+			_, err := candidate(tx, s)
+			// A fact comes only of Work accepted: what none holds is asked
+			// for, not added.
+			if errors.Is(err, semantic.ErrNotFound) {
+				return fmt.Errorf("%w; a node rests on candidates of accepted Work: %s", err, semantic.AskForWork)
+			}
+			if err != nil {
 				return err
 			}
 		}

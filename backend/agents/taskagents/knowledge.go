@@ -47,16 +47,18 @@ const maxAnswer = 20 << 10
 const maxFound = 50
 
 // Server is an MCP server offering Task Agents the semantic layer to ask of:
-// semantic_overview, semantic_find and semantic_node.
+// semantic_overview, semantic_find, semantic_node and semantic_open_items.
 func (k Knowledge) Server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "knowledge", Version: "v1"}, nil)
-	answer := func(ctx context.Context, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
+	// ask answers an ask, which counts against the decision's; one that
+	// read knowledge an answer may rest on counts as read as well.
+	ask := func(ctx context.Context, knowledge bool, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
 		var b strings.Builder
 		err := k.take()
 		if err == nil {
 			err = k.Runtime.At(ctx, k.Version, func(snap runtime.Snapshot) error { return read(snap, &b) })
 		}
-		if err == nil {
+		if err == nil && knowledge {
 			err = k.read()
 		}
 		if err != nil {
@@ -69,7 +71,7 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_overview",
 		Description: "语义层的概况：语义域、概念、关系类型，以及节点按状态的计数。先用它了解语义层里有什么。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, overview)
+		return ask(ctx, true, overview)
 	})
 	type findIn struct {
 		Q       string `json:"q,omitempty" jsonschema:"关键词，在节点的 ID 和陈述里找，不区分大小写"`
@@ -79,7 +81,7 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_find",
 		Description: fmt.Sprintf("按关键词或概念找语义层里在用的节点（已归并、已作废的不列），每个给出 ID、类别、陈述和概念，最多 %d 个。", maxFound) + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in findIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return find(snap, b, in.Q, in.Concept) })
+		return ask(ctx, true, func(snap runtime.Snapshot, b *strings.Builder) error { return find(snap, b, in.Q, in.Concept) })
 	})
 	type nodeIn struct {
 		ID string `json:"id" jsonschema:"节点的 ID"`
@@ -88,9 +90,96 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_node",
 		Description: "一个节点和判断它需要的东西：陈述、概念、是否已核实、归并进来的节点、它所综合的节点、它参与的关系，以及证据（来自哪个数据源的哪个字段、位置、来源版本、原文）。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nodeIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
+		return ask(ctx, true, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
+	})
+	type itemsIn struct {
+		Q      string `json:"q,omitempty" jsonschema:"关键词，在事项的 ID、说明和关于的对象里找，不区分大小写；不写就列出全部"`
+		Offset int    `json:"offset,omitempty" jsonschema:"跳过前面多少个找到的事项，接着上一页看；不写从头开始"`
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "semantic_open_items",
+		Description: "语义层交回的补做：开着的证据不足、互相矛盾事项，每个给出 ID、种类、关于哪些对象、说明。派题针对它们时，把事项 ID 写进那道题的 covers。一页列不下时，结果最后会写明用哪个 offset 接着看。" + limits,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in itemsIn) (*mcp.CallToolResult, any, error) {
+		// What is left open is no knowledge an answer rests on.
+		return ask(ctx, false, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q, in.Offset) })
 	})
 	return s
+}
+
+// handBack are the kinds of open item the semantic layer hands back to Task
+// Agents, as they are told them: those more data may settle.
+var handBack = map[semantic.UnresolvedKind]string{
+	semantic.WeakEvidence:     "证据不足",
+	semantic.SemanticConflict: "互相矛盾",
+}
+
+// handedBack are the open items of snap of the kinds handed back: the way the
+// Semantic Agents ask for work they cannot do themselves, facts coming only
+// from Work accepted. A conflict with a rule is a person's to judge, not one
+// more data settles: it is not handed back. An index leaving items open
+// stays live.
+func handedBack(snap runtime.Snapshot) ([]*semantic.Unresolved, error) {
+	open, err := snap.OpenUnresolved()
+	return slices.DeleteFunc(open, func(u *semantic.Unresolved) bool {
+		_, ok := handBack[u.Kind]
+		return !ok || slices.ContainsFunc(u.Subjects, func(s semantic.Subject) bool { return s.Kind == semantic.KindRule })
+	}), err
+}
+
+// item is an item handed back, on a line.
+func item(u *semantic.Unresolved) string {
+	about := make([]string, len(u.Subjects))
+	for i, sub := range u.Subjects {
+		about[i] = string(sub.Kind) + " " + sub.ID
+	}
+	return fmt.Sprintf("- %s（%s，关于 %s）：%s\n", u.ID, handBack[u.Kind], strings.Join(about, "、"), u.Note)
+}
+
+// maxPage is how much of an answer one page of items takes, well within
+// maxAnswer: the next page is asked for by offset, so that none is cut off.
+const maxPage = maxAnswer - 1<<10
+
+// openItems writes the items handed back that q finds, past the first offset
+// of them, a page at a time.
+func openItems(snap runtime.Snapshot, b *strings.Builder, q string, offset int) error {
+	items, err := handedBack(snap)
+	if err != nil {
+		return err
+	}
+	q = strings.ToLower(q)
+	var found []string
+	for _, u := range items {
+		if line := item(u); strings.Contains(strings.ToLower(line), q) {
+			found = append(found, line)
+		}
+	}
+	if len(found) == 0 {
+		b.WriteString("没有这样的事项\n")
+		return nil
+	}
+	offset = min(max(offset, 0), len(found))
+	fmt.Fprintf(b, "找到 %d 个事项", len(found))
+	if offset > 0 {
+		fmt.Fprintf(b, "，从第 %d 个起", offset+1)
+	}
+	b.WriteString("\n")
+	next := offset
+	for ; next < len(found); next++ {
+		line := found[next]
+		if b.Len()+len(line) > maxPage {
+			if next > offset {
+				break
+			}
+			// An item longer than a page is cut, so that where the next
+			// page begins is still told.
+			line = cut(line, maxPage-b.Len(), "（这个事项太长，后面的没有给出）\n")
+		}
+		b.WriteString(line)
+	}
+	if next < len(found) {
+		fmt.Fprintf(b, "还有 %d 个没有列出：用 offset=%d 接着看。\n", len(found)-next, next)
+	}
+	return nil
 }
 
 // ServeKnowledge serves k's tools over MCP on in and out, until in ends or ctx
@@ -196,14 +285,18 @@ func put(path string, n int) error {
 
 // within is s cut at maxAnswer, where a character begins, saying so.
 func within(s string) string {
-	if len(s) <= maxAnswer {
+	return cut(s, maxAnswer, "\n（结果太长，后面的没有给出：请问得更具体些）\n")
+}
+
+// cut is s cut at n bytes, where a character begins, saying so with note.
+func cut(s string, n int, note string) string {
+	if len(s) <= n {
 		return s
 	}
-	n := maxAnswer
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n] + "\n（结果太长，后面的没有给出：请问得更具体些）\n"
+	return s[:n] + note
 }
 
 func overview(snap runtime.Snapshot, b *strings.Builder) error {

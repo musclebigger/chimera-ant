@@ -286,7 +286,11 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 			return decision{}, err
 		}
 	}
-	s := situation{run: r, version: version, idle: idle}
+	handed, err := r.handedBack(ctx, version)
+	if err != nil {
+		return decision{}, err
+	}
+	s := situation{run: r, version: version, handed: handed, idle: idle}
 	// Each attempt is a fresh collaboration, which does not see what an
 	// earlier one read: it has asks of its own, counted apart, so that what
 	// one left, such as a lock, does not reach the next.
@@ -320,6 +324,19 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	}
 	r.decisions = append(r.decisions, d.summary(r.round, version))
 	return d, nil
+}
+
+// handedBack are the items the semantic layer hands back at version.
+func (r *run) handedBack(ctx context.Context, version runtime.Version) ([]*semantic.Unresolved, error) {
+	if version == runtime.InitialVersion {
+		return nil, nil
+	}
+	var out []*semantic.Unresolved
+	err := r.e.Knowledge.At(ctx, version, func(snap runtime.Snapshot) (err error) {
+		out, err = handedBack(snap)
+		return err
+	})
+	return out, err
 }
 
 // latest is the latest committed version of the semantic layer.
@@ -380,12 +397,13 @@ func (r *run) turn(ctx context.Context, name, input string, tools func(attempt i
 // dropped. A task that fails stops the others, and the round fails with it.
 func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	var (
-		wg     sync.WaitGroup
-		review sync.Mutex // the space reviews one report at a time
-		mu     sync.Mutex // the first task that failed
-		failed = -1
-		errs   = make([]error, len(tasks))
-		ids    = make([]string, len(tasks))
+		wg       sync.WaitGroup
+		review   sync.Mutex // the space reviews one report at a time
+		mu       sync.Mutex // the first task that failed, and whether its failure stopped the round
+		failed   = -1
+		stopping bool
+		errs     = make([]error, len(tasks))
+		ids      = make([]string, len(tasks))
 	)
 	working, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -407,7 +425,7 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	}
 	for i, d := range tasks {
 		id := ids[i]
-		r.track(Track{Task: id, Round: r.round, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources, State: Dispatched})
+		r.track(Track{Task: id, Round: r.round, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources, Covers: d.Covers, State: Dispatched})
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -418,14 +436,18 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 			}
 			mu.Lock()
 			if failed < 0 {
-				failed = i
-				stop(err)
+				// The round stops for the failure unless the caller stopped
+				// it first: the cause that took effect says which.
+				f := &failure{err}
+				stop(f)
+				failed, stopping = i, context.Cause(working) == error(f)
 			}
-			first := ids[failed]
+			first, byFailure := ids[failed], stopping
 			mu.Unlock()
-			// Stopped by another task's failure, not the caller, it fails
-			// for that task; else for what it failed with.
-			if first != id && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(working))) {
+			// Stopped by the round stopping for another task's failure, it
+			// fails for that task; else for what it failed with.
+			var stopped *failure
+			if first != id && byFailure && (errors.Is(err, context.Canceled) || errors.As(err, &stopped)) {
 				r.update(id, func(t *Track) { t.State, t.Reason = Failed, fmt.Sprintf("stopped as task %s failed", first) })
 				return
 			}
@@ -436,6 +458,12 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	wg.Wait()
 	return errors.Join(errs...)
 }
+
+// failure is what a round is stopped with as one of its tasks fails.
+type failure struct{ err error }
+
+func (f *failure) Error() string { return f.err.Error() }
+func (f *failure) Unwrap() error { return f.err }
 
 // release drops from the first build every first-round task it waits for,
 // at once: those not accepted, whose work will not come, and those accepted,

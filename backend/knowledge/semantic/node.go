@@ -67,6 +67,10 @@ type Node struct {
 	Invalidated *Invalidation `json:",omitempty"`
 }
 
+// AskForWork is what a node no Work holds is refused with: the way to have it
+// looked into, facts coming only from Work accepted.
+const AskForWork = "what no Work holds, raise as an open item of weak evidence or of a conflict, for Task Agents to have it looked into"
+
 // NewNode returns a new, unclassified node of domain. A fact, an entity or a
 // claim comes from at least one candidate; a synthesis is drawn from at
 // least two live nodes. Knowledge Runtime checks that the candidates exist.
@@ -97,7 +101,7 @@ func NewNode(id string, domain *Domain, kind NodeKind, statement string, sources
 	switch kind {
 	case Fact, Entity, Claim:
 		if len(n.Sources) == 0 {
-			return nil, fmt.Errorf("%w: a %s node comes from at least one candidate", ErrInvalid, kind)
+			return nil, fmt.Errorf("%w: a %s node comes from at least one candidate; %s", ErrInvalid, kind, AskForWork)
 		}
 	case Synthesis:
 		if len(n.DerivedFrom) < 2 {
