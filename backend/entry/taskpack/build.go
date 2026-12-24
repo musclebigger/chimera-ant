@@ -2,6 +2,7 @@ package taskpack
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,59 +32,51 @@ func (p Package) file(path string) File {
 }
 
 // build builds a database of each of p's data sources named, holding its
-// table, in the directory at dir, reading their data from root, and returns
-// where each is. The directory is one of the task's own, made for it alone
-// and removed with it (see Open), so that no one else reads or replaces what
-// is built in it, and no database is shared or kept: each task builds its
-// own from the data it checked.
-func build(root *os.Root, dir string, p Package, sources []string) (map[string]string, error) {
-	out := map[string]string{}
+// table, reading their data from root, and returns the URI each is opened by.
+// The databases are in the process's memory, each by a name made for the task
+// alone, by which another connection of the process finds it: none is built
+// where others may read or change it, shared between tasks, or left behind,
+// and each task builds its own from the data it checked. A database lasts
+// while a connection has it open; build's own are closed by close, once the
+// databases are attached elsewhere.
+func build(root *os.Root, p Package, sources []string) (uris map[string]string, close func() error, err error) {
+	var builders []*sql.DB
+	close = func() error {
+		var errs []error
+		for _, db := range builders {
+			errs = append(errs, db.Close())
+		}
+		return errors.Join(errs...)
+	}
+	uris = map[string]string{}
 	for _, s := range p.DataSources {
 		if !slices.Contains(sources, s.Name) {
 			continue
 		}
-		path := filepath.Join(dir, s.Name+".sqlite")
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		uri := "file:/taskpack-" + rand.Text() + "?vfs=memdb"
+		db, err := sql.Open("sqlite", uri)
 		if err != nil {
-			return nil, err
+			return nil, nil, errors.Join(err, close())
 		}
-		f.Close()
-		if err := fill(path, root, p.file(s.Path), s); err != nil {
-			return nil, fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
+		builders = append(builders, db)
+		if err := fill(db, root, p.file(s.Path), s); err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err), close())
 		}
-		out[s.Name] = path
+		uris[s.Name] = uri
 	}
-	return out, nil
+	return uris, close, nil
 }
 
 // fill loads data source s, in file f of root, into a table of its name in
-// the empty database at path, refusing it unless it has the rows the manifest
+// the empty database db, refusing it unless it has the rows the manifest
 // says.
-func fill(path string, root *os.Root, f File, s Source) error {
-	db, err := sql.Open("sqlite", databaseURI(path, "rw"))
-	if err != nil {
-		return err
-	}
+func fill(db *sql.DB, root *os.Root, f File, s Source) error {
 	rows, err := loadSource(db, root, f, s.Name)
 	if err == nil && rows != s.Rows {
 		// Tasks are told of a source by its manifest.
 		err = fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
 	}
-	return errors.Join(err, db.Close())
-}
-
-// databaseURI is the URI that opens the database at path in mode, ro or rw,
-// whatever the path holds: a plain path SQLite would cut at its first ?.
-func databaseURI(path, mode string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
-	slashed := filepath.ToSlash(abs)
-	if !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed // a drive letter: file:///C:/...
-	}
-	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=" + mode}).String()
+	return err
 }
 
 // loadSource reads data source file f of root into a new table, and says how

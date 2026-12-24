@@ -62,7 +62,6 @@ var ErrQuotaUsed = errors.New("the task has run all the queries its compute allo
 type Env struct {
 	maxArgs int      // how many arguments an SQL function takes on the connection
 	root    *os.Root // the package's directory, its documents read through it
-	built   string   // the directory the task's databases are built in, its own
 	pkg     Package
 	grant   map[string]bool
 	usage   string // the file the task's queries are counted in, if any
@@ -106,13 +105,7 @@ func openIn(ctx context.Context, root *os.Root, dir string, task Task) (*Env, er
 	if err := p.verify(root); err != nil {
 		return nil, err
 	}
-	// Made for the task alone, by a name no one knows before, readable by
-	// its user alone.
-	built, err := os.MkdirTemp("", "taskpack-")
-	if err != nil {
-		return nil, err
-	}
-	e := &Env{root: root, built: built, pkg: p, grant: granted, usage: task.Usage}
+	e := &Env{root: root, pkg: p, grant: granted, usage: task.Usage}
 	if err := e.open(ctx); err != nil {
 		return nil, errors.Join(err, e.release())
 	}
@@ -142,11 +135,12 @@ func (p Package) granted(sources []string) (map[string]bool, error) {
 // source's name, describes them while it still may, then makes the
 // connection refuse writes and let a statement read nothing but the sources'
 // tables.
-func (e *Env) open(ctx context.Context) error {
-	paths, err := build(e.root, e.built, e.pkg, slices.Collect(maps.Keys(e.grant)))
+func (e *Env) open(ctx context.Context) (err error) {
+	uris, closeBuilt, err := build(e.root, e.pkg, slices.Collect(maps.Keys(e.grant)))
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, closeBuilt()) }() // attached, they last
 	if e.db, err = sql.Open("sqlite", "file::memory:"); err != nil {
 		return err
 	}
@@ -156,8 +150,8 @@ func (e *Env) open(ctx context.Context) error {
 		return err
 	}
 	e.conn = conn
-	for _, name := range slices.Sorted(maps.Keys(paths)) {
-		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), databaseURI(paths[name], "ro")); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(uris)) {
+		if _, err := conn.ExecContext(ctx, "ATTACH ? AS "+ident(name), uris[name]+"&mode=ro"); err != nil {
 			return fmt.Errorf("taskpack: attaching %s: %w", name, err)
 		}
 	}
@@ -167,7 +161,7 @@ func (e *Env) open(ctx context.Context) error {
 	// What a statement keeps of its rows while it runs (sorting them, telling
 	// them apart, a common table expression made whole, what a recursion has
 	// still to go through) goes to temporary files once past SQLite's cache,
-	// not to memory, however many rows that is: no query holds the data in
+	// not to memory, however many rows that is: no query holds its rows in
 	// the server's memory.
 	if _, err := conn.ExecContext(ctx, "PRAGMA temp_store = FILE"); err != nil {
 		return err
@@ -224,14 +218,13 @@ func (e *Env) authorize(action sqlite.AuthorizerActionCode, arg1, arg2, database
 	return sqlite.AuthorizerDeny
 }
 
-// Close closes the database, removes the databases built for the task and
-// closes the package's directory.
+// Close closes the database, and with it the databases built for the task,
+// and the package's directory.
 func (e *Env) Close() error {
 	return errors.Join(e.release(), e.root.Close())
 }
 
-// release closes the database, as far as it is open, and removes the
-// directory the task's databases are built in.
+// release closes the database, as far as it is open.
 func (e *Env) release() error {
 	var err error
 	if e.conn != nil {
@@ -240,7 +233,7 @@ func (e *Env) release() error {
 	if e.db != nil {
 		err = errors.Join(err, e.db.Close())
 	}
-	return errors.Join(err, os.RemoveAll(e.built))
+	return err
 }
 
 // Sources describes what the task may use: the package and its task type,

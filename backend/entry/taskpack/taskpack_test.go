@@ -222,9 +222,9 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 	}
 }
 
-// TestATasksDatabasesAreItsOwn: a task's databases are built in a directory
-// made for it alone, not in the package's, which stays as it is, and are
-// removed with it.
+// TestATasksDatabasesAreItsOwn: a task's databases are built where no one
+// else reads or changes them: in no file, neither in the package's directory,
+// which stays as it is, nor among temporary files.
 func TestATasksDatabasesAreItsOwn(t *testing.T) {
 	temp := t.TempDir()
 	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} {
@@ -233,20 +233,11 @@ func TestATasksDatabasesAreItsOwn(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	before := listing(t, dir)
 	env := open(t, dir, everyFixtureSource)
-	built, _ := filepath.Glob(filepath.Join(temp, "taskpack-*", "*.sqlite"))
-	if len(built) != 3 {
-		t.Fatalf("the task's databases: %v", built)
+	if got := query(t, env, "SELECT count(*) FROM payments"); !strings.Contains(got, "\n3\n") {
+		t.Errorf("payments: %s", got)
 	}
-	if runtime.GOOS != "windows" { // where a file's mode tells who may read it
-		if info, err := os.Stat(filepath.Dir(built[0])); err != nil || info.Mode().Perm() != 0o700 {
-			t.Errorf("the task's directory: %v, %v", info.Mode(), err)
-		}
-	}
-	if err := env.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if left, _ := filepath.Glob(filepath.Join(temp, "taskpack-*")); len(left) > 0 {
-		t.Errorf("left once closed: %v", left)
+	if built := listing(t, temp); built != temp+"\n" {
+		t.Errorf("among temporary files:\n%s", built)
 	}
 	if after := listing(t, dir); after != before {
 		t.Errorf("the package's directory, before:\n%s\nafter:\n%s", before, after)

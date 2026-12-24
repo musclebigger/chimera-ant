@@ -65,7 +65,7 @@ func TestADownloadWritesNoFileButItsOwn(t *testing.T) {
 // as a file system allows is downloaded too.
 func TestAFileIsDownloadedWhateverItsName(t *testing.T) {
 	contents := files(3)
-	long := "context/" + strings.Repeat("n", 230) + ".md"
+	long := "context/" + strings.Repeat("n", 252) + ".md" // 255 bytes, the most a name may have
 	contents[long] = "a document of a long name"
 	urls := served(t, contents)
 	m := manifest(contents, func(m map[string]any) {

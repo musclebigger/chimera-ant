@@ -43,7 +43,7 @@ func TestADatabaseIsBuiltFromTheDataChecked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.csv"), []byte("x\n7\n8\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := build(root, t.TempDir(), p, []string{"a"}); err == nil || !strings.Contains(err.Error(), "changed since it was checked") {
+	if _, _, err := build(root, p, []string{"a"}); err == nil || !strings.Contains(err.Error(), "changed since it was checked") {
 		t.Errorf("building from data changed since it was checked: %v", err)
 	}
 }
