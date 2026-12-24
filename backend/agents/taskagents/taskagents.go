@@ -382,12 +382,12 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	var (
 		wg     sync.WaitGroup
 		review sync.Mutex // the space reviews one report at a time
-		mu     sync.Mutex // the failed task
+		mu     sync.Mutex // the first task that failed
 		failed = -1
-		cause  error
+		errs   = make([]error, len(tasks))
 		ids    = make([]string, len(tasks))
 	)
-	ctx, stop := context.WithCancelCause(ctx)
+	working, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	for i := range tasks {
 		ids[i] = fmt.Sprintf("%s-r%d-t%d", r.e.ID, r.round, i+1)
@@ -412,26 +412,29 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 		go func() {
 			defer wg.Done()
 			a := Assignment{Task: id, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources}
-			err := r.work(ctx, a, &review)
+			err := r.work(working, a, &review)
 			if err == nil {
 				return
 			}
 			mu.Lock()
 			if failed < 0 {
-				failed, cause = i, err
+				failed = i
 				stop(err)
 			}
 			first := ids[failed]
 			mu.Unlock()
-			reason := err.Error()
-			if first != id {
-				reason = fmt.Sprintf("stopped as task %s failed", first)
+			// Stopped by another task's failure, not the caller, it fails
+			// for that task; else for what it failed with.
+			if first != id && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(working))) {
+				r.update(id, func(t *Track) { t.State, t.Reason = Failed, fmt.Sprintf("stopped as task %s failed", first) })
+				return
 			}
-			r.update(id, func(t *Track) { t.State, t.Reason = Failed, reason })
+			errs[i] = err
+			r.update(id, func(t *Track) { t.State, t.Reason = Failed, err.Error() })
 		}()
 	}
 	wg.Wait()
-	return cause
+	return errors.Join(errs...)
 }
 
 // release drops from the first build every first-round task it waits for,

@@ -95,7 +95,7 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 
 // workers are scripted Worker groups: each does a task a little while, so
 // that tasks at once overlap, unless stopped, and reports what report says;
-// the task that fails fails at once.
+// the tasks that fail fail at once. Holding, they do a task until stopped.
 type workers struct {
 	mu      sync.Mutex
 	idle    int
@@ -105,8 +105,9 @@ type workers struct {
 	running int
 	most    int
 	report  func(a Assignment) Report
-	fail    string // the task whose doing fails, if any
-	idleErr error  // what telling the idle groups fails with, if anything
+	fail    []string // the tasks whose doing fails
+	hold    bool
+	idleErr error // what telling the idle groups fails with, if anything
 }
 
 func (w *workers) Idle(context.Context) (int, error) { return w.idle, w.idleErr }
@@ -122,15 +123,19 @@ func (w *workers) Do(ctx context.Context, a Assignment) (Report, error) {
 		w.running--
 		w.mu.Unlock()
 	}()
-	if a.Task == w.fail {
+	if slices.Contains(w.fail, a.Task) {
 		w.log.add("do %s", a.Task)
 		return Report{}, errors.New("the Worker group broke down")
+	}
+	var done <-chan time.Time
+	if !w.hold {
+		done = time.After(30 * time.Millisecond)
 	}
 	select {
 	case <-ctx.Done():
 		w.log.add("stopped %s", a.Task)
 		return Report{}, context.Cause(ctx)
-	case <-time.After(30 * time.Millisecond):
+	case <-done:
 	}
 	w.log.add("do %s", a.Task)
 	return w.report(a), nil
@@ -669,7 +674,7 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 // line; the task that failed is tracked as failed, saying how.
 func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
-	f.workers.fail = "eval-1-r1-t2"
+	f.workers.fail, f.workers.hold = []string{"eval-1-r1-t2"}, true
 	res, err := f.e.Run(ctx, task)
 	if err == nil || !strings.Contains(err.Error(), "broke down") {
 		t.Fatalf("a first round a task of which failed: %v", err)
@@ -687,6 +692,41 @@ func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(f.log.all(), "\n"), "space review"); n != 0 {
 		t.Errorf("%d reviews after the round failed", n)
+	}
+}
+
+// TestTasksThatFailTogetherEachFailForThemselves: a task that fails on its
+// own as another fails keeps what it failed with, and the round's error has
+// both.
+func TestTasksThatFailTogetherEachFailForThemselves(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
+	f.workers.fail = []string{"eval-1-r1-t1", "eval-1-r1-t2"}
+	res, err := f.e.Run(ctx, task)
+	if err == nil || strings.Count(err.Error(), "broke down") != 2 {
+		t.Fatalf("two tasks that failed: %v", err)
+	}
+	for _, tr := range res.Tracks {
+		if tr.State != Failed || !strings.Contains(tr.Reason, "broke down") {
+			t.Errorf("track %s: %s, %q; want failed for its own breakdown", tr.Task, tr.State, tr.Reason)
+		}
+	}
+}
+
+// TestARunStoppedByItsCallerFailsEachTaskForItself: tasks the caller stops
+// fail for what they failed with, none for another.
+func TestARunStoppedByItsCallerFailsEachTaskForItself(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
+	f.workers.hold = true
+	stopped, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	res, err := f.e.Run(stopped, task)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a run its caller stopped: %v", err)
+	}
+	for _, tr := range res.Tracks {
+		if tr.State != Failed || !strings.Contains(tr.Reason, "deadline exceeded") {
+			t.Errorf("track %s: %s, %q; want failed for the deadline", tr.Task, tr.State, tr.Reason)
+		}
 	}
 }
 
