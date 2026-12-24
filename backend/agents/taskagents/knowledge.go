@@ -370,7 +370,8 @@ func validity(v semantic.Validity) string {
 }
 
 // mergedInto returns the nodes merged into the node, at any depth: those
-// merged into one merged into it are its too, with their evidence.
+// merged into one merged into it are its too, with their evidence. A node
+// invalidated since it was merged is withdrawn, and none of it.
 func mergedInto(snap runtime.Snapshot, node string) ([]*semantic.Node, error) {
 	var out []*semantic.Node
 	for queue := []string{node}; len(queue) > 0; queue = queue[1:] {
@@ -379,6 +380,9 @@ func mergedInto(snap runtime.Snapshot, node string) ([]*semantic.Node, error) {
 			return nil, err
 		}
 		for _, m := range direct {
+			if m.State != semantic.Merged {
+				continue
+			}
 			out = append(out, m)
 			queue = append(queue, m.ID)
 		}

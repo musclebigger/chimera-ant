@@ -146,6 +146,7 @@ type gate struct {
 	drops      int // the calls that dropped tasks
 	running    int
 	claimed    int // times another has claimed it, yet to keep it building
+	retryTaken int // times another has claimed its next attempt, yet to keep it
 	release    int
 	attempts   int
 	version    string
@@ -183,13 +184,17 @@ func (g *gate) Retry(_ context.Context, b krunner.Build, most int) (krunner.Buil
 	if b.Attempt >= most {
 		return b, nil
 	}
+	if g.retryTaken > 0 {
+		g.retryTaken--
+		return b, nil // as found: another has claimed the attempt
+	}
 	return g.attempt(b.Evaluation), nil
 }
 
 func (g *gate) attempt(evaluation string) krunner.Build {
 	g.attempts++
 	if g.attempts != g.release {
-		return krunner.Build{Evaluation: evaluation, State: krunner.BuildFailed, Attempt: g.attempts, Problems: []string{"no usable layer"}}
+		return krunner.Build{Evaluation: evaluation, State: krunner.BuildFailed, Attempt: g.attempts, Revision: g.attempts, Problems: []string{"no usable layer"}}
 	}
 	if g.onRelease != nil {
 		g.onRelease()
@@ -198,7 +203,7 @@ func (g *gate) attempt(evaluation string) krunner.Build {
 	if version == "" {
 		version = "0"
 	}
-	return krunner.Build{Evaluation: evaluation, State: krunner.BuildReady, Attempt: g.attempts, Version: version}
+	return krunner.Build{Evaluation: evaluation, State: krunner.BuildReady, Attempt: g.attempts, Revision: g.attempts, Version: version}
 }
 
 // candidate is one the Node Contract takes.
@@ -633,16 +638,20 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 // TestAFailedFirstRoundLetsGoOfItsTasks: when a first-round task fails and
 // the Evaluation stops, the first build waits for none of the first round's
 // tasks any more, so that the work accepted is organized beside the main
-// line.
+// line; the task that failed is tracked as failed, saying how.
 func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
 	f.workers.fail = "eval-1-r1-t2"
-	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "broke down") {
+	res, err := f.e.Run(ctx, task)
+	if err == nil || !strings.Contains(err.Error(), "broke down") {
 		t.Fatalf("a first round a task of which failed: %v", err)
 	}
 	slices.Sort(f.gate.dropped)
 	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || f.gate.drops != 1 || len(f.workers.written) != 1 {
 		t.Errorf("dropped %v in %d calls, written %v; want both dropped at once, t1 written", f.gate.dropped, f.gate.drops, f.workers.written)
+	}
+	if tr := res.Tracks[1]; tr.State != Failed || !strings.Contains(tr.Reason, "broke down") {
+		t.Errorf("the failed task's track: %+v", tr)
 	}
 }
 
@@ -683,6 +692,21 @@ func TestAFirstBuildAnotherRunsIsWaitedFor(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(f.log.all(), "\n"), "gate advance"); n != 3 {
 		t.Errorf("advanced %d times, want 3: as another built it, as another had claimed it, then released", n)
+	}
+}
+
+// TestARetryAnotherClaimedIsWaitedFor: a retry another has claimed, the
+// build still failed as found, is waited for rather than asked for again at
+// once.
+func TestARetryAnotherClaimedIsWaitedFor(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.release, f.gate.retryTaken = 2, 1
+	start := time.Now()
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.Join(f.log.all(), "\n"), "gate retry"); n != 2 || time.Since(start) < buildPoll {
+		t.Errorf("retried %d times in %s; want twice, waiting between", n, time.Since(start))
 	}
 }
 
@@ -765,7 +789,9 @@ func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
 	f.e.Rounds = 2
 	task := task
-	task.Package.Documents = []taskpack.Document{{Path: "context/manual.md", Description: "the manual"}}
+	// A document named as fees, a source not granted, is: its name is not
+	// the source's grant.
+	task.Package.Documents = []taskpack.Document{{Path: "context/manual.md", Description: "the manual"}, {Path: "context/fees.md", Description: "named so"}}
 	task.Package.DataSources = []taskpack.Source{
 		{Name: "payments", Kind: "表", Rows: 10, Description: "payments", Dictionary: "context/payments-readme.md"},
 		{Name: "fees", Kind: "规则", Rows: 2, Description: "fees", Dictionary: "context/fees-readme.md"},

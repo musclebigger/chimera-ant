@@ -14,13 +14,17 @@ const (
 	Accepted TrackState = "accepted"
 	// Dropped: Task Agents ended it without accepting its work. It is over.
 	Dropped TrackState = "dropped"
+	// Failed: its Worker group, its review or the writing of its work
+	// failed, and the Evaluation stopped with it; Reason says how. It is
+	// over: no one works on it any more.
+	Failed TrackState = "failed"
 )
 
 // Track is Task Agents' record of a task: the round it was dispatched in,
 // what it is about (its subject, its range, its measure) and what was asked,
 // the data sources it reads, the Worker group doing it, where it stands, why
 // it was returned each time, the latest report's summary, and why it was
-// accepted or dropped.
+// accepted or dropped, or how it failed.
 type Track struct {
 	Task    string
 	Round   int

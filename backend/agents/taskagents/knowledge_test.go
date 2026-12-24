@@ -209,6 +209,12 @@ func TestANodeIsToldWithAllMergedIntoIt(t *testing.T) {
 			t.Errorf("node N1 lacks %q:\n%s", w, got)
 		}
 	}
+	// Withdrawn since, N5 is none of N1's, nor what was merged into it.
+	w := submit(t, rt, "N5 was wrong", semantic.Invalidate{Kind: semantic.KindNode, ID: "N5", Reason: "wrong"})
+	got, _ = ask(t, serveKnowledge(t, Knowledge{Runtime: rt, Version: w, MaxAsks: 5, Usage: filepath.Join(dir, "asks2")}), "semantic_node", map[string]any{"id": "N1"})
+	if strings.Contains(got, "N5") || strings.Contains(got, "N4") || !strings.Contains(got, "归并进来的：N2") {
+		t.Errorf("node N1, N5 withdrawn:\n%s", got)
+	}
 }
 
 // TestADecisionAsksNoMoreThanItMay: the asks of one decision are counted

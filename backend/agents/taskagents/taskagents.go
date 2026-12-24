@@ -223,9 +223,17 @@ func (r *run) firstBuild(ctx context.Context) error {
 			b, err = r.e.Gate.Advance(ctx, r.e.ID)
 			continue
 		// The attempts made, by whoever made them, as the gate kept them:
-		// it tries the build again only as found, and within the most.
+		// it tries the build again only as found, and within the most. As
+		// found still, another has claimed the attempt: it is waited for.
 		case b.State == krunner.BuildFailed && b.Attempt < maxBuilds:
-			b, err = r.e.Gate.Retry(ctx, b, maxBuilds)
+			seen := b
+			if b, err = r.e.Gate.Retry(ctx, b, maxBuilds); err == nil && b.Revision == seen.Revision {
+				select {
+				case <-ctx.Done():
+					return fmt.Errorf("taskagents: waiting for the first build: %w", context.Cause(ctx))
+				case <-time.After(buildPoll):
+				}
+			}
 			continue
 		}
 		break
@@ -381,7 +389,9 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 		go func() {
 			defer wg.Done()
 			a := Assignment{Task: id, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources}
-			errs[i] = r.work(ctx, a, &review)
+			if errs[i] = r.work(ctx, a, &review); errs[i] != nil {
+				r.update(id, func(t *Track) { t.State, t.Reason = Failed, errs[i].Error() })
+			}
 		}()
 	}
 	wg.Wait()
@@ -477,10 +487,11 @@ func (r *run) check(a Assignment, rep Report) (verdict, error) {
 	return verdict{Verdict: give, Reason: reason}, errors.New(reason)
 }
 
-// granted fails unless every field rep's candidates rest on is of a data
-// source the assignment was granted, the dictionary of one, or a document of
-// the package; a document, by its path or by the name the package's tools
-// read it by.
+// granted fails unless every field rep's candidates rest on is, as its type
+// says, a document of the package or the dictionary of a data source the
+// assignment was granted, by its path or by the name the package's tools read
+// it by, or else of a data source granted: a document may be named as a data
+// source is.
 func (r *run) granted(a Assignment, rep Report) error {
 	documents := map[string]bool{}
 	read := func(path string) { documents[path], documents[taskpack.DocumentName(path)] = true, true }
@@ -494,7 +505,7 @@ func (r *run) granted(a Assignment, rep Report) error {
 	}
 	for _, c := range rep.Candidates {
 		for _, f := range c.Fields {
-			if !slices.Contains(a.Sources, f.Source) && !documents[f.Source] {
+			if f.Type == semantic.Document && !documents[f.Source] || f.Type != semantic.Document && !slices.Contains(a.Sources, f.Source) {
 				return fmt.Errorf("候选节点 %s 依据的 %s.%s 不在这道题的数据源（%s）或任务包的文档里", c.ID, f.Source, f.Name, strings.Join(a.Sources, "、"))
 			}
 		}
