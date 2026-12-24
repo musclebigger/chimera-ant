@@ -251,14 +251,13 @@ func (s situation) review(a Assignment, rep Report, left int) string {
 	return b.String()
 }
 
-// task writes the task: the question, how it is to be answered, and the
-// package's data sources and documents.
+// task writes the task: the question and how it is to be answered, as its
+// instruction asks, what of it the answer is, and the package's data sources
+// and documents.
 func (s situation) task(b *strings.Builder) {
 	t := s.run.task
-	fmt.Fprintf(b, "# 任务\n任务类型：%s\n\n## 题目\n%s\n", t.Package.TaskType, t.Question.Question)
-	if t.Question.Guidelines != "" {
-		fmt.Fprintf(b, "\n## 作答要求\n%s\n", t.Question.Guidelines)
-	}
+	fmt.Fprintf(b, "# 任务\n任务类型：%s\n\n## 题目\n%s\n", t.Package.TaskType, strings.TrimSpace(t.Package.Instruction))
+	fmt.Fprintf(b, "\n## 回答\n回答会原样写进 %s 交付：只写要交付的内容本身。\n", t.Package.Artifact)
 	b.WriteString("\n## 任务包的数据源（Worker 用任务包的查询接口在这些数据上计算；派发只能用这些）\n")
 	for _, src := range t.Package.DataSources {
 		if slices.Contains(t.Sources, src.Name) {

@@ -2,7 +2,6 @@ package taskpack_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,17 +9,31 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"entry/taskpack"
 )
 
-// served serves contents, and is an edit of a manifest that names the server
-// as where each of its files is downloaded from.
+// served serves contents, and is an edit of a package's metadata that names
+// the server as where each of its files is downloaded from.
 func served(t *testing.T, contents map[string]string) func(m map[string]any) {
+	edit, _ := counted(t, contents)
+	return edit
+}
+
+// counted is served, and tells how many times the file at a path was asked
+// for.
+func counted(t *testing.T, contents map[string]string) (edit func(m map[string]any), asked func(path string) int) {
 	t.Helper()
+	var mu sync.Mutex
+	requests := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data, ok := contents[strings.TrimPrefix(r.URL.Path, "/")]
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		mu.Lock()
+		requests[path]++
+		mu.Unlock()
+		data, ok := contents[path]
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -28,12 +41,17 @@ func served(t *testing.T, contents map[string]string) func(m map[string]any) {
 		w.Write([]byte(data))
 	}))
 	t.Cleanup(srv.Close)
+	asked = func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests[path]
+	}
 	return func(m map[string]any) {
 		for _, f := range m["files"].([]any) {
 			f := f.(map[string]any)
 			f["url"] = srv.URL + "/" + f["path"].(string)
 		}
-	}
+	}, asked
 }
 
 // TestADownloadWritesNoFileButItsOwn: a file is downloaded through a file of
@@ -43,16 +61,15 @@ func TestADownloadWritesNoFileButItsOwn(t *testing.T) {
 	contents := files(3)
 	contents["context/manual.md.part"] = "notes kept beside the manual"
 	urls := served(t, contents)
-	m := manifest(contents, func(m map[string]any) {
+	m := metadata(contents, func(m map[string]any) {
 		// Listed first: found whole, it is not downloaded again.
 		m["files"] = append([]any{fileEntry("context/manual.md.part", contents["context/manual.md.part"])}, m["files"].([]any)...)
 		urls(m)
 	})
 	dir := t.TempDir()
-	data, _ := json.Marshal(m)
-	write(t, dir, "package.json", string(data))
-	write(t, dir, "context/manual.md.part", contents["context/manual.md.part"])
-	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, nil); err != nil {
+	writeTask(t, dir, m)
+	write(t, dir, "environment/context/manual.md.part", contents["context/manual.md.part"])
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := taskpack.Verify(dir); err != nil {
@@ -68,14 +85,13 @@ func TestAFileIsDownloadedWhateverItsName(t *testing.T) {
 	long := "context/" + strings.Repeat("n", 252) + ".md" // 255 bytes, the most a name may have
 	contents[long] = "a document of a long name"
 	urls := served(t, contents)
-	m := manifest(contents, func(m map[string]any) {
+	m := metadata(contents, func(m map[string]any) {
 		m["files"] = append(m["files"].([]any), fileEntry(long, contents[long]))
 		urls(m)
 	})
 	dir := t.TempDir()
-	data, _ := json.Marshal(m)
-	write(t, dir, "package.json", string(data))
-	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, nil); err != nil {
+	writeTask(t, dir, m)
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := taskpack.Verify(dir); err != nil {
@@ -84,18 +100,18 @@ func TestAFileIsDownloadedWhateverItsName(t *testing.T) {
 }
 
 // TestAPackagesFilesAreInItsDirectory: a package's files are read and
-// written in its directory alone: a directory of it that is a link to
-// elsewhere is not followed, to download into or to read data from.
+// written in its environment alone: a directory of it that is a link to
+// elsewhere, or the environment itself, is not followed, to download into or
+// to read data from.
 func TestAPackagesFilesAreInItsDirectory(t *testing.T) {
 	contents := files(3)
 	urls := served(t, contents)
 
 	elsewhere := t.TempDir()
 	dir := t.TempDir()
-	data, _ := json.Marshal(manifest(contents, urls))
-	write(t, dir, "package.json", string(data))
-	link(t, elsewhere, filepath.Join(dir, "context"))
-	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, nil); err == nil {
+	writeTask(t, dir, metadata(contents, urls))
+	link(t, elsewhere, filepath.Join(dir, "environment", "context"))
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil); err == nil {
 		t.Error("downloaded through a link to elsewhere")
 	}
 	if left, _ := os.ReadDir(elsewhere); len(left) > 0 {
@@ -108,9 +124,81 @@ func TestAPackagesFilesAreInItsDirectory(t *testing.T) {
 			write(t, elsewhere, strings.TrimPrefix(name, "context/"), data)
 		}
 	}
-	write(t, dir, "tasks/dev.jsonl", contents["tasks/dev.jsonl"])
 	if _, err := taskpack.Open(context.Background(), dir, everyFixtureSource); err == nil {
 		t.Error("opened with its data elsewhere")
+	}
+
+	// The whole environment elsewhere, its files there whole.
+	away := t.TempDir()
+	for name, data := range contents {
+		write(t, away, name, data)
+	}
+	linked := t.TempDir()
+	writeTask(t, linked, metadata(contents, urls))
+	if err := os.RemoveAll(filepath.Join(linked, "environment")); err != nil {
+		t.Fatal(err)
+	}
+	link(t, away, filepath.Join(linked, "environment"))
+	if _, err := taskpack.Open(context.Background(), linked, everyFixtureSource); err == nil {
+		t.Error("opened with its environment elsewhere")
+	}
+}
+
+// TestAFileIsDownloadedOnce: a file is downloaded once, into the cache, and
+// is the same file in every package that has it.
+func TestAFileIsDownloadedOnce(t *testing.T) {
+	contents := files(3)
+	urls, asked := counted(t, contents)
+	cache := t.TempDir()
+	var dirs []string
+	for range 2 {
+		dir := t.TempDir()
+		writeTask(t, dir, metadata(contents, urls))
+		if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, cache, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := taskpack.Verify(dir); err != nil {
+			t.Fatalf("after the download: %v", err)
+		}
+		dirs = append(dirs, dir)
+	}
+	for name := range contents {
+		if n := asked(name); n != 1 {
+			t.Errorf("%s was downloaded %d times", name, n)
+		}
+	}
+	a, errA := os.Stat(filepath.Join(dirs[0], "environment", "context", "payments.csv"))
+	b, errB := os.Stat(filepath.Join(dirs[1], "environment", "context", "payments.csv"))
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Errorf("the packages' payments are not one file: %v, %v", errA, errB)
+	}
+}
+
+// TestAFileKeptWithTheTaskIsNotDownloaded: a file of no url is the task's
+// own: it is checked, not downloaded, and a task without it is refused.
+func TestAFileKeptWithTheTaskIsNotDownloaded(t *testing.T) {
+	contents := files(3)
+	urls := served(t, contents)
+	keptManual := func(m map[string]any) {
+		urls(m)
+		for _, f := range m["files"].([]any) {
+			if f := f.(map[string]any); f["path"] == "context/manual.md" {
+				delete(f, "url")
+			}
+		}
+	}
+	dir := t.TempDir()
+	writeTask(t, dir, metadata(contents, keptManual))
+	err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil)
+	if err == nil || !strings.Contains(err.Error(), "context/manual.md is not kept with the task, and has no url") {
+		t.Errorf("a task without the file it keeps: %v", err)
+	}
+	write(t, dir, "environment/context/manual.md", contents["context/manual.md"])
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, t.TempDir(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskpack.Verify(dir); err != nil {
+		t.Errorf("after the download: %v", err)
 	}
 }
 

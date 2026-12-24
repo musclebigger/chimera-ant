@@ -3,6 +3,7 @@ module entry
 go 1.26
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	harness v0.0.0
 	modernc.org/sqlite v1.64.0

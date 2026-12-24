@@ -1,4 +1,6 @@
-# A package's data is downloaded next to its manifest (go run ./cmd/fetch),
-# and its database built from the data: only the manifests are kept here.
-/*/*
-!/*/package.json
+# A package is a Harbor task, kept here but for the files of its environment
+# that are downloaded (go run ./cmd/fetch): they are linked from .cache, where
+# each is downloaded once, and the database is built from them in memory.
+/.cache/
+/*/*/environment/*
+!/*/*/environment/Dockerfile

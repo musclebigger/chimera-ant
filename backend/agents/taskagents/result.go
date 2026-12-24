@@ -64,5 +64,5 @@ type Memory struct {
 
 // Memory is what a later Evaluation of task inherits of r.
 func (r Result) Memory(task Task) Memory {
-	return Memory{Question: task.Question.Question, Answer: r.Answer, Basis: r.Basis, Tracks: r.Tracks}
+	return Memory{Question: task.Package.Instruction, Answer: r.Answer, Basis: r.Basis, Tracks: r.Tracks}
 }

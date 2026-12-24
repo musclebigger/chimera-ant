@@ -268,11 +268,11 @@ func goodReport(a Assignment) Report {
 }
 
 var task = Task{
-	Question: taskpack.Question{ID: "5", Question: "Which issuing country has the most transactions?", Guidelines: "Just the code."},
-	Package: taskpack.Package{TaskType: "支付数据分析", DataSources: []taskpack.Source{
-		{Name: "payments", Kind: "表", Rows: 10, Description: "payments"},
-		{Name: "fees", Kind: "规则", Rows: 2, Description: "fees"},
-	}},
+	Package: taskpack.Package{Name: "dabstep/task-5", TaskType: "支付数据分析", Artifact: "/app/answer.txt",
+		Instruction: "Which issuing country has the most transactions?\n\nJust the code.\n", DataSources: []taskpack.Source{
+			{Name: "payments", Kind: "表", Rows: 10, Description: "payments"},
+			{Name: "fees", Kind: "规则", Rows: 2, Description: "fees"},
+		}},
 	Sources: []string{"payments"},
 }
 
@@ -368,7 +368,8 @@ func TestATaskOfAnotherTypeIsRefused(t *testing.T) {
 // TestWhatIsKnownIsAnsweredWithoutDispatching: what the semantic layer
 // answers, the space answers, at the version it read, and no Worker is
 // dispatched; the asks go through the knowledge tool, its askers', at that
-// version and within the decision's asks.
+// version and within the decision's asks. The space is told the task's
+// instruction, and that its answer is what is delivered at the artifact.
 func TestWhatIsKnownIsAnsweredWithoutDispatching(t *testing.T) {
 	f := newFixture(t, reviewing(nil, answer))
 	f.agent.asks = func(int) bool { return true }
@@ -391,6 +392,10 @@ func TestWhatIsKnownIsAnsweredWithoutDispatching(t *testing.T) {
 	}
 	if !strings.Contains(f.agent.inputs[0], fmt.Sprintf("语义版本 %d", v)) || !strings.Contains(f.agent.inputs[0], "一共可以问 5 次") {
 		t.Errorf("the space was not told what it may ask:\n%s", f.agent.inputs[0])
+	}
+	if !strings.Contains(f.agent.inputs[0], "## 题目\nWhich issuing country has the most transactions?\n\nJust the code.\n") ||
+		!strings.Contains(f.agent.inputs[0], "回答会原样写进 /app/answer.txt 交付") {
+		t.Errorf("the space was not told the task's instruction and where its answer is delivered:\n%s", f.agent.inputs[0])
 	}
 }
 

@@ -14,45 +14,59 @@ import (
 	"path/filepath"
 )
 
-// Fetch downloads every file of the package in dir that is missing or does not
-// match the manifest, and checks each one it downloads. It tells progress,
-// which may be nil, each file it downloads.
-func Fetch(ctx context.Context, client *http.Client, dir string, progress func(path string)) error {
-	root, err := os.OpenRoot(dir)
+// Fetch downloads every file of the package in dir's environment that is
+// missing or does not match the package's metadata, and checks each one. A
+// file is downloaded once, into cache, a directory of downloaded files named
+// by their checksums, and linked from there into every package that has it,
+// or copied where it cannot be linked. A file kept with the task, with no
+// url, is not downloaded. Fetch tells progress, which may be nil, each file
+// it downloads.
+func Fetch(ctx context.Context, client *http.Client, dir, cache string, progress func(path string)) error {
+	env, p, err := openTask(dir)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	p, err := load(root, dir)
+	defer env.Close()
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		return err
+	}
+	store, err := os.OpenRoot(cache)
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	for _, f := range p.Files {
-		if check(root, f.Path, f) == nil {
+		if check(env, f.Path, f) == nil {
 			continue
 		}
-		if progress != nil {
-			progress(f.Path)
+		if f.URL == "" {
+			return fmt.Errorf("taskpack: %s: %s is not kept with the task, and has no url", p.Name, f.Path)
 		}
-		if err := download(ctx, client, root, f); err != nil {
+		held := File{Path: f.SHA256, URL: f.URL, Size: f.Size, SHA256: f.SHA256}
+		if check(store, held.Path, held) != nil {
+			if progress != nil {
+				progress(f.Path)
+			}
+			if err := download(ctx, client, store, held); err != nil {
+				return fmt.Errorf("taskpack: %s: %s: %w", p.Name, f.Path, err)
+			}
+		}
+		if err := place(store, filepath.Join(cache, held.Path), env, filepath.Join(dir, environmentDir), f); err != nil {
 			return fmt.Errorf("taskpack: %s: %s: %w", p.Name, f.Path, err)
 		}
 	}
 	return nil
 }
 
-// Verify checks every file of the package in dir against the manifest.
+// Verify checks every file of the package in dir's environment against the
+// package's metadata.
 func Verify(dir string) error {
-	root, err := os.OpenRoot(dir)
+	env, p, err := openTask(dir)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	p, err := load(root, dir)
-	if err != nil {
-		return err
-	}
-	return p.verify(root)
+	defer env.Close()
+	return p.verify(env)
 }
 
 func (p Package) verify(root *os.Root) error {
@@ -96,7 +110,7 @@ func matches(n int64, sum []byte, f File) error {
 }
 
 // download writes f into root through a file of this download's own, made
-// new beside it, which replaces it only once it matches the manifest.
+// new beside it, which replaces it only once it matches f.
 func download(ctx context.Context, client *http.Client, root *os.Root, f File) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
@@ -110,11 +124,10 @@ func download(ctx context.Context, client *http.Client, root *os.Root, f File) e
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", f.URL, resp.Status)
 	}
-	dir := path.Dir(f.Path)
-	if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
+	part, err := partOf(root, f)
+	if err != nil {
 		return err
 	}
-	part := path.Join(dir, "."+rand.Text()+".part") // as long as any name, whatever f's is
 	out, err := root.OpenFile(filepath.FromSlash(part), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
@@ -124,6 +137,55 @@ func download(ctx context.Context, client *http.Client, root *os.Root, f File) e
 		root.Remove(filepath.FromSlash(part))
 		return err
 	}
+	return settle(root, part, f)
+}
+
+// place puts the file held at held, in store, at f's path in env, the
+// environment at envDir, through a file of its own made new beside it, which
+// replaces it only once it matches f: a link to held, or a copy of it where
+// it cannot be linked, as on another volume.
+func place(store *os.Root, held string, env *os.Root, envDir string, f File) error {
+	part, err := partOf(env, f)
+	if err != nil {
+		return err
+	}
+	if os.Link(held, filepath.Join(envDir, filepath.FromSlash(part))) != nil {
+		if err := copyTo(store, f.SHA256, env, part); err != nil {
+			env.Remove(filepath.FromSlash(part))
+			return err
+		}
+	}
+	return settle(env, part, f)
+}
+
+// copyTo copies the file at name in from to a new file at part in to.
+func copyTo(from *os.Root, name string, to *os.Root, part string) error {
+	in, err := from.Open(filepath.FromSlash(name))
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := to.OpenFile(filepath.FromSlash(part), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	return errors.Join(copyErr, out.Close())
+}
+
+// partOf is the path of a new file f is first written to, beside its own in
+// root: as long as any name, whatever f's is.
+func partOf(root *os.Root, f File) (string, error) {
+	dir := path.Dir(f.Path)
+	if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
+		return "", err
+	}
+	return path.Join(dir, "."+rand.Text()+".part"), nil
+}
+
+// settle makes the file at part in root f's, once it matches f; one that
+// does not is removed.
+func settle(root *os.Root, part string, f File) error {
 	if err := check(root, part, f); err != nil {
 		root.Remove(filepath.FromSlash(part))
 		return err

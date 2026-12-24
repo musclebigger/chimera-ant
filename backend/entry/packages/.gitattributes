@@ -1,0 +1,3 @@
+# Harbor tasks run in Linux containers: their scripts, verifiers and
+# Dockerfiles keep LF line ends wherever they are checked out.
+* text eol=lf

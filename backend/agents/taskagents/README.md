@@ -41,7 +41,7 @@ e := &taskagents.Evaluation{
     Gate:   &krunner.Gate{Runner: rn, Builds: rt},
     Rounds: 5,
 }
-res, err := e.Run(ctx, taskagents.Task{Question: q, Package: pkg, Sources: granted})
+res, err := e.Run(ctx, taskagents.Task{Package: pkg, Sources: granted}) // pkg 是任务包（一个 Harbor 任务），题面是它的 instruction.md
 ```
 
 ## 必填参数（关系 10-14）
@@ -60,7 +60,7 @@ res, err := e.Run(ctx, taskagents.Task{Question: q, Package: pkg, Sources: grant
 
 ## 一次运行
 
-1. 每一轮开始，代码把当前局面写给空间：题目和作答要求、任务包里本任务能用的数据源和文档、语义层的版本、语义层交回的补做（见下面）、空闲 Worker 数、之前各轮的决定、任务追踪，以及继承来的记忆。
+1. 每一轮开始，代码把当前局面写给空间：题目（任务包的 `instruction.md`）、回答会原样写进哪个 artifact 交付、任务包里本任务能用的数据源和文档、语义层的版本、语义层交回的补做（见下面）、空闲 Worker 数、之前各轮的决定、任务追踪，以及继承来的记忆。
    - 任务追踪只写每道题覆盖了什么、做到哪一步（主体、范围、口径、要查什么、状态、退回次数），不写 Worker 查到了什么，也不写退回原因（原因里可能引用查到的结果）。
    - 原因：Worker 的工作总结只用来验收；查到的东西要等写进知识产出层、由 Semantic Agents 组织进语义层之后，从语义层问出来。
 2. 语义层不是空的时候，`Askers` 拿到知识工具，固定在一个语义版本上读：第 2 轮读首次构建放行的那个版本（之后提交的内容 Gate 没核对过），其他轮读这一轮开始时的最新版本。回答时记下读的是哪个版本（`Result.Version`）。成功读到的次数另外记。被拒后重来的那次尝试是一次新的协作，看不到之前读到的内容，所以每次尝试用各自的计数文件：问数额度和成功读到的次数都各算各的，上一次尝试留下的锁或迟到的写入也影响不到下一次。

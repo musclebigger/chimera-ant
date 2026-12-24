@@ -37,12 +37,11 @@ import (
 	"runner"
 )
 
-// Task is what an Evaluation works on: a question of a task package, the
-// package's manifest, and the data sources of it the Workers may read.
+// Task is what an Evaluation works on: a task package, the question its
+// instruction asks, and the data sources of it the Workers may read.
 type Task struct {
-	Question taskpack.Question
-	Package  taskpack.Package
-	Sources  []string
+	Package taskpack.Package
+	Sources []string
 }
 
 // Workers is what Task Agents need of the Worker groups (#38).

@@ -69,13 +69,13 @@ func build(ctx context.Context, root *os.Root, p Package, sources []string) (uri
 }
 
 // fill loads data source s, in file f of root, into a table of its name in
-// the empty database db, refusing it unless it has the rows the manifest
+// the empty database db, refusing it unless it has the rows its metadata
 // says.
 func fill(ctx context.Context, db *sql.DB, root *os.Root, f File, s Source) error {
 	rows, err := loadSource(ctx, db, root, f, s.Name)
 	if err == nil && rows != s.Rows {
-		// Tasks are told of a source by its manifest.
-		err = fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
+		// Tasks are told of a source by its metadata.
+		err = fmt.Errorf("%d rows, the metadata says %d", rows, s.Rows)
 	}
 	return err
 }
