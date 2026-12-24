@@ -160,10 +160,16 @@ func openItems(snap runtime.Snapshot, b *strings.Builder, q string, offset int) 
 	b.WriteString("\n")
 	next := offset
 	for ; next < len(found); next++ {
-		if next > offset && b.Len()+len(found[next]) > maxPage {
-			break
+		line := found[next]
+		if b.Len()+len(line) > maxPage {
+			if next > offset {
+				break
+			}
+			// An item longer than a page is cut, so that where the next
+			// page begins is still told.
+			line = cut(line, maxPage-b.Len(), "（这个事项太长，后面的没有给出）\n")
 		}
-		b.WriteString(found[next])
+		b.WriteString(line)
 	}
 	if next < len(found) {
 		fmt.Fprintf(b, "还有 %d 个没有列出：用 offset=%d 接着看。\n", len(found)-next, next)
@@ -274,14 +280,18 @@ func put(path string, n int) error {
 
 // within is s cut at maxAnswer, where a character begins, saying so.
 func within(s string) string {
-	if len(s) <= maxAnswer {
+	return cut(s, maxAnswer, "\n（结果太长，后面的没有给出：请问得更具体些）\n")
+}
+
+// cut is s cut at n bytes, where a character begins, saying so with note.
+func cut(s string, n int, note string) string {
+	if len(s) <= n {
 		return s
 	}
-	n := maxAnswer
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n] + "\n（结果太长，后面的没有给出：请问得更具体些）\n"
+	return s[:n] + note
 }
 
 func overview(snap runtime.Snapshot, b *strings.Builder) error {

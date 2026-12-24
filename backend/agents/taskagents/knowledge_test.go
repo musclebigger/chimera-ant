@@ -201,6 +201,26 @@ func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
 	}
 }
 
+// TestAnItemLongerThanAPageLeavesTheNextPageTold: an item longer than a
+// page is cut, and the items after it are still reached.
+func TestAnItemLongerThanAPageLeavesTheNextPageTold(t *testing.T) {
+	f := newFixture(t, nil)
+	populate(t, f.e.Knowledge)
+	node := []semantic.Subject{{Kind: semantic.KindNode, ID: "N3"}}
+	v := submit(t, f.e.Knowledge, "a long one",
+		semantic.CreateIndex{ID: "I1", Domain: "D-pay", Scope: "transaction volume"},
+		semantic.RaiseUnresolved{ID: "U-1", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: strings.Repeat("很长的说明", 3000)},
+		semantic.RaiseUnresolved{ID: "U-2", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: "short"})
+	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(t.TempDir(), "asks")})
+	first, _ := ask(t, s, "semantic_open_items", nil)
+	if len(first) > maxAnswer || !strings.Contains(first, "U-1") || !strings.Contains(first, "这个事项太长") || !strings.Contains(first, "用 offset=1 接着看") {
+		t.Fatalf("the first page, %d bytes:\n%.300s…%s", len(first), first, first[max(0, len(first)-300):])
+	}
+	if second, _ := ask(t, s, "semantic_open_items", map[string]any{"offset": 1}); !strings.Contains(second, "U-2（证据不足，关于 node N3）：short") {
+		t.Errorf("the item after the long one:\n%s", second)
+	}
+}
+
 // TestEveryItemHandedBackIsReachedPageByPage: items past a page are reached
 // by offset, each once, none cut off.
 func TestEveryItemHandedBackIsReachedPageByPage(t *testing.T) {
