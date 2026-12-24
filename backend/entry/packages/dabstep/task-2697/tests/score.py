@@ -240,6 +240,8 @@ def score(answer: str, expected: str) -> tuple:
         return False, "the answer is empty" if not a else "the answer is not empty, the expected answer is"
     if len(WORD.findall(a)) != len(WORD.findall(e)):
         return False, "the answer has %d words, the expected answer %d: it is not one answer as asked" % (len(WORD.findall(a)), len(WORD.findall(e)))
+    if len(marks(a)) != len(marks(e)):
+        return False, "the answer has %d items, the expected answer %d" % (len(marks(a)), len(marks(e)))
     for (al, asg), (el, esg) in zip(marks(a), marks(e)):
         if al != el:
             return False, "the answer's words are not the expected answer's"

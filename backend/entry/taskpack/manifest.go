@@ -267,7 +267,8 @@ func scored(root *os.Root) (bool, error) {
 }
 
 // hiddenFiles are the files of the verifier and the solution of the task in
-// root, by their checksums: what the agents answering it are not to see.
+// root, by their checksums: what the agents answering it are not to see. An
+// empty file holds nothing to hide, and is like any other empty file.
 func hiddenFiles(root *os.Root) (map[string]string, error) {
 	sums := map[string]string{}
 	for _, d := range []string{testsDir, solutionDir} {
@@ -276,6 +277,9 @@ func hiddenFiles(root *os.Root) (map[string]string, error) {
 				return fs.SkipDir
 			}
 			if err != nil || !e.Type().IsRegular() {
+				return err
+			}
+			if info, err := e.Info(); err != nil || info.Size() == 0 {
 				return err
 			}
 			in, err := root.Open(filepath.FromSlash(name))

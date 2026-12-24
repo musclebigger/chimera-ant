@@ -777,6 +777,18 @@ func TestWhatTheVerifierHoldsIsNotInTheEnvironment(t *testing.T) {
 			t.Errorf("the manual, also in the %s: %v, want it to say %s", what, err, want)
 		}
 	}
+	// An empty file of the verifier, as a package's __init__.py, is like
+	// any other empty file of the environment: nothing is hidden in it.
+	empty := fixture(t, 3, func(m map[string]any) {
+		m["files"] = append(m["files"].([]any), fileEntry("context/blank.md", ""))
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/blank.md"})
+	})
+	write(t, empty, "environment/context/blank.md", "")
+	write(t, empty, "tests/test.sh", "#!/usr/bin/env bash\n")
+	write(t, empty, "tests/__init__.py", "")
+	if _, err := taskpack.Load(empty); err != nil {
+		t.Errorf("an empty file of the verifier, and of the environment: %v", err)
+	}
 	noScript := fixture(t, 3, nil)
 	write(t, noScript, "tests/answer.txt", "NL\n")
 	if _, err := taskpack.Load(noScript); err == nil || !strings.Contains(err.Error(), "the verifier has no tests/test.sh") {

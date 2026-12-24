@@ -32,7 +32,7 @@ Task Agents 把题目拆成任务派给 Worker，Worker 用任务包的查询接
 
 一组任务是一个 dataset：一个目录，每个子目录是一个任务。dataset 放在 [packages](packages/) 下。
 
-fuwalls 的 Worker 不进容器：Dockerfile 不执行，只把 `[metadata.fuwalls]` 里列出的 `environment/` 文件装进查询接口。Dockerfile 留着，是为了让任务包仍是合法的 Harbor 任务，verifier 和其他 Harbor agent 照常用它。答案和评分规则只在 `tests/`、`solution/` 里，任务包从不把它们交给答题的 agent。`taskpack` 只用它们做两件事：看任务有没有 verifier；读出 `tests/`、`solution/` 里每个普通文件，算出 SHA-256，核对 `environment/` 里列出的文件没有和它们一字不差的。这是逐字节的比对：内容差一个字节（比如少个换行）的副本、`tests/` 里指向别处的链接，都核对不到。
+fuwalls 的 Worker 不进容器：Dockerfile 不执行，只把 `[metadata.fuwalls]` 里列出的 `environment/` 文件装进查询接口。Dockerfile 留着，是为了让任务包仍是合法的 Harbor 任务，verifier 和其他 Harbor agent 照常用它。答案和评分规则只在 `tests/`、`solution/` 里，任务包从不把它们交给答题的 agent。`taskpack` 只用它们做两件事：看任务有没有 verifier；读出 `tests/`、`solution/` 里每个普通文件（空文件除外，它什么也藏不了），算出 SHA-256，核对 `environment/` 里列出的文件没有和它们一字不差的。这是逐字节的比对：内容差一个字节（比如少个换行）的副本、`tests/` 里指向别处的链接，都核对不到。
 
 ### 下载
 
@@ -44,7 +44,7 @@ go run ./cmd/fetch          # 下载所有 dataset
 go run ./cmd/fetch dabstep  # 只下载一个
 ```
 
-每个文件只下载一次，放进 `packages/.cache`，以 SHA-256 命名，再硬链接进每个用到它的任务；链接不了（比如不在同一个卷上）就复制。所以同一个 dataset 的题共用一份数据，不会每题各存一份。已经存在且校验一致的文件不会重复下载；下载的文件和元数据对不上时拒绝保留。每次下载、链接或复制都先写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到任务里别的文件。下载被强行中断时，这个临时文件（`.<随机名>.part`）会留下，不会自动清掉。缓存里的文件不是普通文件（比如是链接）时也改为复制。版本库只忽略下载来的文件（`packages/.gitignore`，按 dataset 写，新加的 dataset 要在这里加上它下载到的目录），随任务交来的文件跟任务一起进版本库；任务的题面、配置、`tests/` 和 `solution/` 里的文本文件、Dockerfile 一律用 LF（`packages/.gitattributes`），`environment/` 里的其他文件逐字节保留（不当作文本，签出时不转换换行），它们的 SHA-256 写在 `task.toml` 里。
+每个文件只下载一次，放进 `packages/.cache`，以 SHA-256 命名，再硬链接进每个用到它的任务；链接不了（比如不在同一个卷上）就复制。所以同一个 dataset 的题共用一份数据，不会每题各存一份。已经存在且校验一致的文件不会重复下载；下载的文件和元数据对不上时拒绝保留。每次下载、链接或复制都先写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到任务里别的文件。下载被强行中断时，这个临时文件（`.<随机名>.part`）会留下，不会自动清掉。缓存里的文件不是普通文件（比如是链接）时也改为复制。版本库只忽略下载来的文件（`packages/.gitignore`，按 dataset 写，新加的 dataset 要在这里加上它下载到的目录），随任务交来的文件跟任务一起进版本库；任务的题面、配置、`tests/` 和 `solution/` 里的文本文件、Dockerfile 一律用 LF（`packages/.gitattributes`），`environment/` 里的其他文件逐字节保留（不当作文本，签出时不转换换行），它们的 SHA-256 写在 `task.toml` 里。所以 `environment/` 里要在容器里运行的脚本（Dockerfile 以外），要自己保证是 LF。
 
 任务的文件只在 `environment/` 里读写：`environment/` 本身或其中的子目录如果是指向别处的链接（符号链接或 Windows 的 junction），下载、校验、建库、读数据和读文档都不会经由它走到外面，而是报错。只有一处例外：硬链接是按路径建的（Go 的 `os.Root` 没有建硬链接的方法），如果在建好目录之后、建链接之前，有人把那个目录换成指向别处的链接，硬链接会建到外面；随后经 `environment/` 找不到这个文件，下载报错，任务里不会用到它。这需要有人能在下载时改写任务目录。
 
