@@ -159,19 +159,19 @@ const objectProgress = {
   ],
   48: [
     ['问数', [
-      ['从 Knowledge Runtime 读取知识问数', 'todo', ''],
-      ['连续问数，受问数上限约束', 'todo', ''],
-      ['每个 harness 有自己的记忆', 'todo', ''],
+      ['从 Knowledge Runtime 读取知识问数', 'done', '#39，Task Agents 自己的只读知识工具（taskagents.Knowledge，host knowledge-tools），每次决定固定在一个语义版本上读，回答记下所读的版本'],
+      ['连续问数，受问数上限约束', 'done', '#39，一次决定的问数跨工具服务计数，用完拒绝并提示据已问到的决定'],
+      ['每个 harness 有自己的记忆', 'partial', '#39，之前各轮的决定和任务追踪由代码写进每轮的局面，上一次运行的记忆可继承（Evaluation.Memory）；harness 跨轮次延续对话还没有'],
     ]],
     ['派发', [
-      ['判断是否派发、派几个，不超过空闲 Worker 数', 'todo', ''],
-      ['隔离派发，一个 Worker 一题，并发执行', 'todo', ''],
-      ['等首次构建完成再进入第 2 轮', 'partial', 'Knowledge Runner 的 Gate 只在首次构建留下可用语义层后放行（#9）；Task Agents 调用它确认首轮任务、在进入第 2 轮前询问，还没有正式组装'],
+      ['判断是否派发、派几个，不超过空闲 Worker 数', 'done', '#39，派发数超过空闲数、用了未授权的数据源都被拒绝并说明原因，空间重新决定；只用现有知识能回答的直接回答'],
+      ['隔离派发，一个 Worker 一题，并发执行', 'done', '#39，经 taskagents.Workers 接口；Worker 运行组（#38）实现它之前，功能测试用 testbed 的临时 Worker'],
+      ['等首次构建完成再进入第 2 轮', 'done', '#39，第 1 轮的题都结束后把验收通过的任务交给 Gate（Dispatched、Advance），放行后才进入第 2 轮，没放行就停止（#9）'],
     ]],
     ['验收与追踪', [
-      ['逐份验收工作总结', 'todo', ''],
-      ['不够只退回那一份补做', 'todo', ''],
-      ['任务追踪，自己结束任务', 'todo', ''],
+      ['逐份验收工作总结', 'done', '#39，每份单独验收，通过才由 Worker 写入（带 Task Agents 的验收）；不符合 Node Contract 的直接退回'],
+      ['不够只退回那一份补做', 'done', '#39，只退回那一份、退给原来的 Worker，带上原因，每题最多退回 2 次'],
+      ['任务追踪，自己结束任务', 'partial', '#39，结构化的追踪记录（主体、范围、口径、要查什么、状态、退回原因、结论），由 Task Agents 通过或放弃来结束任务；记录在结果里交给调用方，还没有存进 Knowledge Runtime'],
     ]],
   ],
   39: [
@@ -372,6 +372,7 @@ export const issues = [
   [37, '外部测试任务包', 'P0 · MVP', { 52: '任务包的格式、加载与按任务授权的查询接口' }],
   [38, 'Worker 运行组', 'P0 · MVP', { 44: '用任务包的查询接口产出 Work', 17: '用任务包的查询接口产出 Work', 19: '用任务包的查询接口产出 Work', ...toWorks('验收通过后写入自己的产出位置') }],
   [39, 'Task Agents', 'P0 · MVP', { 48: '问数、派发、验收与任务追踪', 9: '供问数读取的语义层（带版本）' }],
+  [42, 'Task Board 任务入口与追踪看板', 'P0 · MVP', { 58: '接收、登记、追踪任务并转交 Task Agents' }],
 ].map(([number, title, priority, roles]) => ({ number, title, priority, roles, state: 'open' }))
 
 // The issues of an object, with the part each plays for it.
@@ -383,11 +384,15 @@ export const issuesOf = (id) => issues.filter(({ roles }) => id in roles).map((i
 // committed; the prompts are copied to blueprint/sediment/prompts, which is.
 export const sedimentBase = 'https://github.com/musclebigger/chimera-ant/blob/main/blueprint/sediment/'
 const workerRun = '2026-12-20 真模型运行，backend/testbed/.runs/TestE2EWorkerSpace/20261220-123604'
+const taskAgentsRun1 = '2026-12-24 #39 功能测试第 1 次：真的 Task Agents（agents/taskagents，群聊）从 DABstep 第 5 题出发，经临时 Worker、真的 Knowledge Runner 首次构建，backend/testbed/.runs/TestE2ETaskAgents/20261224-143012'
+const taskAgentsRun2 = '2026-12-24 #39 功能测试第 2 次，backend/testbed/.runs/TestE2ETaskAgents/20261224-143424'
+const taskAgentsRun3 = '2026-12-24 #39 功能测试第 3 次（回答必须先问语义层之后），backend/testbed/.runs/TestE2ETaskAgents/20261224-143827'
 const workerSpace = {
   space: 'testbed 的 Worker 空间：主控（worker-lead 带 worker-1、worker-2）',
-  prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified']],
+  prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'verified']],
   lessons: [
     ['主控拆分有效：主 agent 按主体切分（S11 给 worker-1，S12 给 worker-2），互不重叠，每份都带上它需要的数据，Worker 只做自己那份。', workerRun],
+    ['结构不合格的产出由代码挡回，并说清原因：#39 的临时 Worker（一个带任务包查询工具的 agent，worker/node.md）第一次交回的结果里没有候选节点，Task Agents 按 Node Contract 校验后不经验收直接退回，并附上原因；第二次交回的三个候选节点都带上了字段和定位，验收通过后写入。', taskAgentsRun3],
     ['产出必须是机器可读、可校验的结构：主 agent 和两个 Worker 都按 Node Contract 写出了候选节点和证据引用，但都是 4KB 上下的 Markdown 叙述。Knowledge Runtime 要接收并校验产出，只靠提示词约束格式不够。', workerRun],
   ],
 }
@@ -417,6 +422,7 @@ export const sediment = {
     prompts: [['semantic/protocol.md', 'revised'], ['semantic/tasks/classify.md', 'revised'], ['semantic/tasks/consolidate.md', 'revised'],
       ['semantic/tasks/relate.md', 'revised'], ['semantic/tasks/abstract.md', 'revised'], ['semantic/tasks/verify.md', 'pending']],
     lessons: [
+      ['引用对象要写 ID，被拒后要有人重提：#39 的首次构建里，classifier 定义概念时把关系类型写成名字 supports（ID 是 RT-supports），被拒后整个 Semantic Run 再没有人提出概念，结束时没有生效的概念和索引，首次构建失败；Task Agents 重试后的新一次运行才建成。拒绝结果要回到提交者，并说清该怎么改。', taskAgentsRun1],
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
       ['由一个 agent 决定派给谁，容易过度派发：第一版里任务只要求分类和归并，入口却把分类、归并、关联、抽象四个话题全发了，四个成员都跑了一遍。', '2026-12-20 真模型运行（第一版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-123212'],
       ['总线的入口在中途被事件唤醒时，任何回复都会直接回答用户、结束整次协作，其他成员还在跑的轮次会被取消。所以入口不能订阅变更请求、边收边等；变更请求应由成员直接提交给 Knowledge Runtime（#18），testbed 用一个只记录、不调用模型的替身接收。', '2026-12-20 读 collaboration 总线实现（components/collaboration/bus.go）'],
@@ -465,9 +471,13 @@ export const sediment = {
     ],
   },
   48: {
-    space: 'testbed 的任务空间：群聊（task-lead 主持 asker、tracker、dispatcher）',
+    space: '真的 Task Agents（agents/taskagents）运行 testbed 组装的群聊（task-lead 主持 asker、tracker、dispatcher）；asker 经 host knowledge-tools 按版本问语义层；Worker 是 testbed 的临时 Worker',
     prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified']],
     lessons: [
+      ['回答必须以语义层为依据，不能靠局面里 Worker 的产出：第 2 次运行，第 2 轮局面里的任务追踪带着 Worker 的工作总结（NL 29,622 笔就写在里面），主持人没请 asker 问语义层就直接回答，答对了但绕过了语义层。已改为：局面里的任务追踪只写覆盖了什么、做到哪一步，不写查到了什么；语义层里有知识时，这次决定一次都没问过就回答，代码拒绝。第 3 次运行，asker 在语义版本 9 上问了 7 次（概况、查找、节点），回答的依据是语义层里的节点和综合节点。', taskAgentsRun2 + '；' + taskAgentsRun3],
+      ['首次构建失败不等于做不成，等第 2 轮的一方要重试：第 1 次运行，首次构建的 Semantic Run 没有留下生效的概念和索引，被判失败，Task Agents 随即停止。已改为让 Gate 重试（每次是一个新的 Semantic Run），最多 3 次。', taskAgentsRun1],
+      ['决定按固定结构交回、代码校验之后，派发写得清楚：第 1 轮只派了 1 题，主体、范围（全表 138,236 行，不过滤）、口径（按 issuing_country 分组计数）都写明，还要求先读手册确认「发卡国」对应的字段。验收理由逐条对照了主体、范围、口径。', taskAgentsRun1],
+      ['agent 空间的成员只该有空间给的工具：群聊成员带着 Claude Code 自带的工具，task-lead、tracker 用 PowerShell 翻空的工作目录，tracker 还照局面里写的文档路径去读 context/manual.md（不存在）；task-lead 还把群聊点名的写法 next to= 当成工具调用了一次。正式组装 Task Agents 时应只给它们知识工具（类似 harness 的 ExclusiveTools）。', taskAgentsRun3],
       ['群聊适合 Task Agents：主持人依次请问数、追踪、派发发言，三方能互相补位（追踪指出「38%」的口径不明，派发把它写成第一个任务的前置闸门），最后派 4 个、留 2 个机动，没有超过空闲 Worker 数。', taskRun],
       ['问数要有真正的查询通道：临时空间里问数和追踪只能根据局面描述作答，追踪明确说手上没有每个任务的主体、期间、口径明细。真 Task Agents 要能查询 Knowledge Runtime 的语义层（带版本），并有结构化的任务追踪记录。', taskRun],
       ['问数和派发要分开：派发方案里的第一个任务是「只用现有 86 个节点重算，不新取数」，这本该是 Task Agents 自己问数，不该占用一个 Worker。', taskRun],

@@ -12,5 +12,6 @@ require (
 	permission v0.0.0
 	prompt v0.0.0
 	runner v0.0.0
+	taskagents v0.0.0
 	workspace v0.0.0
 )

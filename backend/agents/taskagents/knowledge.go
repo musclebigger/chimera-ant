@@ -1,0 +1,331 @@
+package taskagents
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// Knowledge is what Task Agents ask of (relation 55): the semantic layer of a
+// Knowledge Runtime at one version, read only, for as many asks as one
+// decision allows. Every answer is of that version, so what a decision rests
+// on is traced to the version it read.
+type Knowledge struct {
+	Runtime *runtime.Runtime
+	Version runtime.Version
+	// MaxAsks is how many asks one decision may make, counted in the file
+	// Usage names, across every tool server the decision's members start.
+	MaxAsks int
+	Usage   string
+}
+
+// ErrAsksUsed is what an ask fails with once the decision made as many as it
+// may.
+var ErrAsksUsed = errors.New("the decision has made all the asks it may")
+
+// maxAnswer is how much of an answer goes back to the agent: the rest is cut,
+// saying so, and the agent narrows what it asks.
+const maxAnswer = 20 << 10
+
+// maxFound is how many objects a find lists.
+const maxFound = 50
+
+// Server is an MCP server offering Task Agents the semantic layer to ask of:
+// semantic_overview, semantic_find and semantic_node.
+func (k Knowledge) Server() *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "knowledge", Version: "v1"}, nil)
+	answer := func(ctx context.Context, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
+		var b strings.Builder
+		err := k.take()
+		if err == nil {
+			err = k.Runtime.At(ctx, k.Version, func(snap runtime.Snapshot) error { return read(snap, &b) })
+		}
+		if err != nil {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: within(b.String())}}}, nil, nil
+	}
+	limits := fmt.Sprintf("读的是语义版本 %d；这次决定一共可以问 %d 次，每调用一次工具算一次。", k.Version, k.MaxAsks)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "semantic_overview",
+		Description: "语义层的概况：语义域、概念、关系类型，以及节点按状态的计数。先用它了解语义层里有什么。" + limits,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return answer(ctx, overview)
+	})
+	type findIn struct {
+		Q       string `json:"q,omitempty" jsonschema:"关键词，在节点的 ID 和陈述里找，不区分大小写"`
+		Concept string `json:"concept,omitempty" jsonschema:"只找归在这个概念下的节点，写概念的 ID"`
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "semantic_find",
+		Description: fmt.Sprintf("按关键词或概念找语义层里在用的节点（已归并、已作废的不列），每个给出 ID、类别、陈述和概念，最多 %d 个。", maxFound) + limits,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in findIn) (*mcp.CallToolResult, any, error) {
+		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return find(snap, b, in.Q, in.Concept) })
+	})
+	type nodeIn struct {
+		ID string `json:"id" jsonschema:"节点的 ID"`
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "semantic_node",
+		Description: "一个节点和判断它需要的东西：陈述、概念、是否已核实、归并进来的节点、它所综合的节点、它参与的关系，以及证据（来自哪个数据源的哪个字段、位置、来源版本、原文）。" + limits,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nodeIn) (*mcp.CallToolResult, any, error) {
+		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
+	})
+	return s
+}
+
+// ServeKnowledge serves k's tools over MCP on in and out, until in ends or ctx
+// is done.
+func ServeKnowledge(ctx context.Context, k Knowledge, in io.ReadCloser, out io.WriteCloser) error {
+	return k.Server().Run(ctx, &mcp.IOTransport{Reader: in, Writer: out})
+}
+
+// take counts one ask against the decision's, refusing it once they are all
+// made.
+func (k Knowledge) take() error {
+	used, err := asked(k.Usage)
+	if err != nil {
+		return err
+	}
+	if used >= k.MaxAsks {
+		return fmt.Errorf("%w（%d 次）：请根据已经问到的给出决定", ErrAsksUsed, k.MaxAsks)
+	}
+	part, err := os.CreateTemp(filepath.Dir(k.Usage), filepath.Base(k.Usage)+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := part.WriteString(strconv.Itoa(used + 1))
+	if err := errors.Join(werr, part.Close()); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	if err := os.Rename(part.Name(), k.Usage); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	return nil
+}
+
+// asked is how many asks the usage file at path counts: none, while there is
+// no such file or it is empty.
+func asked(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	count := strings.TrimSpace(string(data))
+	if count == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(count)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("taskagents: usage file %s holds %q, not a count of asks", path, data)
+	}
+	return n, nil
+}
+
+// within is s cut at maxAnswer, where a character begins, saying so.
+func within(s string) string {
+	if len(s) <= maxAnswer {
+		return s
+	}
+	n := maxAnswer
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "\n（结果太长，后面的没有给出：请问得更具体些）\n"
+}
+
+func overview(snap runtime.Snapshot, b *strings.Builder) error {
+	fmt.Fprintf(b, "语义版本 %d\n", snap.Version())
+	domains, err := live(snap, semantic.KindDomain, snap.Domain)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## 语义域\n")
+	for _, d := range domains {
+		fmt.Fprintf(b, "- %s %s：%s\n", d.ID, d.Name, d.Description)
+	}
+	concepts, err := live(snap, semantic.KindConcept, snap.Concept)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## 概念\n")
+	for _, c := range concepts {
+		fmt.Fprintf(b, "- %s %s（%s）：%s\n", c.ID, c.Name, c.Domain, c.Definition)
+	}
+	types, err := live(snap, semantic.KindRelationType, snap.RelationType)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## 关系类型\n")
+	for _, t := range types {
+		fmt.Fprintf(b, "- %s %s：%s\n", t.ID, t.Name, t.Definition)
+	}
+	ids, err := snap.IDs(semantic.KindNode)
+	if err != nil {
+		return err
+	}
+	states := map[semantic.State]int{}
+	for _, id := range ids {
+		n, err := snap.Node(id)
+		if err != nil {
+			return err
+		}
+		states[n.State]++
+	}
+	fmt.Fprintf(b, "\n## 节点\n已归类 %d，未归类 %d，已归并 %d，已作废 %d\n",
+		states[semantic.Classified], states[semantic.Unclassified], states[semantic.Merged], states[semantic.Invalidated])
+	return nil
+}
+
+func find(snap runtime.Snapshot, b *strings.Builder, q, concept string) error {
+	ids, err := snap.IDs(semantic.KindNode)
+	if err != nil {
+		return err
+	}
+	q = strings.ToLower(q)
+	var lines []string
+	for _, id := range ids {
+		n, err := snap.Node(id)
+		if err != nil {
+			return err
+		}
+		switch {
+		case n.State == semantic.Merged || n.State == semantic.Invalidated,
+			concept != "" && n.Concept != concept,
+			q != "" && !strings.Contains(strings.ToLower(n.ID+" "+n.Statement), q):
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s [%s] %s%s", n.ID, n.Kind, n.Statement, conceptOf(n)))
+	}
+	fmt.Fprintf(b, "语义版本 %d，找到 %d 个节点", snap.Version(), len(lines))
+	if len(lines) > maxFound {
+		fmt.Fprintf(b, "，只列出前 %d 个：请问得更具体些", maxFound)
+		lines = lines[:maxFound]
+	}
+	b.WriteString("\n" + strings.Join(lines, "\n") + "\n")
+	return nil
+}
+
+func conceptOf(n *semantic.Node) string {
+	if n.Concept == "" {
+		return ""
+	}
+	return "（概念 " + n.Concept + "）"
+}
+
+func node(snap runtime.Snapshot, b *strings.Builder, id string) error {
+	n, err := snap.Node(id)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(b, "语义版本 %d\n%s [%s] %s\n状态：%s", snap.Version(), n.ID, n.Kind, n.Statement, n.State)
+	if n.Verification != "" {
+		fmt.Fprintf(b, "，%s", n.Verification)
+	}
+	b.WriteString(conceptOf(n) + "\n")
+	if n.MergedInto != "" {
+		fmt.Fprintf(b, "已归并进 %s：问它\n", n.MergedInto)
+	}
+	merged, err := snap.MergedInto(n.ID)
+	if err != nil {
+		return err
+	}
+	for _, m := range merged {
+		fmt.Fprintf(b, "归并进来的：%s %s\n", m.ID, m.Statement)
+	}
+	for _, d := range n.DerivedFrom {
+		if from, err := snap.Node(d); err == nil {
+			fmt.Fprintf(b, "综合自：%s %s\n", from.ID, from.Statement)
+		}
+	}
+	relations, err := live(snap, semantic.KindRelation, snap.Relation)
+	if err != nil {
+		return err
+	}
+	for _, r := range relations {
+		other := ""
+		switch n.ID {
+		case r.From:
+			other = r.To
+		case r.To:
+			other = r.From
+		default:
+			continue
+		}
+		o, err := snap.Node(other)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(b, "关系 %s %s：%s → %s（另一端：%s）\n", r.ID, r.Type, r.From, r.To, o.Statement)
+	}
+	// The evidence of the node and of those merged into it.
+	for _, of := range append([]string{n.ID}, ids(merged)...) {
+		links, err := snap.LinksOf(semantic.KindNode, of)
+		if err != nil {
+			return err
+		}
+		for _, l := range links {
+			if !l.Live() {
+				continue
+			}
+			e, err := snap.Evidence(l.Evidence)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(b, "证据 %s（%s）：%s.%s", e.ID, l.Stance, e.Field.Source, e.Field.Name)
+			if e.Location != "" {
+				fmt.Fprintf(b, "，位置 %s", e.Location)
+			}
+			fmt.Fprintf(b, "，来源版本 %s", e.SourceVersion)
+			if e.Quote != "" {
+				fmt.Fprintf(b, "，原文「%s」", e.Quote)
+			}
+			b.WriteString("\n")
+		}
+	}
+	return nil
+}
+
+func ids(nodes []*semantic.Node) []string {
+	out := make([]string, len(nodes))
+	for i, n := range nodes {
+		out[i] = n.ID
+	}
+	return out
+}
+
+// live returns the objects of the kind in effect at the snapshot, in order.
+func live[T interface{ Live() bool }](snap runtime.Snapshot, kind semantic.ObjectKind, get func(string) (T, error)) ([]T, error) {
+	ids, err := snap.IDs(kind)
+	if err != nil {
+		return nil, err
+	}
+	var out []T
+	for _, id := range ids {
+		o, err := get(id)
+		if err != nil {
+			return nil, err
+		}
+		if o.Live() {
+			out = append(out, o)
+		}
+	}
+	return slices.Clip(out), nil
+}

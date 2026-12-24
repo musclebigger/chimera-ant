@@ -3,6 +3,7 @@ go 1.26.0
 use (
 	./agents/runner
 	./agents/semanticagents
+	./agents/taskagents
 	./components/collaboration
 	./components/factory
 	./components/harness
@@ -27,5 +28,6 @@ replace (
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
 	runner v0.0.0 => ./agents/runner
+	taskagents v0.0.0 => ./agents/taskagents
 	workspace v0.0.0 => ./components/workspace
 )
