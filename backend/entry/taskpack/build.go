@@ -91,7 +91,8 @@ func loadSource(ctx context.Context, db *sql.DB, root *os.Root, f File, table st
 	}
 	defer in.Close()
 	h := sha256.New()
-	r := io.TeeReader(readerUntil{ctx, in}, h)
+	until := readerUntil{ctx, in}
+	r := io.TeeReader(until, h)
 	var (
 		columns []column
 		rows    [][]any
@@ -107,7 +108,7 @@ func loadSource(ctx context.Context, db *sql.DB, root *os.Root, f File, table st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := io.Copy(h, in); err != nil { // what follows what was read
+	if _, err := io.Copy(h, until); err != nil { // what follows what was read
 		return 0, err
 	}
 	n, err := in.Seek(0, io.SeekCurrent)
@@ -199,6 +200,9 @@ func readCSV(in io.Reader) ([]column, [][]any, error) {
 		}
 		records = append(records, rec)
 	}
+	// One after a blank line is not seen at the start, and reaches the
+	// first column's name.
+	header[0] = strings.TrimPrefix(header[0], byteOrderMark)
 	names := make([]string, len(header))
 	for i, h := range header {
 		names[i] = strings.TrimSpace(h)
@@ -312,7 +316,11 @@ func readJSON(in io.Reader) ([]column, [][]any, error) {
 	dec := json.NewDecoder(in)
 	dec.UseNumber()
 	notObjects := errors.New("want a JSON array of objects")
-	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+	// What is read is told apart from failing to read it, as when the
+	// context it is read until ends.
+	if t, err := dec.Token(); err != nil {
+		return nil, nil, err
+	} else if t != json.Delim('[') {
 		return nil, nil, notObjects
 	}
 	var names []string
@@ -320,7 +328,9 @@ func readJSON(in io.Reader) ([]column, [][]any, error) {
 	var objects []map[string]any
 	for dec.More() {
 		// Read key by key: a map would lose the order the keys come in.
-		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		if t, err := dec.Token(); err != nil {
+			return nil, nil, err
+		} else if t != json.Delim('{') {
 			return nil, nil, notObjects
 		}
 		obj := map[string]any{}

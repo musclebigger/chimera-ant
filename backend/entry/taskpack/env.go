@@ -571,15 +571,21 @@ func (r *result) text() string {
 // quoteText is s as an SQL string literal.
 func quoteText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-// prefix is as much of s as n bytes hold, cut where a character begins.
+// prefix is as much of s as n bytes hold, cut where a character begins, or,
+// in what is not UTF-8, where none does, at n.
 func prefix(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	for n < len(s) && !utf8.RuneStart(s[n]) {
-		n--
+	if n >= len(s) {
+		return s
 	}
-	return s[:min(n, len(s))]
+	for cut := n; cut >= 0; cut-- {
+		if utf8.RuneStart(s[cut]) {
+			return s[:cut]
+		}
+	}
+	return s[:n]
 }
 
 // Document returns the text of the document named name: one of the package's

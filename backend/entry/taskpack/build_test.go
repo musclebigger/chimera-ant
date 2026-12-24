@@ -80,8 +80,15 @@ func TestBuildingStopsWhenItsContextEnds(t *testing.T) {
 	if _, _, err := build(ctx, root, p, []string{"a"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("building once its context ended: %v", err)
 	}
-	// No database at all: reading stops before one is needed.
+	// No database at all: reading stops before one is needed, a JSON
+	// source's too, and says why.
 	if _, err := loadSource(ctx, nil, root, p.Files[0], "a"); !errors.Is(err, context.Canceled) {
 		t.Errorf("reading once its context ended: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte(`[{"x": 1}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSource(ctx, nil, root, File{Path: "b.json"}, "b"); !errors.Is(err, context.Canceled) {
+		t.Errorf("reading a JSON source once its context ended: %v", err)
 	}
 }

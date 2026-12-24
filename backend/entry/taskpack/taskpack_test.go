@@ -1054,3 +1054,24 @@ func TestColumnNamesAreWithinTheResultsBytes(t *testing.T) {
 		}
 	}
 }
+
+// TestAByteOrderMarkIsNoColumnsName: a byte order mark is not of the first
+// column's name, before a quoted name or after a blank line alike.
+func TestAByteOrderMarkIsNoColumnsName(t *testing.T) {
+	for _, data := range []string{"\ufeff\"who\",salary\nann,100\n", "\n\ufeffwho,salary\nann,100\n"} {
+		dir := t.TempDir()
+		contents := files(3)
+		contents["context/secret.csv"] = data
+		for name, data := range contents {
+			write(t, dir, name, data)
+		}
+		m, _ := json.Marshal(manifest(contents, func(m map[string]any) {
+			m["data_sources"].([]any)[2].(map[string]any)["rows"] = 1 // a blank line is no row
+		}))
+		write(t, dir, "package.json", string(m))
+		env := open(t, dir, taskpack.Task{Sources: []string{"secret"}})
+		if want := "字段：who TEXT, salary INTEGER\n"; !strings.Contains(env.Sources(), want) {
+			t.Errorf("%q: the columns, want %q:\n%s", data, want, env.Sources())
+		}
+	}
+}

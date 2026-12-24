@@ -19,3 +19,25 @@ func TestARowIsPutTogetherFromItsPartsInTheirPlaces(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
+
+// TestAPrefixIsCutWhereACharacterBegins: a prefix is cut where a character
+// begins, none cut in two; in what is not UTF-8, where no character begins,
+// at its length.
+func TestAPrefixIsCutWhereACharacterBegins(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"abc", 2, "ab"},
+		{"abc", 5, "abc"},
+		{"abc", 0, ""},
+		{"a数", 2, "a"},
+		{"数", 2, ""},
+		{"\x80\x80\x80\x80", 2, "\x80\x80"},
+	} {
+		if got := prefix(c.s, c.n); got != c.want {
+			t.Errorf("prefix(%q, %d) = %q, want %q", c.s, c.n, got, c.want)
+		}
+	}
+}
