@@ -22,7 +22,8 @@ const (
 
 // Track is Task Agents' record of a task: the round it was dispatched in,
 // what it is about (its subject, its range, its measure) and what was asked,
-// the data sources it reads, the Worker group doing it, where it stands, why
+// the data sources it reads, the items handed back by the semantic layer it
+// is to settle, the Worker group doing it, where it stands, why
 // it was returned each time, the latest report's summary, and why it was
 // accepted or dropped, or how it failed.
 type Track struct {
@@ -33,6 +34,7 @@ type Track struct {
 	Measure string
 	Brief   string
 	Sources []string
+	Covers  []string   `json:",omitempty"`
 	Worker  string     `json:",omitempty"`
 	State   TrackState `json:"State"`
 	Returns []string   `json:",omitempty"`

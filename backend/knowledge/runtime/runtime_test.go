@@ -284,6 +284,10 @@ func TestWritesThatBreakTheSchemaAreRefused(t *testing.T) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
+	// A node no Work holds is told the way to ask for it.
+	if err := try(t, rt, agents, semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "x", Sources: []semantic.Source{{Work: "W9", Candidate: "c1"}}}); err == nil || !strings.Contains(err.Error(), "raise as an open item") {
+		t.Errorf("a node no Work holds is not told the way: %v", err)
+	}
 	// A concept, and an index, of another domain than the node's.
 	apply(t, rt, agents,
 		semantic.DefineConcept{ID: "C-country", Domain: "D-geo", Name: "country", Definition: "a country"},

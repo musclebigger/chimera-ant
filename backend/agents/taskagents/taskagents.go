@@ -286,7 +286,11 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 			return decision{}, err
 		}
 	}
-	s := situation{run: r, version: version, idle: idle}
+	handed, err := r.handedBack(ctx, version)
+	if err != nil {
+		return decision{}, err
+	}
+	s := situation{run: r, version: version, handed: handed, idle: idle}
 	// Each attempt is a fresh collaboration, which does not see what an
 	// earlier one read: it has asks of its own, counted apart, so that what
 	// one left, such as a lock, does not reach the next.
@@ -320,6 +324,40 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	}
 	r.decisions = append(r.decisions, d.summary(r.round, version))
 	return d, nil
+}
+
+// handBack are the kinds of open item the semantic layer hands back to Task
+// Agents, as they are told them: those more data may settle.
+var handBack = map[semantic.UnresolvedKind]string{
+	semantic.WeakEvidence:     "证据不足",
+	semantic.SemanticConflict: "互相矛盾",
+}
+
+// handedBack are the open items at version of the kinds handed back: the way
+// the Semantic Agents ask for work they cannot do themselves, facts coming
+// only from Work accepted. An index leaving items open stays live.
+func (r *run) handedBack(ctx context.Context, version runtime.Version) ([]*semantic.Unresolved, error) {
+	if version == runtime.InitialVersion {
+		return nil, nil
+	}
+	var out []*semantic.Unresolved
+	err := r.e.Knowledge.At(ctx, version, func(snap runtime.Snapshot) error {
+		ids, err := snap.IDs(semantic.KindUnresolved)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			u, err := snap.Unresolved(id)
+			if err != nil {
+				return err
+			}
+			if _, ok := handBack[u.Kind]; ok && u.State == semantic.ItemOpen {
+				out = append(out, u)
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // latest is the latest committed version of the semantic layer.
@@ -382,8 +420,9 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	var (
 		wg     sync.WaitGroup
 		review sync.Mutex // the space reviews one report at a time
-		mu     sync.Mutex // the first task that failed
+		mu     sync.Mutex // the first task that failed, and whether the caller had stopped then
 		failed = -1
+		caller bool
 		errs   = make([]error, len(tasks))
 		ids    = make([]string, len(tasks))
 	)
@@ -407,7 +446,7 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 	}
 	for i, d := range tasks {
 		id := ids[i]
-		r.track(Track{Task: id, Round: r.round, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources, State: Dispatched})
+		r.track(Track{Task: id, Round: r.round, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources, Covers: d.Covers, State: Dispatched})
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -418,14 +457,14 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 			}
 			mu.Lock()
 			if failed < 0 {
-				failed = i
+				failed, caller = i, ctx.Err() != nil
 				stop(err)
 			}
-			first := ids[failed]
+			first, byFailure := ids[failed], !caller
 			mu.Unlock()
-			// Stopped by another task's failure, not the caller, it fails
-			// for that task; else for what it failed with.
-			if first != id && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(working))) {
+			// Stopped by another task's failure, the caller still going on
+			// then, it fails for that task; else for what it failed with.
+			if first != id && byFailure && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(working))) {
 				r.update(id, func(t *Track) { t.State, t.Reason = Failed, fmt.Sprintf("stopped as task %s failed", first) })
 				return
 			}

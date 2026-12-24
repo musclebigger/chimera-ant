@@ -171,6 +171,7 @@ const objectProgress = {
     ['验收与追踪', [
       ['逐份验收工作总结', 'done', '#39，每份单独验收，通过才由 Worker 写入（带 Task Agents 的验收）；不符合 Node Contract 的直接退回'],
       ['不够只退回那一份补做', 'done', '#39，只退回那一份、退给原来的 Worker，带上原因，每题最多退回 2 次'],
+      ['Semantic Agents 交回补做任务的出口', 'done', '#39，经 Knowledge Runtime 的未解决事项：开着的证据不足、互相矛盾事项按这次决定的语义版本写进局面，派发可以针对它们（covers），追踪记录记下；事项由 Semantic Agents 组织补查的 Work 之后了结。直接加没有 Work 的节点被拒时，拒绝原因指明这条路'],
       ['任务追踪，自己结束任务', 'partial', '#39，结构化的追踪记录（主体、范围、口径、要查什么、状态、退回原因、结论），由 Task Agents 通过或放弃来结束任务；记录在结果里交给调用方，还没有存进 Knowledge Runtime'],
     ]],
   ],
@@ -387,6 +388,7 @@ const workerRun = '2026-12-20 真模型运行，backend/testbed/.runs/TestE2EWor
 const taskAgentsRun1 = '2026-12-24 #39 功能测试第 1 次：真的 Task Agents（agents/taskagents，群聊）从 DABstep 第 5 题出发，经临时 Worker、真的 Knowledge Runner 首次构建，backend/testbed/.runs/TestE2ETaskAgents/20261224-143012'
 const taskAgentsRun2 = '2026-12-24 #39 功能测试第 2 次，backend/testbed/.runs/TestE2ETaskAgents/20261224-143424'
 const taskAgentsRun3 = '2026-12-24 #39 功能测试第 3 次（回答必须先问语义层之后），backend/testbed/.runs/TestE2ETaskAgents/20261224-143827'
+const handBackRun = '2026-12-24 #39 补做出口的功能测试（语义层预先放一个只统计 2023 年 1 月的节点和一个证据不足事项），backend/testbed/.runs/TestE2ETaskAgentsHandBack/20261224-171125'
 const workerSpace = {
   space: 'testbed 的 Worker 空间：主控（worker-lead 带 worker-1、worker-2）',
   prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'verified']],
@@ -477,6 +479,7 @@ export const sediment = {
       ['回答必须以语义层为依据，不能靠局面里 Worker 的产出：第 2 次运行，第 2 轮局面里的任务追踪带着 Worker 的工作总结（NL 29,622 笔就写在里面），主持人没请 asker 问语义层就直接回答，答对了但绕过了语义层。已改为：局面里的任务追踪只写覆盖了什么、做到哪一步，不写查到了什么；语义层里有知识时，这次决定一次都没问过就回答，代码拒绝。第 3 次运行，asker 在语义版本 9 上问了 7 次（概况、查找、节点），回答的依据是语义层里的节点和综合节点。', taskAgentsRun2 + '；' + taskAgentsRun3],
       ['首次构建失败不等于做不成，等第 2 轮的一方要重试：第 1 次运行，首次构建的 Semantic Run 没有留下生效的概念和索引，被判失败，Task Agents 随即停止。已改为让 Gate 重试（每次是一个新的 Semantic Run），最多 3 次。', taskAgentsRun1],
       ['首轮的题要在派发时就登记给首次构建，不能等验收完：先做完的 Worker 写入 Work 时别的题还在做，这期间若有旁路整理在跑，它会把这份 Work 当成待整理的领走。已改为派发时就登记（Dispatched），放弃的题从中拿掉（Gate.Dropped，#9 为此允许等待中的构建少掉几个任务）。', '2026-12-24 #39 codex 评审第 1 轮'],
+      ['Semantic Agents 交回补做的出口用已有的未解决事项就够，不用新造通道：语义层登记一个证据不足事项（seed-1 只统计了 2023 年 1 月，全量是否仍是 NL 没有 Work 核实），Task Agents 在局面里看到它，判断现有知识不足以回答，派 1 题算全量并写上 covers；Worker 还顺带核对了 1 月子集（NL 2592 笔同样居首）。首次构建里 verifier 按新 Work 把事项 resolve（生效于语义版本 15），之后第 2 轮回答 NL。整条路：交回、派发、验收写入、组织、了结，都不需要 Task Agents 写语义层。', handBackRun],
       ['「回答要以语义层为依据」要按这一次尝试成功读到来判断：只看问数次数，读失败的一次也算问过，被拒后重来的那次协作又看不到之前读到的。已另记成功读到的次数，每次尝试前清零。', '2026-12-24 #39 codex 评审第 1 轮'],
       ['评测在首次构建放行之前停止，不管停在哪一步，都要把首轮的题从首次构建上拿掉：旁路整理避开未就绪构建所等任务的 Work，而停止之后没人再推进这次构建，已验收的 Work 就既不被构建、也不被旁路整理。只在首轮出错时拿掉还不够，首轮做完、构建开始之前因 Gate 出错或 context 取消而停，也会卡住。构建已经开始的，Work 已交给构建，不再拿。', '2026-12-24 #39 第 7 轮评审（codex 额度用完，Claude 子代理评审）'],
       ['同一轮的题一起做时，一道题出错就要停下其他的，并且分清谁是因谁停的：不停下的话，评测已经失败，别的题还在调 Worker、验收、写入，一个卡住的 Worker 会让运行一直不返回。停下的题记「因某题出错而停」；调用方取消的、和同时自己出错的，要记各自的错误，否则真正的错误会丢。Evaluation 的 ID 也只属于一次运行：同一 ID 再跑，会接上上次推进过的首次构建，读到不含这次工作的版本。', '2026-12-24 #39 第 7、8 轮评审（Claude 子代理评审）'],

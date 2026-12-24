@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"knowledge/runtime"
+	"knowledge/semantic"
 )
 
 // decision is what the space decides in a round: to answer the question,
@@ -28,6 +29,9 @@ type dispatched struct {
 	Measure string   `json:"measure"`
 	Brief   string   `json:"brief"`
 	Sources []string `json:"sources"`
+	// Covers are the items handed back by the semantic layer the task is
+	// to settle, if any.
+	Covers []string `json:"covers,omitempty"`
 }
 
 // verdict is the space's review of a report.
@@ -69,11 +73,13 @@ func block(reply string, v any) error {
 
 // situation is what the space is told, in a round: the version of the
 // semantic layer it may ask of, and the file its reads of it are counted in,
-// if the layer is not empty; and how many Workers are idle.
+// if the layer is not empty; what the layer hands back at the version; and
+// how many Workers are idle.
 type situation struct {
 	run     *run
 	version runtime.Version
 	reads   string
+	handed  []*semantic.Unresolved
 	idle    int
 }
 
@@ -116,6 +122,11 @@ func (s situation) decision(reply string) (decision, error) {
 		for _, src := range t.Sources {
 			if !slices.Contains(s.run.task.Sources, src) {
 				return decision{}, fmt.Errorf("第 %d 题：数据源 %q 不在本任务能用的数据源里（%s）", i+1, src, strings.Join(s.run.task.Sources, "、"))
+			}
+		}
+		for _, item := range t.Covers {
+			if !slices.ContainsFunc(s.handed, func(u *semantic.Unresolved) bool { return u.ID == item }) {
+				return decision{}, fmt.Errorf("第 %d 题：covers 里的 %q 不是语义层交回的补做事项", i+1, item)
 			}
 		}
 	}
@@ -166,6 +177,16 @@ func (s situation) decide() string {
 			s.version, strings.Join(e.Space.Askers, "、"), e.MaxAsks)
 	}
 	fmt.Fprintf(&b, "空闲的 Worker 运行组：%d 个。一个 Worker 一题，题目之间互不依赖、并发执行；派发数不能超过空闲数，可以少派。\n", s.idle)
+	if len(s.handed) > 0 {
+		b.WriteString("\n## 语义层交回的补做\n语义层组织时发现下面这些证据不够、或者互相矛盾，要补查数据才能定。和题目有关的，可以派题去查，在那道题的 covers 里写上对应的事项；和题目无关的不用管。补查回来的 Work 由语义层组织之后，事项由它自己了结。\n")
+		for _, u := range s.handed {
+			about := make([]string, len(u.Subjects))
+			for i, sub := range u.Subjects {
+				about[i] = string(sub.Kind) + " " + sub.ID
+			}
+			fmt.Fprintf(&b, "- %s（%s，关于 %s）：%s\n", u.ID, handBack[u.Kind], strings.Join(about, "、"), u.Note)
+		}
+	}
 	if len(r.decisions) > 0 {
 		b.WriteString("\n## 之前各轮的决定\n")
 		for _, d := range r.decisions {
@@ -182,6 +203,9 @@ func (s situation) decide() string {
 	b.WriteString(`- 回答：<decision>{"answer": "按作答要求写出的答案", "basis": "依据：读了哪些节点、为什么足以回答"}</decision>` + "\n")
 	if r.round < e.Rounds {
 		b.WriteString(`- 派发：<decision>{"dispatch": [{"subject": "主体", "scope": "范围（期间、哪些记录）", "measure": "口径（怎么算）", "brief": "要查什么、交回什么", "sources": ["数据源"]}], "basis": "为什么现有知识回答不了"}</decision>` + "\n")
+		if len(s.handed) > 0 {
+			b.WriteString(`  针对语义层交回的补做的题，再加 "covers": ["事项"]。` + "\n")
+		}
 	} else {
 		b.WriteString("这是最后一轮，只能回答。\n")
 	}
@@ -244,6 +268,10 @@ func tracks(b *strings.Builder, ts []Track) {
 	}
 	b.WriteString("\n## 任务追踪\n")
 	for _, t := range ts {
-		fmt.Fprintf(b, "- %s（第 %d 轮，%s，退回 %d 次）主体：%s；范围：%s；口径：%s；要查什么：%s\n", t.Task, t.Round, t.State, len(t.Returns), t.Subject, t.Scope, t.Measure, t.Brief)
+		fmt.Fprintf(b, "- %s（第 %d 轮，%s，退回 %d 次）主体：%s；范围：%s；口径：%s；要查什么：%s", t.Task, t.Round, t.State, len(t.Returns), t.Subject, t.Scope, t.Measure, t.Brief)
+		if len(t.Covers) > 0 {
+			fmt.Fprintf(b, "；补做：%s", strings.Join(t.Covers, "、"))
+		}
+		b.WriteString("\n")
 	}
 }
