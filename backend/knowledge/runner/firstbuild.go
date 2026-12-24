@@ -35,6 +35,11 @@ const (
 	// BuildFailed: the build ended without a usable layer, for Problems; it
 	// may be tried again.
 	BuildFailed BuildState = "failed"
+	// BuildEnded: the Evaluation ended before the build released its second
+	// round. The build is never tried again, and holds its first round's
+	// work back no longer: what of it no attempt organized is organized
+	// beside the main line.
+	BuildEnded BuildState = "ended"
 )
 
 // Build is the first build of an Evaluation's semantic layer: the first
@@ -96,6 +101,14 @@ var ErrOtherTasks = errors.New("runner: the first round was confirmed with other
 // whose build no longer waits for it.
 var ErrNotWaiting = errors.New("runner: the first build waits for its first round no longer")
 
+// ErrBuilding is wrapped by the error of ending a first build an attempt is
+// being made at: it is left to the attempt, and may be ended once that ended.
+var ErrBuilding = errors.New("runner: an attempt at the first build is going on")
+
+// ErrEnded is wrapped by the error of keeping a revision of a first build
+// that ended: it is kept as it ended.
+var ErrEnded = errors.New("runner: the first build ended")
+
 // ErrTaskTaken is wrapped by the error of confirming, for a first round,
 // a task another Evaluation's first round dispatched: work is kept by task,
 // so a task is of one Evaluation.
@@ -155,10 +168,8 @@ func (b Build) dispatched() []string {
 // Dropped takes tasks out of the first round the Evaluation's build waits
 // for, all in one revision, so that the build is never seen waiting for some
 // of them alone: Task Agents ended them without accepting their work, so none
-// of it will be kept, or stopped the Evaluation, so that what was kept is
-// organized beside the main line, which leaves alone only the work of the
-// tasks a build not ready waits for. A task dropped is still of the first
-// round that dispatched it. Dropping tasks the build does not wait for, or
+// of it will be kept. A task dropped is still of the first round that
+// dispatched it. Dropping tasks the build does not wait for, or
 // again, changes nothing; once the build started, tasks of it are refused
 // with an error that wraps ErrNotWaiting. A build left waiting for no task
 // never starts.
@@ -193,12 +204,43 @@ func Dropping(k, b Build) bool {
 		slices.Equal(b.dispatched(), k.dispatched())
 }
 
+// Ended ends the Evaluation's first build, as Task Agents stop the
+// Evaluation before the build released its second round: the Evaluation is
+// over, and the build is never advanced again. From then on its first
+// round's work is organized beside the main line, which leaves alone only
+// the work of the tasks of builds neither ready nor ended: what of it an
+// attempt organized already stays as it is, the rest waits to be organized,
+// as all work does. That the Evaluation is over is its Task Agents' to say:
+// how many attempts the build made does not tell it, how many there may be
+// being theirs to set. A build waiting or failed is ended in one revision,
+// the attempts it made and why the last failed kept; one ended already, or
+// ready, which holds no work back, is returned as it is; one an attempt is
+// being made at is left to it, with an error that wraps ErrBuilding.
+func (g *Gate) Ended(ctx context.Context, evaluation string) (Build, error) {
+	for {
+		b, err := g.load(ctx, evaluation)
+		if err != nil {
+			return Build{}, err
+		}
+		switch b.State {
+		case BuildEnded, BuildReady:
+			return b, nil
+		case BuildRunning:
+			return b, fmt.Errorf("%w: %s, attempt %d", ErrBuilding, evaluation, b.Attempt)
+		}
+		b.State = BuildEnded
+		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
+			return b, err
+		}
+	}
+}
+
 // Advance takes the Evaluation's first build as far as it goes now, and
 // returns where it stands; Task Agents call it as tasks are accepted, and
 // whenever they would go on to the second round. Waiting, it starts the build
 // once the work of every task dispatched is kept; building, it takes up the
-// build left by a restart, or leaves it to the attempt going on; ready or
-// failed, it returns the build as it is. However often it is called, and by
+// build left by a restart, or leaves it to the attempt going on; ready,
+// failed or ended, it returns the build as it is. However often it is called, and by
 // how many at once, each attempt runs once.
 func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 	for {

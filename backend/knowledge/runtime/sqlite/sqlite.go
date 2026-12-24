@@ -868,7 +868,7 @@ func (t *txn) WaitingCandidates(limit int) ([]semantic.Source, error) {
 		WHERE (NOT EXISTS (SELECT 1 FROM node_sources s WHERE s.work = c.work AND s.candidate = c.id)
 			AND NOT EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state != 'waiting')
 			OR EXISTS (SELECT 1 FROM backlog b WHERE b.kind = 'candidate' AND b.work = c.work AND b.candidate = c.id AND b.state = 'waiting'))
-		AND NOT EXISTS (SELECT 1 FROM builds f, json_each(CAST(f.body AS TEXT), '$.Tasks') t WHERE t.value = w.task AND f.state != 'ready')
+		AND NOT EXISTS (SELECT 1 FROM builds f, json_each(CAST(f.body AS TEXT), '$.Tasks') t WHERE t.value = w.task AND f.state NOT IN ('ready', 'ended'))
 		ORDER BY c.rowid LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

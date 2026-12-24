@@ -175,6 +175,19 @@ type gate struct {
 	advanceErr error
 	earlier    *krunner.Build
 	state      krunner.BuildState // as last returned
+	ends       int                // the calls that ended the build
+}
+
+func (g *gate) Ended(_ context.Context, evaluation string) (krunner.Build, error) {
+	g.ends++
+	g.log.add("gate ended")
+	switch g.state {
+	case krunner.BuildRunning:
+		return krunner.Build{Evaluation: evaluation, State: g.state}, krunner.ErrBuilding
+	case krunner.BuildWaiting, krunner.BuildFailed:
+		g.state = krunner.BuildEnded
+	}
+	return krunner.Build{Evaluation: evaluation, State: g.state}, nil
 }
 
 func (g *gate) Dropped(_ context.Context, evaluation string, tasks ...string) (krunner.Build, error) {
@@ -674,9 +687,9 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 }
 
 // TestAFailedFirstRoundLetsGoOfItsTasks: when a first-round task fails and
-// the Evaluation stops, the first build waits for none of the first round's
-// tasks any more, so that the work accepted is organized beside the main
-// line; the task that failed is tracked as failed, saying how.
+// the Evaluation stops, the first build is ended, so that the work accepted
+// is organized beside the main line; the task that failed is tracked as
+// failed, saying how.
 func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
 	f.workers.fail, f.workers.hold = []string{"eval-1-r1-t2"}, true
@@ -684,9 +697,8 @@ func TestAFailedFirstRoundLetsGoOfItsTasks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "broke down") {
 		t.Fatalf("a first round a task of which failed: %v", err)
 	}
-	slices.Sort(f.gate.dropped)
-	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1", "eval-1-r1-t2"}) || f.gate.drops != 1 {
-		t.Errorf("dropped %v in %d calls; want both dropped at once", f.gate.dropped, f.gate.drops)
+	if f.gate.ends != 1 || f.gate.state != krunner.BuildEnded || f.gate.drops != 0 {
+		t.Errorf("ended %d times, the build %s, %d drops; want it ended once, nothing dropped", f.gate.ends, f.gate.state, f.gate.drops)
 	}
 	if tr := res.Tracks[1]; tr.State != Failed || !strings.Contains(tr.Reason, "broke down") {
 		t.Errorf("the failed task's track: %+v", tr)
@@ -753,17 +765,16 @@ func TestARunStoppedByItsCallerFailsEachTaskForItself(t *testing.T) {
 }
 
 // TestAFirstBuildThatFailsLetsGoOfTheFirstRound: an Evaluation that stops
-// before its first build is taken up, the first round done, drops the first
-// round's tasks, so that the work accepted is organized beside the main
-// line.
+// before its first build is taken up, the first round done, ends the build,
+// so that the work accepted is organized beside the main line.
 func TestAFirstBuildThatFailsLetsGoOfTheFirstRound(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
 	f.gate.advanceErr = context.Canceled
 	if _, err := f.e.Run(ctx, task); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a first build that could not be advanced: %v", err)
 	}
-	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1"}) || len(f.workers.written) != 1 {
-		t.Errorf("dropped %v, written %v; want the accepted task written and dropped", f.gate.dropped, f.workers.written)
+	if f.gate.ends != 1 || f.gate.state != krunner.BuildEnded || len(f.workers.written) != 1 {
+		t.Errorf("ended %d times, the build %s, written %v; want the accepted task written and the build ended", f.gate.ends, f.gate.state, f.workers.written)
 	}
 }
 
@@ -775,8 +786,9 @@ func TestAnEarlierRunsIDIsRefused(t *testing.T) {
 	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "new ID") {
 		t.Fatalf("an ID an earlier run used: %v", err)
 	}
-	if len(f.workers.done) != 0 || f.gate.drops != 0 {
-		t.Errorf("done %v, dropped %v after refusing", f.workers.done, f.gate.dropped)
+	// The earlier run's build is not this run's to end.
+	if len(f.workers.done) != 0 || f.gate.drops != 0 || f.gate.ends != 0 {
+		t.Errorf("done %v, dropped %v, ended %d times after refusing", f.workers.done, f.gate.dropped, f.gate.ends)
 	}
 }
 
@@ -848,16 +860,44 @@ func TestARetryAnotherClaimedIsWaitedFor(t *testing.T) {
 }
 
 // TestTheFirstBuildIsTriedAtMostThreeTimesInAll: the attempts another made
-// count: a build whose third attempt failed is not tried again.
+// count: a build whose third attempt failed is not tried again; the
+// Evaluation stops, and ends it, once, after its last attempt.
 func TestTheFirstBuildIsTriedAtMostThreeTimesInAll(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
 	f.gate.attempts, f.gate.release = 2, 0
-	// A failed build has taken the work up: letting go of it is not tried.
-	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "not released") || strings.Contains(err.Error(), "letting go") {
+	if _, err := f.e.Run(ctx, task); err == nil || !strings.Contains(err.Error(), "not released") || strings.Contains(err.Error(), "ending the first build") {
 		t.Fatalf("a build whose third attempt failed: %v", err)
 	}
-	if f.gate.attempts != maxBuilds {
-		t.Errorf("attempts %d, want %d: none beyond", f.gate.attempts, maxBuilds)
+	if f.gate.attempts != maxBuilds || f.gate.ends != 1 || f.gate.state != krunner.BuildEnded {
+		t.Errorf("attempts %d, ended %d times, the build %s; want %d attempts, then ended once", f.gate.attempts, f.gate.ends, f.gate.state, maxBuilds)
+	}
+	if lines := f.log.all(); lines[len(lines)-1] != "gate ended" {
+		t.Errorf("the build was not ended after its last attempt: %v", lines)
+	}
+}
+
+// TestAnEvaluationAnsweredLeavesItsBuildAlone: an Evaluation that goes on
+// to answer, its build released, does not end it.
+func TestAnEvaluationAnsweredLeavesItsBuildAlone(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if f.gate.ends != 0 {
+		t.Errorf("ended %d times", f.gate.ends)
+	}
+}
+
+// TestABuildBeingMadeIsNotEnded: the build found being made as the
+// Evaluation stops is left to whoever makes it, saying so.
+func TestABuildBeingMadeIsNotEnded(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.gate.running = 1000 // another builds it, longer than the run waits
+	waiting, cancel := context.WithTimeout(ctx, 2*buildPoll+buildPoll/2)
+	defer cancel()
+	_, err := f.e.Run(waiting, task)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, krunner.ErrBuilding) || f.gate.ends != 1 {
+		t.Errorf("stopped while another builds: %v, ended %d times", err, f.gate.ends)
 	}
 }
 
