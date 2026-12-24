@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,16 +47,22 @@ func knowledgeBase(t *testing.T) (string, runtime.Version) {
 
 // TestTheServiceServesTaskAgentsTheSemanticLayer: started as
 // knowledge-tools, the service serves the semantic layer of a knowledge
-// database at a version over MCP, counting the asks; it serves nothing
-// without each of its flags.
+// database at a version over MCP, counting the asks and those that read it,
+// and changes nothing of the database; it serves nothing without each of its
+// required flags, nor a database never made.
 func TestTheServiceServesTaskAgentsTheSemanticLayer(t *testing.T) {
 	db, v := knowledgeBase(t)
-	usage := filepath.Join(t.TempDir(), "asks")
+	before, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := t.TempDir()
+	usage, reads := filepath.Join(counts, "asks"), filepath.Join(counts, "reads")
 	args := []string{"-knowledge", db, "-version", fmt.Sprint(v), "-max-asks", "1", "-usage", usage}
 	toServer, toolsIn := io.Pipe()
 	toolsOut, fromServer := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- serveKnowledge(args, toServer, fromServer) }()
+	go func() { done <- serveKnowledge(append(args, "-reads", reads), toServer, fromServer) }()
 	answers := bufio.NewScanner(toolsOut)
 	ask := func(line string) string {
 		t.Helper()
@@ -81,6 +88,16 @@ func TestTheServiceServesTaskAgentsTheSemanticLayer(t *testing.T) {
 	toolsIn.Close()
 	if err := <-done; err != nil {
 		t.Errorf("serving ended, its input ended, with %v", err)
+	}
+	if n, _ := os.ReadFile(reads); string(n) != "1" {
+		t.Errorf("reads counted %q, want 1", n)
+	}
+	if after, _ := os.ReadFile(db); string(after) != string(before) {
+		t.Error("serving the knowledge database changed it")
+	}
+	never := append([]string{"-knowledge", filepath.Join(t.TempDir(), "none.db")}, args[2:]...)
+	if err := serveKnowledge(never, io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {
+		t.Error("served a database never made")
 	}
 	for i := 0; i < len(args); i += 2 {
 		without := append(append([]string{}, args[:i]...), args[i+2:]...)

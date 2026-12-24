@@ -23,7 +23,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 - `host kcp-tools -knowledge <知识库>`：语义面板助理的工具，见下文"语义面板助理"。
 - `host taskpack-tools -package <任务包目录> -grant <数据源,…> [-usage <文件>]`：一个任务的外部测试任务包（[entry/taskpack](../entry/)）。只授权 `-grant` 列出的数据源，只读，受任务包的计算配额约束；给了 `-usage` 时，查询次数记在这个文件里，工具服务重新启动后接着计数。
-- `host knowledge-tools -knowledge <知识库> -version <语义版本> -max-asks <次数> -usage <文件>`：Task Agents 问数用的语义层（[agents/taskagents](../agents/taskagents/)）。只读，固定在 `-version` 这个语义版本上读；一次决定最多问 `-max-asks` 次，次数记在 `-usage` 文件里，这次决定的成员启动的每个工具服务一起计数。四个参数都必填。
+- `host knowledge-tools -knowledge <知识库> -version <语义版本> -max-asks <次数> -usage <文件> [-reads <文件>]`：Task Agents 问数用的语义层（[agents/taskagents](../agents/taskagents/)）。知识库以只读方式打开：不建库、不迁移、拒绝写入，服务结束后数据库不变；没有现成的知识库就不启动。固定在 `-version` 这个语义版本上读；一次决定最多问 `-max-asks` 次，次数记在 `-usage` 文件里，这次决定的成员启动的每个工具服务一起计数，逐次加锁，同时问也不会超额；给了 `-reads` 时，成功读到语义层的次数另记在这个文件里。前四个参数必填。
 
 ## 数据目录
 

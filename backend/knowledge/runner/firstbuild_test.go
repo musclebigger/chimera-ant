@@ -59,7 +59,7 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	if b.Revision != kept.Revision+1 {
 		return fmt.Errorf("build %s revision %d: %w", b.Evaluation, b.Revision, ErrStaleBuild)
 	}
-	if ok && !slices.Equal(b.Tasks, kept.Tasks) {
+	if ok && !slices.Equal(b.Tasks, kept.Tasks) && !Dropping(kept, b) {
 		return fmt.Errorf("build %s: %w", b.Evaluation, ErrOtherTasks)
 	}
 	for _, other := range s.kept {
@@ -184,6 +184,44 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 		t.Errorf("another Evaluation's build: %+v, %v", other, err)
 	}
 }
+
+// TestADroppedTaskIsNotWaitedFor: a task of the first round Task Agents
+// dropped is waited for no longer, and the build starts once the rest's work
+// is kept; dropping it again, or one never dispatched, changes nothing; a
+// build that started refuses a task dropped; one left waiting for no task
+// never starts.
+func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{outcomes: []Outcome{{Version: "v4", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	s := &space{}
+	bs := &builds{version: "v4"}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1", "T2"})))
+	bs.accept("T1")
+	if b, err := g.Dropped(ctx, "E1", "T2"); err != nil || !slices.Equal(b.Tasks, []string{"T1"}) {
+		t.Fatalf("dropping T2: %+v, %v", b, err)
+	}
+	for _, task := range []string{"T2", "T9"} {
+		if b, err := g.Dropped(ctx, "E1", task); err != nil || !slices.Equal(b.Tasks, []string{"T1"}) {
+			t.Errorf("dropping %s, not waited for: %+v, %v", task, b, err)
+		}
+	}
+	b, err := g.Advance(ctx, "E1")
+	if err != nil || !b.Released() || len(s.scopes) != 1 {
+		t.Fatalf("with T2 dropped and T1's work kept: %+v, %v", b, err)
+	}
+	if _, err := g.Dropped(ctx, "E1", "T1"); !errors.Is(err, ErrNotWaiting) {
+		t.Errorf("dropping a task of a build that started: %v", err)
+	}
+
+	must(t, errOf(g.Dispatched(ctx, "E2", []string{"T5"})))
+	must(t, errOf(g.Dropped(ctx, "E2", "T5")))
+	if b, err := g.Advance(ctx, "E2"); err != nil || b.State != BuildWaiting || len(b.Problems) != 1 || len(s.scopes) != 1 {
+		t.Errorf("a build waiting for no task: %+v, %v, %d runs", b, err, len(s.scopes))
+	}
+}
+
+func errOf(_ Build, err error) error { return err }
 
 // TestAFirstBuildThatLeavesNoUsableLayerFails: a build whose run ends
 // without a usable layer, or is stopped by a failure, fails, saying why, and

@@ -936,3 +936,51 @@ func TestARequestsChangesAreFoundByIndex(t *testing.T) {
 		t.Errorf("found by %q; want the index on the request", plan)
 	}
 }
+
+// TestADatabaseOpenedToReadChangesNothing: a database opened read-only is
+// read as Open left it, and refuses every write; one Open never made is not
+// opened at all.
+func TestADatabaseOpenedToReadChangesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	if _, err := OpenReadOnly(path); err == nil {
+		t.Fatal("opened a database Open never made")
+	}
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(w)
+	ctx := context.Background()
+	field := production.Field{Source: "payments", Type: semantic.Database, Name: "merchant", Version: "v1"}
+	if err := rt.WriteWork(ctx, semantic.Caller{Role: semantic.RoleWorker, Name: "worker-1"}, "W1", "T1",
+		[]production.Candidate{{ID: "c1", Kind: semantic.Fact, Statement: "s", Fields: []production.Field{field}}},
+		production.Acceptance{Task: "T1", Worker: "worker-1", By: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro := runtime.New(r)
+	defer ro.Close()
+	if err := ro.View(ctx, func(rd runtime.Reader) error {
+		_, err := rd.Work("W1")
+		return err
+	}); err != nil {
+		t.Errorf("reading what Open left: %v", err)
+	}
+	err = ro.WriteWork(ctx, semantic.Caller{Role: semantic.RoleWorker, Name: "worker-1"}, "W2", "T2",
+		[]production.Candidate{{ID: "c1", Kind: semantic.Fact, Statement: "s", Fields: []production.Field{field}}},
+		production.Acceptance{Task: "T2", Worker: "worker-1", By: "lead"})
+	if err == nil {
+		t.Error("a database opened to read took a write")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("opening the database to read changed it")
+	}
+}

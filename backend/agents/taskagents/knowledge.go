@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,6 +30,9 @@ type Knowledge struct {
 	// Usage names, across every tool server the decision's members start.
 	MaxAsks int
 	Usage   string
+	// Reads, if set, counts the asks that read the semantic layer, as
+	// opposed to those that failed: an answer rests on what was read.
+	Reads string
 }
 
 // ErrAsksUsed is what an ask fails with once the decision made as many as it
@@ -51,6 +55,9 @@ func (k Knowledge) Server() *mcp.Server {
 		err := k.take()
 		if err == nil {
 			err = k.Runtime.At(ctx, k.Version, func(snap runtime.Snapshot) error { return read(snap, &b) })
+		}
+		if err == nil {
+			err = k.read()
 		}
 		if err != nil {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
@@ -93,34 +100,63 @@ func ServeKnowledge(ctx context.Context, k Knowledge, in io.ReadCloser, out io.W
 }
 
 // take counts one ask against the decision's, refusing it once they are all
-// made.
+// made. The asks of a decision are taken one at a time, whichever of its tool
+// servers takes them.
 func (k Knowledge) take() error {
-	used, err := asked(k.Usage)
-	if err != nil {
-		return err
-	}
-	if used >= k.MaxAsks {
-		return fmt.Errorf("%w（%d 次）：请根据已经问到的给出决定", ErrAsksUsed, k.MaxAsks)
-	}
-	part, err := os.CreateTemp(filepath.Dir(k.Usage), filepath.Base(k.Usage)+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := part.WriteString(strconv.Itoa(used + 1))
-	if err := errors.Join(werr, part.Close()); err != nil {
-		os.Remove(part.Name())
-		return err
-	}
-	if err := os.Rename(part.Name(), k.Usage); err != nil {
-		os.Remove(part.Name())
-		return err
-	}
-	return nil
+	return locked(k.Usage, func() error {
+		used, err := count(k.Usage)
+		if err != nil {
+			return err
+		}
+		if used >= k.MaxAsks {
+			return fmt.Errorf("%w（%d 次）：请根据已经问到的给出决定", ErrAsksUsed, k.MaxAsks)
+		}
+		return put(k.Usage, used+1)
+	})
 }
 
-// asked is how many asks the usage file at path counts: none, while there is
-// no such file or it is empty.
-func asked(path string) (int, error) {
+// read counts an ask that read the semantic layer, if reads are counted.
+func (k Knowledge) read() error {
+	if k.Reads == "" {
+		return nil
+	}
+	return locked(k.Usage, func() error {
+		n, err := count(k.Reads)
+		if err != nil {
+			return err
+		}
+		return put(k.Reads, n+1)
+	})
+}
+
+// lockWait is how long a count waits for another to be taken.
+const lockWait = 10 * time.Second
+
+// locked runs f holding the lock of the count at path, across processes: a
+// file made beside it, by one alone, and removed once f returns.
+func locked(path string, f func() error) error {
+	lock := path + ".lock"
+	for start := time.Now(); ; {
+		l, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			l.Close()
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if time.Since(start) > lockWait {
+			return fmt.Errorf("taskagents: the count %s stayed locked %s: %s may be left by a process stopped", path, lockWait, lock)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer os.Remove(lock)
+	return f()
+}
+
+// count is how many the file at path counts: none, while there is no such
+// file or it is empty.
+func count(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -128,15 +164,34 @@ func asked(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	count := strings.TrimSpace(string(data))
-	if count == "" {
+	c := strings.TrimSpace(string(data))
+	if c == "" {
 		return 0, nil
 	}
-	n, err := strconv.Atoi(count)
+	n, err := strconv.Atoi(c)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("taskagents: usage file %s holds %q, not a count of asks", path, data)
+		return 0, fmt.Errorf("taskagents: %s holds %q, not a count", path, data)
 	}
 	return n, nil
+}
+
+// put makes the file at path count n, through a file of its own that
+// replaces it only once written.
+func put(path string, n int) error {
+	part, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := part.WriteString(strconv.Itoa(n))
+	if err := errors.Join(werr, part.Close()); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	if err := os.Rename(part.Name(), path); err != nil {
+		os.Remove(part.Name())
+		return err
+	}
+	return nil
 }
 
 // within is s cut at maxAnswer, where a character begins, saying so.
@@ -293,7 +348,7 @@ func node(snap runtime.Snapshot, b *strings.Builder, id string) error {
 			if e.Location != "" {
 				fmt.Fprintf(b, "，位置 %s", e.Location)
 			}
-			fmt.Fprintf(b, "，来源版本 %s", e.SourceVersion)
+			fmt.Fprintf(b, "，来源版本 %s，%s", e.SourceVersion, validity(e.Validity))
 			if e.Quote != "" {
 				fmt.Fprintf(b, "，原文「%s」", e.Quote)
 			}
@@ -301,6 +356,17 @@ func node(snap runtime.Snapshot, b *strings.Builder, id string) error {
 		}
 	}
 	return nil
+}
+
+// validity says whether evidence still holds for what its source now is.
+func validity(v semantic.Validity) string {
+	switch v {
+	case semantic.Pending:
+		return "待复核（来源变了，还没核对它是否仍然成立）"
+	case semantic.Inapplicable:
+		return "已不成立（核对后，对来源现在的样子不再成立）"
+	}
+	return "有效"
 }
 
 func ids(nodes []*semantic.Node) []string {

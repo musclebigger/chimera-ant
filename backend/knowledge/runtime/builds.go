@@ -41,7 +41,9 @@ func (rt *Runtime) LoadBuild(ctx context.Context, evaluation string) (runner.Bui
 // runner.ErrStaleBuild. The first naming a task of another Evaluation's build
 // fails with an error that wraps runner.ErrTaskTaken: work is kept by task,
 // so the other's work would be taken for its own. A later one waits for the
-// tasks the first did, or fails with an error that wraps runner.ErrOtherTasks.
+// tasks the first did, or, while the build waits, for fewer of them, those
+// Task Agents dropped; other tasks fail with an error that wraps
+// runner.ErrOtherTasks.
 func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 	if b.Evaluation == "" {
 		return fmt.Errorf("%w: a build names its Evaluation", semantic.ErrInvalid)
@@ -60,7 +62,7 @@ func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 			return err
 		case b.Revision != k.Revision+1:
 			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, k.Revision, runner.ErrStaleBuild)
-		case !slices.Equal(b.Tasks, k.Tasks):
+		case !slices.Equal(b.Tasks, k.Tasks) && !runner.Dropping(*k, b):
 			return fmt.Errorf("runtime: build of %s waits for %v, not %v: %w", b.Evaluation, k.Tasks, b.Tasks, runner.ErrOtherTasks)
 		}
 		return tx.KeepBuild(b)

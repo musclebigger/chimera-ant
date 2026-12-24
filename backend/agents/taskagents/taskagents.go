@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"entry/taskpack"
@@ -80,6 +81,7 @@ type Report struct {
 // Gate is Knowledge Runner's gate of the first build (#9).
 type Gate interface {
 	Dispatched(ctx context.Context, evaluation string, tasks []string) (krunner.Build, error)
+	Dropped(ctx context.Context, evaluation, task string) (krunner.Build, error)
 	Advance(ctx context.Context, evaluation string) (krunner.Build, error)
 	Retry(ctx context.Context, evaluation string) (krunner.Build, error)
 }
@@ -142,10 +144,17 @@ func (e *Evaluation) Run(ctx context.Context, task Task) (Result, error) {
 		return Result{}, errors.New("taskagents: ID, Space.Entry, Workers, Knowledge, KnowledgeTool and Gate are required")
 	case e.MaxAsks <= 0 || e.Rounds <= 0:
 		return Result{}, errors.New("taskagents: MaxAsks and Rounds must be above 0")
+	case len(e.Space.Askers) == 0 || e.Space.Assembly.Harnesses == nil:
+		return Result{}, errors.New("taskagents: the space names no asker to ask of the semantic layer")
 	case task.Package.TaskType != e.TaskType:
 		return Result{}, fmt.Errorf("taskagents: the space is assembled for tasks of type %q, not %q", e.TaskType, task.Package.TaskType)
 	case len(task.Sources) == 0:
 		return Result{}, errors.New("taskagents: the task is granted no data source")
+	}
+	for _, asker := range e.Space.Askers {
+		if _, ok := e.Space.Assembly.Harnesses.Get(asker); !ok {
+			return Result{}, fmt.Errorf("taskagents: asker %q is no instance of the space", asker)
+		}
 	}
 	dir, err := os.MkdirTemp("", "taskagents-")
 	if err != nil {
@@ -188,20 +197,12 @@ type run struct {
 }
 
 // firstBuild has the gate build the semantic layer from the first round's
-// accepted work, and waits until it is released; a build that failed is tried
-// again, up to maxBuilds attempts in all.
+// accepted work, which it was told of as the round was dispatched, and waits
+// until it is released; a build that failed is tried again, up to maxBuilds
+// attempts in all.
 func (r *run) firstBuild(ctx context.Context) error {
-	var accepted []string
-	for _, t := range r.result.Tracks {
-		if t.State == Accepted {
-			accepted = append(accepted, t.Task)
-		}
-	}
-	if len(accepted) == 0 {
+	if !slices.ContainsFunc(r.result.Tracks, func(t Track) bool { return t.Round == 1 && t.State == Accepted }) {
 		return nil // nothing to build from: the second round asks of what is there
-	}
-	if _, err := r.e.Gate.Dispatched(ctx, r.e.ID, accepted); err != nil {
-		return fmt.Errorf("taskagents: first round: %w", err)
 	}
 	b, err := r.e.Gate.Advance(ctx, r.e.ID)
 	for attempt := 1; err == nil && b.State == krunner.BuildFailed && attempt < maxBuilds; attempt++ {
@@ -229,19 +230,28 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 	}
 	var (
 		tools map[string][]harness.Tool
-		usage string
+		reads string
 	)
 	if version != runtime.InitialVersion {
-		usage = filepath.Join(r.dir, fmt.Sprintf("asks-%d", r.round))
-		tool := r.e.KnowledgeTool(Knowledge{Version: version, MaxAsks: r.e.MaxAsks, Usage: usage})
+		usage := filepath.Join(r.dir, fmt.Sprintf("asks-%d", r.round))
+		reads = filepath.Join(r.dir, fmt.Sprintf("reads-%d", r.round))
+		tool := r.e.KnowledgeTool(Knowledge{Runtime: r.e.Knowledge, Version: version, MaxAsks: r.e.MaxAsks, Usage: usage, Reads: reads})
 		tools = map[string][]harness.Tool{}
 		for _, asker := range r.e.Space.Askers {
 			tools[asker] = []harness.Tool{tool}
 		}
 	}
-	s := situation{run: r, version: version, idle: idle, usage: usage}
+	s := situation{run: r, version: version, idle: idle, reads: reads}
+	// What was read counts for the attempt that read it: a fresh
+	// collaboration does not see what an earlier attempt's did.
+	fresh := func() error {
+		if reads == "" {
+			return nil
+		}
+		return os.Remove(reads)
+	}
 	var d decision
-	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, func(reply string) error {
+	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, fresh, func(reply string) error {
 		var err error
 		d, err = s.decision(reply)
 		return err
@@ -268,8 +278,8 @@ func (r *run) latest(ctx context.Context) (runtime.Version, error) {
 
 // turn has the space take a turn on input, the askers given tools, until its
 // reply holds a decision accept takes: told why one did not, it tries again,
-// up to maxAttempts.
-func (r *run) turn(ctx context.Context, name, input string, tools map[string][]harness.Tool, accept func(reply string) error) error {
+// up to maxAttempts. fresh, if set, is called before each attempt.
+func (r *run) turn(ctx context.Context, name, input string, tools map[string][]harness.Tool, fresh func() error, accept func(reply string) error) error {
 	a := r.e.Space.Assembly
 	if len(tools) > 0 {
 		merged := map[string][]harness.Tool{}
@@ -291,6 +301,11 @@ func (r *run) turn(ctx context.Context, name, input string, tools map[string][]h
 	}
 	prompt := input
 	for attempt := 1; ; attempt++ {
+		if fresh != nil {
+			if err := fresh(); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 		r.turns++
 		id := fmt.Sprintf("%s-%s-%d", r.e.ID, name, attempt)
 		reply, err := runner.Collaborate(ctx, u, id, r.e.Space.Entry, prompt, runner.Options{Concurrency: r.e.Space.Concurrency}, emit)
@@ -316,9 +331,20 @@ func (r *run) dispatch(ctx context.Context, tasks []dispatched) error {
 		wg     sync.WaitGroup
 		review sync.Mutex // the space reviews one report at a time
 		errs   = make([]error, len(tasks))
+		ids    = make([]string, len(tasks))
 	)
+	for i := range tasks {
+		ids[i] = fmt.Sprintf("%s-r%d-t%d", r.e.ID, r.round, i+1)
+	}
+	// The first round's tasks are the first build's, before any of their
+	// work is written: organizing beside the main line leaves them to it.
+	if r.round == 1 {
+		if _, err := r.e.Gate.Dispatched(ctx, r.e.ID, ids); err != nil {
+			return fmt.Errorf("taskagents: first round: %w", err)
+		}
+	}
 	for i, d := range tasks {
-		id := fmt.Sprintf("%s-r%d-t%d", r.e.ID, r.round, i+1)
+		id := ids[i]
 		r.track(Track{Task: id, Round: r.round, Subject: d.Subject, Scope: d.Scope, Measure: d.Measure, Brief: d.Brief, Sources: d.Sources, State: Dispatched})
 		wg.Add(1)
 		go func() {
@@ -341,9 +367,9 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 		}
 		rep.Task, a.Worker = a.Task, rep.Worker
 		r.update(a.Task, func(t *Track) { t.Worker, t.Summary = rep.Worker, rep.Summary })
-		// Work the Node Contract refuses is returned as it is, without the
-		// space: it could not be written.
-		v, err := r.check(rep)
+		// Work the Node Contract refuses, or that rests on data the task was
+		// not granted, is returned as it is, without the space.
+		v, err := r.check(a, rep)
 		if err == nil {
 			review.Lock()
 			v, err = r.review(ctx, a, rep)
@@ -361,6 +387,11 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 			r.update(a.Task, func(t *Track) { t.State, t.Reason = Accepted, v.Reason })
 			return nil
 		case drop:
+			if r.round == 1 {
+				if _, err := r.e.Gate.Dropped(ctx, r.e.ID, a.Task); err != nil {
+					return fmt.Errorf("taskagents: dropping task %s from the first build: %w", a.Task, err)
+				}
+			}
 			r.update(a.Task, func(t *Track) { t.State, t.Reason = Dropped, v.Reason })
 			return nil
 		}
@@ -369,20 +400,38 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 	}
 }
 
-// check returns a report its candidates the Node Contract refuses, saying
-// why, if it may still be returned; else it drops it.
-func (r *run) check(rep Report) (verdict, error) {
+// check returns a report its candidates the Node Contract refuses, or that
+// rests on data the assignment was not granted, saying why, if it may still
+// be returned; else it drops it.
+func (r *run) check(a Assignment, rep Report) (verdict, error) {
 	at := semantic.Stamp{By: semantic.Caller{Role: semantic.RoleWorker, Name: rep.Worker}}
 	acceptance := production.Acceptance{Task: rep.Task, Worker: rep.Worker, By: r.e.Space.Entry}
 	_, err := production.NewWork(rep.Task, rep.Task, rep.Candidates, acceptance, at)
 	if err == nil {
+		err = r.granted(a, rep)
+	}
+	if err == nil {
 		return verdict{}, nil
 	}
-	reason := "工作总结里的候选节点不符合 Node Contract：" + err.Error()
+	reason := "工作总结里的候选节点不能写入：" + err.Error()
 	if r.returns(rep.Task) >= maxReturns {
 		return verdict{Verdict: drop, Reason: reason}, errors.New(reason)
 	}
 	return verdict{Verdict: give, Reason: reason}, errors.New(reason)
+}
+
+// granted fails unless every field rep's candidates rest on is of a data
+// source the assignment was granted, or a document of the package.
+func (r *run) granted(a Assignment, rep Report) error {
+	for _, c := range rep.Candidates {
+		for _, f := range c.Fields {
+			isDocument := slices.ContainsFunc(r.task.Package.Documents, func(d taskpack.Document) bool { return d.Path == f.Source })
+			if !slices.Contains(a.Sources, f.Source) && !isDocument {
+				return fmt.Errorf("候选节点 %s 依据的 %s.%s 不在这道题的数据源（%s）或任务包的文档里", c.ID, f.Source, f.Name, strings.Join(a.Sources, "、"))
+			}
+		}
+	}
+	return nil
 }
 
 // review has the space accept, return or drop a report.
@@ -391,7 +440,7 @@ func (r *run) review(ctx context.Context, a Assignment, rep Report) (verdict, er
 	left := maxReturns - len(a.Returns)
 	var v verdict
 	name := fmt.Sprintf("r%d-%s-review%d", r.round, a.Task, len(a.Returns)+1)
-	err := r.turn(ctx, name, s.review(a, rep, left), nil, func(reply string) error {
+	err := r.turn(ctx, name, s.review(a, rep, left), nil, nil, func(reply string) error {
 		var err error
 		v, err = parseVerdict(reply, left)
 		return err

@@ -13,7 +13,7 @@ Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，
 | [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #3 #5 | #3 已实现 |
 | [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #3 #7 #10 #11 #13 #14 #18 | #3、#18、#11、#14 已实现（写入口、变更日志、版本、按版本一致读取、读取、追溯、影响识别、存储） |
 
-存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。
+存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。`sqlite.Open` 打开（没有就新建）数据库，建表、迁移、收编没记进变更日志的对象；`sqlite.OpenReadOnly` 只读打开一个 `Open` 建好的数据库，什么都不建、不迁移，拒绝一切写入，给只读的工具服务用（比如 Task Agents 问数的 `host knowledge-tools`）。
 
 ## 语义对象与存储（#3）
 
@@ -131,7 +131,7 @@ Semantic Change Log 记录语义层怎么变化，它本身不是语义知识：
 
 首次构建是 Evaluation 唯一一次让主线等语义组织的地方：第 1 轮实际派发的任务都验收、Work 都写入后，Knowledge Runner 运行首次构建；只有它留下可以问数的语义层，Task Agents 才能进入第 2 轮。之后的整理都是旁路（#10）。
 
-- **等哪些任务**：`Gate.Dispatched` 记下 Task Agents 确认的首轮实际派发的任务（没派发的 Worker 不算）；返工属于原任务，不重复计数。同一 Evaluation 再确认同一组任务不改变什么，确认另一组被拒（`ErrOtherTasks`）。Work 按任务写入，所以一个任务只属于一个 Evaluation 的首轮：确认别的 Evaluation 已确认过的任务被拒（`ErrTaskTaken`），否则别人的 Work 会被当成自己的。
+- **等哪些任务**：`Gate.Dispatched` 记下 Task Agents 确认的首轮实际派发的任务（没派发的 Worker 不算）；返工属于原任务，不重复计数。同一 Evaluation 再确认同一组任务不改变什么，确认另一组被拒（`ErrOtherTasks`）。Work 按任务写入，所以一个任务只属于一个 Evaluation 的首轮：确认别的 Evaluation 已确认过的任务被拒（`ErrTaskTaken`），否则别人的 Work 会被当成自己的。Task Agents 在派发首轮时、任何 Work 写入之前就确认，这样旁路整理不会领走这些任务的 Work，它们归首次构建。首轮里被 Task Agents 放弃的任务不会有 Work，用 `Gate.Dropped` 从等待的任务里拿掉（同一任务再拿一次、拿一个本来就不等的任务都不改变什么）；只有构建还在等待时才能拿，已经开始的构建拒绝（`ErrNotWaiting`）；任务全被拿掉的构建永远不会开始。Knowledge Runtime 保存构建时也照此核对：后来的修订只能等待同一组任务，或者在等待时少掉几个（`runner.Dropping`）。
 - **何时构建**：Task Agents 在任务验收后、以及要进入第 2 轮前调用 `Gate.Advance`。Knowledge Runtime 告诉它哪些任务还没有写入的 Work（`Unkept`，Work 只在验收后才能写入），都写入了就开始构建；没写完时返回 `waiting`，并说明在等哪些任务。
 - **只构建一次**：状态（`waiting`、`building`、`ready`、`failed`）按 Evaluation 存在 Knowledge Runtime 里，每次保存是下一个修订号（`SaveBuild` 按修订号比较后写入，不是下一个就拒绝）。重复通知、多方同时调用都只有一方把它从 `waiting` 改成 `building` 并运行；每次尝试是一个自己的 Semantic Run（`first-build/<Evaluation>/<第几次>`），沿用 Runner 的幂等：同一 Runner 里正在运行就不再启动，重启后发现停在运行中的，收尾为 `Abandoned`。和 Runner 一样，一个 Knowledge Runtime 只配一个 Runner，Gate 用的就是它；保存过的构建不能改它等的任务。
 - **放行条件**：Agent 结束不等于语义层可用。运行结束后由 Knowledge Runtime 判断（`Usable`）：这次运行提交过版本并留下 Diff，并且在它最后提交的那个版本上，有生效的概念、首轮每个候选都组织成了仍然有效的节点（节点本身有效，或归并链的终点有效；作废的不算）、有活跃的索引；引用完整性在每次提交时已经校验。满足才是 `ready`，放行的就是被判断的那个版本，之后别的运行补上的东西不算进去；资源用完的运行也按这些条件判断。首次构建交给语义空间的候选以「Work/候选」命名，两段各自按路径段转义（`CandidateObject`），ID 里带斜杠也不会混淆。

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -59,16 +60,20 @@ func block(reply string, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("<decision> 块里不是要求的 JSON：%w", err)
 	}
+	var more json.RawMessage
+	if err := dec.Decode(&more); err != io.EOF {
+		return errors.New("<decision> 块里只能有一个 JSON 对象，后面不能再有别的内容")
+	}
 	return nil
 }
 
 // situation is what the space is told, in a round: the version of the
-// semantic layer it may ask of, and the file its asks are counted in, if the
-// layer is not empty; and how many Workers are idle.
+// semantic layer it may ask of, and the file its reads of it are counted in,
+// if the layer is not empty; and how many Workers are idle.
 type situation struct {
 	run     *run
 	version runtime.Version
-	usage   string
+	reads   string
 	idle    int
 }
 
@@ -92,13 +97,13 @@ func (s situation) decision(reply string) (decision, error) {
 	}
 	// An answer rests on the semantic layer, where it holds anything: the
 	// Workers' reports are for accepting their work, not for answering.
-	if d.Answer != "" && s.usage != "" {
-		n, err := asked(s.usage)
+	if d.Answer != "" && s.reads != "" {
+		n, err := count(s.reads)
 		if err != nil {
 			return decision{}, err
 		}
 		if n == 0 {
-			return decision{}, fmt.Errorf("语义层里有知识（语义版本 %d），回答之前要先用 semantic_overview、semantic_find、semantic_node 问它：答案以语义层里的知识为依据", s.version)
+			return decision{}, fmt.Errorf("语义层里有知识（语义版本 %d），回答之前要先用 semantic_overview、semantic_find、semantic_node 问它，并且问到东西：答案以这一次读到的语义层里的知识为依据", s.version)
 		}
 	}
 	for i, t := range d.Dispatch {
@@ -232,16 +237,13 @@ func (s situation) task(b *strings.Builder) {
 
 // tracks writes the records of the tasks dispatched: what each covers and
 // where it stands, not what its Worker found, which is asked of the semantic
-// layer once organized.
+// layer once organized; nor why it was returned, which may quote it.
 func tracks(b *strings.Builder, ts []Track) {
 	if len(ts) == 0 {
 		return
 	}
 	b.WriteString("\n## 任务追踪\n")
 	for _, t := range ts {
-		fmt.Fprintf(b, "- %s（第 %d 轮，%s）主体：%s；范围：%s；口径：%s；要查什么：%s\n", t.Task, t.Round, t.State, t.Subject, t.Scope, t.Measure, t.Brief)
-		for i, why := range t.Returns {
-			fmt.Fprintf(b, "  第 %d 次退回：%s\n", i+1, why)
-		}
+		fmt.Fprintf(b, "- %s（第 %d 轮，%s，退回 %d 次）主体：%s；范围：%s；口径：%s；要查什么：%s\n", t.Task, t.Round, t.State, len(t.Returns), t.Subject, t.Scope, t.Measure, t.Brief)
 	}
 }

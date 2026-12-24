@@ -66,7 +66,8 @@ type Builds interface {
 	LoadBuild(ctx context.Context, evaluation string) (Build, bool, error)
 	// SaveBuild keeps b if it is the next revision of the build kept, or
 	// the first of one never kept; otherwise it fails with an error that
-	// wraps ErrStaleBuild. The first of one never kept naming a task of
+	// wraps ErrStaleBuild. A later revision waits for the tasks the first
+	// did, or, Dropping them, fewer. The first of one never kept naming a task of
 	// another Evaluation's build fails with an error that wraps ErrTaskTaken.
 	SaveBuild(ctx context.Context, b Build) error
 	// Unkept returns those of the tasks no accepted work of which is kept.
@@ -87,6 +88,10 @@ var ErrStaleBuild = errors.New("runner: the build was changed meanwhile")
 // ErrOtherTasks is wrapped by the error of confirming, for a first round
 // confirmed already, other tasks.
 var ErrOtherTasks = errors.New("runner: the first round was confirmed with other tasks")
+
+// ErrNotWaiting is wrapped by the error of dropping a task of a first round
+// whose build no longer waits for it.
+var ErrNotWaiting = errors.New("runner: the first build waits for its first round no longer")
 
 // ErrTaskTaken is wrapped by the error of confirming, for a first round,
 // a task another Evaluation's first round dispatched: work is kept by task,
@@ -138,6 +143,37 @@ func (g *Gate) Dispatched(ctx context.Context, evaluation string, tasks []string
 	}
 }
 
+// Dropped takes task out of the first round the Evaluation's build waits for:
+// Task Agents ended it without accepting its work, so none of it will be
+// kept. Dropping a task the build does not wait for, or again, changes
+// nothing; once the build started, a task of it is refused with an error that
+// wraps ErrNotWaiting. A build left waiting for no task never starts.
+func (g *Gate) Dropped(ctx context.Context, evaluation, task string) (Build, error) {
+	for {
+		b, err := g.load(ctx, evaluation)
+		switch {
+		case err != nil:
+			return Build{}, err
+		case !slices.Contains(b.Tasks, task):
+			return b, nil
+		case b.State != BuildWaiting:
+			return b, fmt.Errorf("%w: %s's first build is %s", ErrNotWaiting, evaluation, b.State)
+		}
+		b.Tasks = slices.DeleteFunc(slices.Clone(b.Tasks), func(t string) bool { return t == task })
+		if err := g.keep(ctx, &b); !errors.Is(err, ErrStaleBuild) {
+			return b, err
+		}
+	}
+}
+
+// Dropping reports whether b is kept build k with tasks of its first round
+// dropped: both waiting, b waiting for some of k's tasks and no other. Builds
+// keep such a revision as they keep one waiting for the same tasks.
+func Dropping(k, b Build) bool {
+	return k.State == BuildWaiting && b.State == BuildWaiting && len(b.Tasks) < len(k.Tasks) &&
+		!slices.ContainsFunc(b.Tasks, func(t string) bool { return !slices.Contains(k.Tasks, t) })
+}
+
 // Advance takes the Evaluation's first build as far as it goes now, and
 // returns where it stands; Task Agents call it as tasks are accepted, and
 // whenever they would go on to the second round. Waiting, it starts the build
@@ -155,6 +191,10 @@ func (g *Gate) Advance(ctx context.Context, evaluation string) (Build, error) {
 		case BuildRunning:
 			return g.takeUp(ctx, b)
 		case BuildWaiting:
+			if len(b.Tasks) == 0 {
+				b.Problems = []string{"every task of the first round was dropped: there is nothing to build from"}
+				return b, nil
+			}
 			unkept, err := g.unkept(ctx, b.Tasks)
 			if err != nil {
 				return b, err

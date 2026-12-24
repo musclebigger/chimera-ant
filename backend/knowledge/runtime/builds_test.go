@@ -125,7 +125,8 @@ func TestACandidateIsNamedApartFromEveryOther(t *testing.T) {
 // TestATaskIsOfOneFirstRound: a task the first round of one Evaluation
 // dispatched is of no other's: work is kept by task, so another's build would
 // take it for its own. A build waits for the tasks it was first kept with,
-// revision after revision.
+// revision after revision, or, while it waits, for fewer, those dropped;
+// dropped, a task may be another's.
 func TestATaskIsOfOneFirstRound(t *testing.T) {
 	rt := fixture(t)
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildWaiting, Revision: 1}))
@@ -136,5 +137,23 @@ func TestATaskIsOfOneFirstRound(t *testing.T) {
 	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E1", Tasks: []string{"T1", "T2"}, State: runner.BuildRunning, Revision: 2}))
 	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E2", Tasks: []string{"T2", "T3"}, State: runner.BuildRunning, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
 		t.Errorf("E2's build taking T2, E1's, in a later revision: %v", err)
+	}
+
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4", "T5"}, State: runner.BuildWaiting, Revision: 1}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4", "T6"}, State: runner.BuildWaiting, Revision: 2}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("E3 trading T5 for T6: %v", err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildWaiting, Revision: 2}))
+	if err := rt.View(ctx, func(r runtime.Reader) error {
+		if other, err := r.BuildFor("T5"); !runtime.IsNotFound(err) {
+			t.Errorf("T5, dropped, still a build's: %s, %v", other, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	must(t, rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: []string{"T4"}, State: runner.BuildRunning, Revision: 3}))
+	if err := rt.SaveBuild(ctx, runner.Build{Evaluation: "E3", Tasks: nil, State: runner.BuildRunning, Revision: 4}); !errors.Is(err, runner.ErrOtherTasks) {
+		t.Errorf("dropping a task of a build that started: %v", err)
 	}
 }

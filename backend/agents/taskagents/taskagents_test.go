@@ -2,6 +2,7 @@ package taskagents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -69,10 +70,11 @@ func (a *agent) Run(_ context.Context, req harness.Request) (harness.Response, e
 	}
 	a.log.add("space %s", kind)
 	for _, tool := range req.Tools {
-		// As the tool would count an ask: Args are the version and the
-		// usage file (see newFixture).
+		// As the tool would count an ask that read: Args are the version,
+		// the usage file and the reads file (see newFixture).
 		if tool.Name == "knowledge" && a.asks != nil && a.asks(turn) {
-			if err := (Knowledge{MaxAsks: 100, Usage: tool.Args[1]}).take(); err != nil {
+			k := Knowledge{MaxAsks: 100, Usage: tool.Args[1], Reads: tool.Args[2]}
+			if err := errors.Join(k.take(), k.read()); err != nil {
 				return harness.Response{}, err
 			}
 		}
@@ -122,8 +124,15 @@ func (w *workers) Write(_ context.Context, r Report, acc production.Acceptance) 
 type gate struct {
 	log        *log
 	dispatched []string
+	dropped    []string
 	release    int
 	attempts   int
+}
+
+func (g *gate) Dropped(_ context.Context, evaluation, task string) (krunner.Build, error) {
+	g.dropped = append(g.dropped, task)
+	g.log.add("gate dropped %s", task)
+	return krunner.Build{Evaluation: evaluation, State: krunner.BuildWaiting}, nil
 }
 
 func (g *gate) Dispatched(_ context.Context, evaluation string, tasks []string) (krunner.Build, error) {
@@ -213,7 +222,10 @@ func newFixture(t *testing.T, reply func(input string, turn int) string) *fixtur
 		Knowledge: rt,
 		KnowledgeTool: func(k Knowledge) harness.Tool {
 			f.asked = append(f.asked, k)
-			return harness.Tool{Name: "knowledge", Command: "knowledge-tools", Args: []string{fmt.Sprint(k.Version), k.Usage}}
+			if k.Runtime == nil {
+				t.Error("the knowledge tool was not given the runtime to serve")
+			}
+			return harness.Tool{Name: "knowledge", Command: "knowledge-tools", Args: []string{fmt.Sprint(k.Version), k.Usage, k.Reads}}
 		},
 		Gate:   f.gate,
 		Rounds: 3,
@@ -284,13 +296,41 @@ func TestWhatIsKnownIsAnsweredWithoutDispatching(t *testing.T) {
 	}
 }
 
+// TestAnyStyleOfCollaborationWorks: Task Agents do not depend on how the
+// space collaborates: the factory builds it, its entry starts the turn and
+// answers it. The same Evaluation, dispatching, reviewing and answering from
+// the semantic layer, runs on every style; a style added to collaboration
+// takes a line here.
+func TestAnyStyleOfCollaborationWorks(t *testing.T) {
+	for name, style := range map[string]collaboration.Style{
+		"messages (a supervisor)": collaboration.Messages,
+		"group chat":              collaboration.GroupChat,
+		"bus":                     collaboration.Bus,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+			f.e.Space.Assembly.Style = style
+			f.agent.asks = func(int) bool { return true }
+			populate(t, f.e.Knowledge)
+			res, err := f.e.Run(ctx, task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Answer != "NL" || res.Rounds != 2 || len(f.workers.written) != 1 {
+				t.Errorf("result %+v, written %v", res, f.workers.written)
+			}
+		})
+	}
+}
+
 // TestAnAnswerRestsOnTheSemanticLayer: where the semantic layer holds
 // anything, an answer the decision made without asking of it is refused,
 // saying so; once asked, it is taken. The tracks the space is told say what
 // each task covers, not what its Worker found.
 func TestAnAnswerRestsOnTheSemanticLayer(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
-	// It asks nothing until told it must.
+	// It asks nothing until told it must; once told, it does, in the attempt
+	// that answers.
 	f.agent.asks = func(turn int) bool { return strings.Contains(f.agent.inputs[turn], "回答之前要先用") }
 	populate(t, f.e.Knowledge)
 	res, err := f.e.Run(ctx, task)
@@ -305,6 +345,23 @@ func TestAnAnswerRestsOnTheSemanticLayer(t *testing.T) {
 		if strings.Contains(input, "## 现在") && strings.Contains(input, "counted by issuing_country") {
 			t.Errorf("a decision was told what a Worker found:\n%s", input)
 		}
+	}
+}
+
+// TestWhatWasReadCountsForTheAttemptThatReadIt: an attempt that read the
+// semantic layer but gave no decision that holds leaves nothing read to the
+// next: answering without asking again, that is refused.
+func TestWhatWasReadCountsForTheAttemptThatReadIt(t *testing.T) {
+	replies := []string{"thinking, no decision yet", answer, answer}
+	f := newFixture(t, func(_ string, turn int) string { return replies[min(turn, len(replies)-1)] })
+	// It asks in the first attempt alone, then in the third, once told.
+	f.agent.asks = func(turn int) bool { return turn != 1 }
+	populate(t, f.e.Knowledge)
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.agent.inputs) != 3 || !strings.Contains(f.agent.inputs[2], "回答之前要先用") {
+		t.Errorf("an answer resting on an earlier attempt's reads was taken: %d turns", len(f.agent.inputs))
 	}
 }
 
@@ -333,11 +390,11 @@ func TestNoMoreTasksAreDispatchedThanWorkersAreIdle(t *testing.T) {
 	}
 }
 
-// TestTheSecondRoundWaitsForTheFirstBuild: once the first round's tasks are
-// all accepted and written, the gate is told them and builds; only once the
-// build is released does the space decide the second round. A build that
-// failed is tried again; one not released in three attempts stops the
-// Evaluation.
+// TestTheSecondRoundWaitsForTheFirstBuild: the gate is told the first
+// round's tasks as they are dispatched, before any of their work is written;
+// once they are all accepted and written, it builds, and only once the build
+// is released does the space decide the second round. A build that failed is
+// tried again; one not released in three attempts stops the Evaluation.
 func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
 	if _, err := f.e.Run(ctx, task); err != nil {
@@ -348,9 +405,13 @@ func TestTheSecondRoundWaitsForTheFirstBuild(t *testing.T) {
 	if advance < 0 || lines[len(lines)-1] != "space decide" || slices.Index(lines[advance:], "space decide") != len(lines[advance:])-1 {
 		t.Errorf("the second round did not wait for the build: %v", lines)
 	}
+	told := slices.Index(lines, "gate dispatched eval-1-r1-t1,eval-1-r1-t2")
+	if told < 0 || slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "do ") }) < told {
+		t.Errorf("the gate was not told the first round's tasks before they were done: %v", lines)
+	}
 	for _, task := range f.gate.dispatched {
 		if !slices.Contains(lines[:advance], "write "+task) {
-			t.Errorf("the gate was told %s before its work was written: %v", task, lines)
+			t.Errorf("the build started before %s's work was written: %v", task, lines)
 		}
 	}
 	if len(f.gate.dispatched) != 2 {
@@ -412,6 +473,9 @@ func TestEachReportIsReviewedAlone(t *testing.T) {
 			t.Errorf("accepted by %q, not the space's entry", w.By)
 		}
 	}
+	if last := f.agent.inputs[len(f.agent.inputs)-1]; strings.Contains(last, "count 2023 only") {
+		t.Errorf("a later decision was told why a task was returned, which may quote its findings:\n%s", last)
+	}
 	byTask := map[string]Track{}
 	for _, tr := range res.Tracks {
 		byTask[tr.Task] = tr
@@ -449,8 +513,8 @@ func TestATaskIsReturnedAtMostTwice(t *testing.T) {
 	if last := f.agent.inputs[len(f.agent.inputs)-2]; !strings.Contains(last, "已经退回了 2 次，不能再退回") {
 		t.Errorf("the refused return was not told:\n%s", last)
 	}
-	if len(f.gate.dispatched) != 0 {
-		t.Errorf("the gate was told %v, with nothing accepted", f.gate.dispatched)
+	if !slices.Equal(f.gate.dropped, []string{"eval-1-r1-t1"}) || slices.Contains(f.log.all(), "gate advance") {
+		t.Errorf("the gate was told dropped %v; nothing accepted, yet advanced: %v", f.gate.dropped, f.log.all())
 	}
 }
 
@@ -471,7 +535,7 @@ func TestWorkTheNodeContractRefusesIsReturnedAsItIs(t *testing.T) {
 	if _, err := f.e.Run(ctx, task); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.workers.done) != 2 || !strings.Contains(strings.Join(f.workers.done[1].Returns, ""), "Node Contract") {
+	if len(f.workers.done) != 2 || !strings.Contains(strings.Join(f.workers.done[1].Returns, ""), "rests on no field") {
 		t.Errorf("done: %+v", f.workers.done)
 	}
 	if n := strings.Count(strings.Join(f.log.all(), "\n"), "space review"); n != 1 {
@@ -524,6 +588,49 @@ func TestMemoryIsInheritedOnlyWhenGiven(t *testing.T) {
 	}
 }
 
+// TestWorkOnDataNotGrantedIsReturnedAsItIs: a report whose candidates rest
+// on a data source the task was not granted is returned, saying why, without
+// the space reviewing it; a document of the package may be rested on.
+func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
+	f := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchOne, answer))
+	f.e.Rounds = 2
+	task := task
+	task.Package.Documents = []taskpack.Document{{Path: "context/manual.md", Description: "the manual"}}
+	first := true
+	f.workers.report = func(a Assignment) Report {
+		r := goodReport(a)
+		field := production.Field{Source: "context/manual.md", Type: semantic.Document, Name: "fraud", Locator: "section 7", Version: "v1"}
+		if first {
+			first = false
+			field = production.Field{Source: "fees", Type: semantic.Database, Name: "rate", Version: "v1"}
+		}
+		r.Candidates[0].Fields = append(r.Candidates[0].Fields, field)
+		return r
+	}
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.workers.done) != 2 || !strings.Contains(strings.Join(f.workers.done[1].Returns, ""), "fees.rate") {
+		t.Errorf("done: %+v", f.workers.done)
+	}
+	if len(f.workers.written) != 1 {
+		t.Errorf("written %v", f.workers.written)
+	}
+}
+
+// TestADecisionIsOneObject: a <decision> block holding more than one object
+// is refused, saying so, and the space decides again.
+func TestADecisionIsOneObject(t *testing.T) {
+	f := newFixture(t, reviewing(nil, `<decision>{"answer": "NL", "basis": "b"} {"answer": "BE", "basis": "b"}</decision>`, answer))
+	res, err := f.e.Run(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.agent.inputs[1], "只能有一个 JSON 对象") || res.Answer != "NL" {
+		t.Errorf("result %+v; the second input:\n%s", res, f.agent.inputs[1])
+	}
+}
+
 func TestARunNeedsItsParameters(t *testing.T) {
 	f := newFixture(t, reviewing(nil, answer))
 	f.e.Gate = nil
@@ -534,5 +641,12 @@ func TestARunNeedsItsParameters(t *testing.T) {
 	f.e.MaxAsks = 0
 	if _, err := f.e.Run(ctx, task); err == nil {
 		t.Error("ran with no asks")
+	}
+	for _, askers := range [][]string{nil, {"nobody"}} {
+		f = newFixture(t, reviewing(nil, answer))
+		f.e.Space.Askers = askers
+		if _, err := f.e.Run(ctx, task); err == nil {
+			t.Errorf("ran with askers %v", askers)
+		}
 	}
 }

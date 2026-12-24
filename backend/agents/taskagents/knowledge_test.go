@@ -7,6 +7,8 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,6 +52,11 @@ func populate(t *testing.T, rt *runtime.Runtime) runtime.Version {
 
 func submit(t *testing.T, rt *runtime.Runtime, reason string, ops ...semantic.Op) runtime.Version {
 	t.Helper()
+	return submitAs(t, rt, organizer, reason, ops...)
+}
+
+func submitAs(t *testing.T, rt *runtime.Runtime, caller semantic.Caller, reason string, ops ...semantic.Op) runtime.Version {
+	t.Helper()
 	var base runtime.Version
 	if err := rt.View(ctx, func(r runtime.Reader) (err error) {
 		base, err = r.Version()
@@ -57,7 +64,7 @@ func submit(t *testing.T, rt *runtime.Runtime, reason string, ops ...semantic.Op
 	}); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := rt.Submit(ctx, organizer, runtime.ChangeRequest{Run: "R1", Key: reason, Base: base, Reason: reason, Ops: ops})
+	receipt, err := rt.Submit(ctx, caller, runtime.ChangeRequest{Run: "R1", Key: reason, Base: base, Reason: reason, Ops: ops})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +116,9 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	rt := f.e.Knowledge
 	v := populate(t, rt)
 	submit(t, rt, "later", semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "committed later, NL", Sources: []semantic.Source{{Work: "W1", Candidate: "c3"}}})
-	s := serveKnowledge(t, Knowledge{Runtime: rt, Version: v, MaxAsks: 10, Usage: filepath.Join(t.TempDir(), "asks")})
+	dir := t.TempDir()
+	k := Knowledge{Runtime: rt, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks"), Reads: filepath.Join(dir, "reads")}
+	s := serveKnowledge(t, k)
 
 	tools, err := s.ListTools(context.Background(), nil)
 	if err != nil || len(tools.Tools) != 3 {
@@ -146,13 +155,28 @@ func TestTheSemanticLayerIsAskedAtItsVersion(t *testing.T) {
 	}
 	n1, _ := ask(t, s, "semantic_node", map[string]any{"id": "N1"})
 	for _, w := range []string{"N1 [fact] NL issues 29622 transactions, the most", "（概念 C-volume）", "归并进来的：N2", "关系 R1 RT-about：N1 → N3（另一端：issuing country NL）",
-		"证据 E1（supports）：payments.issuing_country，来源版本 sha256:ab，原文「NL 29622」"} {
+		"证据 E1（supports）：payments.issuing_country，来源版本 sha256:ab，有效，原文「NL 29622」"} {
 		if !strings.Contains(n1, w) {
 			t.Errorf("node N1 lacks %q:\n%s", w, n1)
 		}
 	}
 	if got, isErr := ask(t, s, "semantic_node", map[string]any{"id": "N9"}); !isErr {
 		t.Errorf("a node committed after the version: %s", got)
+	}
+	// Five asks, four of them read: the one of N9 failed.
+	if used, _ := count(k.Usage); used != 5 {
+		t.Errorf("asks counted %d, want 5", used)
+	}
+	if reads, _ := count(k.Reads); reads != 4 {
+		t.Errorf("reads counted %d, want 4", reads)
+	}
+
+	// The source changed since: the evidence waits to be checked again.
+	later := submitAs(t, rt, semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}, "the source changed",
+		semantic.UpdateSource{Source: "payments", Version: "sha256:cd", Historical: true, Change: semantic.Restructured, Fields: []string{"issuing_country"}})
+	k.Version = later
+	if got, _ := ask(t, serveKnowledge(t, k), "semantic_node", map[string]any{"id": "N1"}); !strings.Contains(got, "证据 E1（supports）：payments.issuing_country，来源版本 sha256:ab，待复核") {
+		t.Errorf("evidence pending told as valid:\n%s", got)
 	}
 }
 
@@ -172,5 +196,26 @@ func TestADecisionAsksNoMoreThanItMay(t *testing.T) {
 	got, isErr := ask(t, second, "semantic_find", map[string]any{"q": "NL"})
 	if !isErr || !strings.Contains(got, "请根据已经问到的给出决定") {
 		t.Errorf("an ask past the most: %s", got)
+	}
+
+	// Asks made at once are taken one at a time: of twenty, one ask left
+	// is taken once.
+	k.Usage, k.MaxAsks = filepath.Join(t.TempDir(), "asks"), 1
+	var (
+		wg    sync.WaitGroup
+		taken atomic.Int32
+	)
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if k.take() == nil {
+				taken.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if taken.Load() != 1 {
+		t.Errorf("%d asks taken at once of one left", taken.Load())
 	}
 }
