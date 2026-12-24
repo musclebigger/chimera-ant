@@ -60,6 +60,29 @@ func TestADownloadWritesNoFileButItsOwn(t *testing.T) {
 	}
 }
 
+// TestAFileIsDownloadedWhateverItsName: the file a download goes through is
+// named as briefly whatever the file's name, so that a file of a name as long
+// as a file system allows is downloaded too.
+func TestAFileIsDownloadedWhateverItsName(t *testing.T) {
+	contents := files(3)
+	long := "context/" + strings.Repeat("n", 230) + ".md"
+	contents[long] = "a document of a long name"
+	urls := served(t, contents)
+	m := manifest(contents, func(m map[string]any) {
+		m["files"] = append(m["files"].([]any), fileEntry(long, contents[long]))
+		urls(m)
+	})
+	dir := t.TempDir()
+	data, _ := json.Marshal(m)
+	write(t, dir, "package.json", string(data))
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskpack.Verify(dir); err != nil {
+		t.Errorf("after the download: %v", err)
+	}
+}
+
 // TestAPackagesFilesAreInItsDirectory: a package's files are read and
 // written in its directory alone: a directory of it that is a link to
 // elsewhere is not followed, to download into, to read data or documents

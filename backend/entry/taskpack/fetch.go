@@ -114,7 +114,7 @@ func download(ctx context.Context, client *http.Client, root *os.Root, f File) e
 	if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
 		return err
 	}
-	part := path.Join(dir, "."+path.Base(f.Path)+"."+rand.Text()+".part")
+	part := path.Join(dir, "."+rand.Text()+".part") // as long as any name, whatever f's is
 	out, err := root.OpenFile(filepath.FromSlash(part), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err

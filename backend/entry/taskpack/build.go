@@ -2,6 +2,7 @@ package taskpack
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
@@ -65,9 +66,13 @@ func databaseFile(source, fingerprint string) string {
 // and one still reading an older database reads on. A source's older
 // databases are removed, those still open where they can be. They are made
 // from the data, so they are not kept in the repository either.
+//
+// SQLite opens a database by its path, not through root, so the directory is
+// checked to be the package's own, not a link to elsewhere; and should it be
+// made one meanwhile, nothing is made or removed outside the package: files
+// are made, named and removed through root, and SQLite only reads, or writes
+// into a file made through root, by a name no one knows before.
 func build(root *os.Root, dir string, p Package, sources []string) (map[string]string, error) {
-	// SQLite opens a database by its path, not through root: the directory
-	// it is in is one of the package's own, not a link to elsewhere.
 	if err := root.Mkdir(databases, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
@@ -79,7 +84,7 @@ func build(root *os.Root, dir string, p Package, sources []string) (map[string]s
 		if !slices.Contains(sources, s.Name) {
 			continue
 		}
-		path, err := buildSource(root, filepath.Join(dir, databases), p, s)
+		path, err := buildSource(root, dir, p, s)
 		if err != nil {
 			return nil, err
 		}
@@ -88,37 +93,43 @@ func build(root *os.Root, dir string, p Package, sources []string) (map[string]s
 	return out, nil
 }
 
-// buildSource builds source s's database in the directory at dir, reading
-// its data from root.
+// buildSource builds source s's database in the databases' directory of the
+// package in dir, opened as root.
 func buildSource(root *os.Root, dir string, p Package, s Source) (string, error) {
 	want := p.fingerprint(s)
-	target := filepath.Join(dir, databaseFile(s.Name, want))
+	name := databaseFile(s.Name, want)
+	target := filepath.Join(dir, databases, name)
 	if have, err := fingerprintOf(target); err == nil && have == want {
 		return target, nil
 	}
-	part, err := os.CreateTemp(dir, ".*.part")
+	part := filepath.Join(databases, "."+rand.Text()+".part")
+	f, err := root.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return "", err
 	}
-	part.Close()
-	if err := fill(part.Name(), root, p.file(s.Path), s, want); err != nil {
-		os.Remove(part.Name())
+	f.Close()
+	if err := fill(filepath.Join(dir, part), root, p.file(s.Path), s, want); err != nil {
+		root.Remove(part)
 		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 	}
-	if err := os.Rename(part.Name(), target); err != nil {
-		os.Remove(part.Name())
+	if err := root.Rename(part, filepath.Join(databases, name)); err != nil {
+		root.Remove(part)
 		// Another task built it meanwhile, and has it open.
 		if have, ferr := fingerprintOf(target); ferr != nil || have != want {
 			return "", err
 		}
 	}
-	// Matched by name alone: the directory's path may hold what a pattern
-	// would read as its own. It holds no file of the package.
-	entries, _ := os.ReadDir(dir)
+	d, err := root.Open(databases)
+	if err != nil {
+		return "", err
+	}
+	entries, _ := d.ReadDir(-1)
+	d.Close()
+	// The directory holds no file of the package.
 	pattern := databaseFile(s.Name, strings.Repeat("?", 16))
 	for _, e := range entries {
-		if ok, _ := filepath.Match(pattern, e.Name()); ok && e.Name() != filepath.Base(target) {
-			os.Remove(filepath.Join(dir, e.Name())) // in use by a task still reading it, it stays
+		if ok, _ := filepath.Match(pattern, e.Name()); ok && e.Name() != name {
+			root.Remove(filepath.Join(databases, e.Name())) // in use by a task still reading it, it stays
 		}
 	}
 	return target, nil
@@ -126,9 +137,10 @@ func buildSource(root *os.Root, dir string, p Package, s Source) (string, error)
 
 // fill loads data source s, in file f of root, into a table of its name in
 // the empty database at path, refusing it unless it has the rows the manifest
-// says, and records fingerprint in it.
+// says, and records fingerprint in it. The database is there already: it is
+// not made where there is none.
 func fill(path string, root *os.Root, f File, s Source, fingerprint string) error {
-	db, err := sql.Open("sqlite", databaseURI(path, "rwc"))
+	db, err := sql.Open("sqlite", databaseURI(path, "rw"))
 	if err != nil {
 		return err
 	}
@@ -162,8 +174,8 @@ func fingerprintOf(path string) (string, error) {
 	return f, err
 }
 
-// databaseURI is the URI that opens the database at path in mode (ro, or rwc
-// to create it), whatever the path holds: a plain path SQLite would cut at
+// databaseURI is the URI that opens the database at path in mode, ro or rw,
+// whatever the path holds: a plain path SQLite would cut at
 // its first ?.
 func databaseURI(path, mode string) string {
 	abs, err := filepath.Abs(path)
