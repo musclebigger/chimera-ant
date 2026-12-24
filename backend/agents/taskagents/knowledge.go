@@ -112,12 +112,14 @@ var handBack = map[semantic.UnresolvedKind]string{
 
 // handedBack are the open items of snap of the kinds handed back: the way the
 // Semantic Agents ask for work they cannot do themselves, facts coming only
-// from Work accepted. An index leaving items open stays live.
+// from Work accepted. A conflict with a rule is a person's to judge, not one
+// more data settles: it is not handed back. An index leaving items open
+// stays live.
 func handedBack(snap runtime.Snapshot) ([]*semantic.Unresolved, error) {
 	open, err := snap.OpenUnresolved()
 	return slices.DeleteFunc(open, func(u *semantic.Unresolved) bool {
 		_, ok := handBack[u.Kind]
-		return !ok
+		return !ok || slices.ContainsFunc(u.Subjects, func(s semantic.Subject) bool { return s.Kind == semantic.KindRule })
 	}), err
 }
 

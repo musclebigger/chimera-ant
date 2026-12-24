@@ -921,8 +921,9 @@ func TestADispatchSaysWhatItCovers(t *testing.T) {
 
 // leaveOpen has the semantic layer of populate leave open items: U1 of
 // evidence that does not suffice and U2 of objects in conflict, handed back;
-// U3 of an unclassified node, its own to organize; and U4 settled. It
-// returns the version it is left at.
+// U3 of an unclassified node, its own to organize; U4 settled; and U5 of a
+// conflict with a rule a person set, a person's to judge. It returns the
+// version it is left at.
 func leaveOpen(t *testing.T, rt *runtime.Runtime) runtime.Version {
 	t.Helper()
 	populate(t, rt)
@@ -934,7 +935,18 @@ func leaveOpen(t *testing.T, rt *runtime.Runtime) runtime.Version {
 		semantic.RaiseUnresolved{ID: "U3", Index: "I1", Kind: semantic.UnclassifiedNodes, Subjects: node, Note: "N3 has no concept"},
 		semantic.RaiseUnresolved{ID: "U4", Index: "I1", Kind: semantic.WeakEvidence, Subjects: node, Note: "settled already"},
 	)
-	return submit(t, rt, "settle", semantic.SettleUnresolved{ID: "U4", State: semantic.ItemResolved, Basis: "a second field was found"})
+	submit(t, rt, "settle", semantic.SettleUnresolved{ID: "U4", State: semantic.ItemResolved, Basis: "a second field was found"})
+	// A rule is a person's, set as a correction.
+	var v runtime.Version
+	if err := rt.View(ctx, func(r runtime.Reader) (err error) { v, err = r.Version(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Correct(ctx, semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}},
+		runtime.ChangeRequest{Run: "kcp", Key: "rule", Base: v, Reason: "issuers are counted by card", Ops: []semantic.Op{semantic.SetRule{ID: "RULE-1", Statement: "issuers are counted by card", Scope: semantic.RuleScope{Domain: "D-pay"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	return submit(t, rt, "a conflict with the rule", semantic.RaiseUnresolved{ID: "U5", Index: "I1", Kind: semantic.SemanticConflict,
+		Subjects: []semantic.Subject{{Kind: semantic.KindRule, ID: "RULE-1"}, {Kind: semantic.KindNode, ID: "N3"}}, Note: "the data count by account"})
 }
 
 // TestWhatTheSemanticLayerHandsBackCanBeDispatched: the open items the
@@ -956,7 +968,7 @@ func TestWhatTheSemanticLayerHandsBackCanBeDispatched(t *testing.T) {
 			t.Errorf("the space was not told %q:\n%s", want, first)
 		}
 	}
-	for _, not := range []string{"U3", "U4"} {
+	for _, not := range []string{"U3", "U4", "U5"} {
 		if strings.Contains(first, not) {
 			t.Errorf("the space was told %s, not handed back", not)
 		}

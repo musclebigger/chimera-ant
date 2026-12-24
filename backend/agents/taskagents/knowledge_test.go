@@ -190,7 +190,7 @@ func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
 	dir := t.TempDir()
 	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks")})
 	all, _ := ask(t, s, "semantic_open_items", nil)
-	if !strings.Contains(all, "U1（证据不足，关于 node N3）：only one field backs NL") || !strings.Contains(all, "U2（互相矛盾") || strings.Contains(all, "U3") || strings.Contains(all, "U4") {
+	if !strings.Contains(all, "U1（证据不足，关于 node N3）：only one field backs NL") || !strings.Contains(all, "U2（互相矛盾") || strings.Contains(all, "U3") || strings.Contains(all, "U4") || strings.Contains(all, "U5") {
 		t.Errorf("the items handed back:\n%s", all)
 	}
 	if some, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "MERCHANTS"}); !strings.Contains(some, "U2") || strings.Contains(some, "U1") {

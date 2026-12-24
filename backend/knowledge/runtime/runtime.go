@@ -99,7 +99,7 @@ func apply(tx Tx, op semantic.Op, at semantic.Stamp) error {
 			// A fact comes only of Work accepted: what none holds is asked
 			// for, not added.
 			if errors.Is(err, semantic.ErrNotFound) {
-				return fmt.Errorf("%w; a node rests on candidates of accepted Work: what no Work holds, raise as an open item of weak evidence or of a conflict, for Task Agents to have it looked into", err)
+				return fmt.Errorf("%w; a node rests on candidates of accepted Work: %s", err, semantic.AskForWork)
 			}
 			if err != nil {
 				return err
