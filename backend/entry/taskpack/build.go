@@ -1,6 +1,7 @@
 package taskpack
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
@@ -9,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,17 +32,21 @@ const format = 6
 // reads nothing of a database but its source's table.
 const built = "_taskpack"
 
+// file is the file of p at path.
+func (p Package) file(path string) File {
+	for _, f := range p.Files {
+		if f.Path == path {
+			return f
+		}
+	}
+	return File{}
+}
+
 // fingerprint is what source s's database is made from and checked against:
 // how sources are loaded, and the source's name, file, checksum and rows.
 func (p Package) fingerprint(s Source) string {
-	sum := ""
-	for _, f := range p.Files {
-		if f.Path == s.Path {
-			sum = f.SHA256
-		}
-	}
 	h := sha256.New()
-	fmt.Fprintf(h, "format %d\n%s %s %s %d\n", format, s.Name, s.Path, sum, s.Rows)
+	fmt.Fprintf(h, "format %d\n%s %s %s %d\n", format, s.Name, s.Path, p.file(s.Path).SHA256, s.Rows)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -51,20 +58,28 @@ func databaseFile(source, fingerprint string) string {
 }
 
 // build makes sure each of p's data sources named has a database of its own,
-// in p's directory dir, holding its table, and returns where each is. A
-// database is named by what it is made from and built in a file of its own,
-// which takes the name only once whole: tasks opening the package at once
-// each find it whole or build it, and one still reading an older database
-// reads on. A source's older databases are removed, those still open where
-// they can be. They are made from the data, so they are not kept in the
-// repository either.
-func build(dir string, p Package, sources []string) (map[string]string, error) {
+// in the databases' directory of p's directory dir, opened as root, holding
+// its table, and returns where each is. A database is named by what it is
+// made from and built in a file of its own, which takes the name only once
+// whole: tasks opening the package at once each find it whole or build it,
+// and one still reading an older database reads on. A source's older
+// databases are removed, those still open where they can be. They are made
+// from the data, so they are not kept in the repository either.
+func build(root *os.Root, dir string, p Package, sources []string) (map[string]string, error) {
+	// SQLite opens a database by its path, not through root: the directory
+	// it is in is one of the package's own, not a link to elsewhere.
+	if err := root.Mkdir(databases, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if info, err := root.Lstat(databases); err != nil || info.Mode().Type() != fs.ModeDir {
+		return nil, fmt.Errorf("taskpack: %s: %s is not a directory of the package's own", p.Name, databases)
+	}
 	out := map[string]string{}
 	for _, s := range p.DataSources {
 		if !slices.Contains(sources, s.Name) {
 			continue
 		}
-		path, err := buildSource(dir, p, s)
+		path, err := buildSource(root, filepath.Join(dir, databases), p, s)
 		if err != nil {
 			return nil, err
 		}
@@ -73,18 +88,20 @@ func build(dir string, p Package, sources []string) (map[string]string, error) {
 	return out, nil
 }
 
-func buildSource(dir string, p Package, s Source) (string, error) {
+// buildSource builds source s's database in the directory at dir, reading
+// its data from root.
+func buildSource(root *os.Root, dir string, p Package, s Source) (string, error) {
 	want := p.fingerprint(s)
 	target := filepath.Join(dir, databaseFile(s.Name, want))
 	if have, err := fingerprintOf(target); err == nil && have == want {
 		return target, nil
 	}
-	part, err := os.CreateTemp(dir, ".taskpack-*.part")
+	part, err := os.CreateTemp(dir, ".*.part")
 	if err != nil {
 		return "", err
 	}
 	part.Close()
-	if err := fill(part.Name(), filepath.Join(dir, filepath.FromSlash(s.Path)), s, want); err != nil {
+	if err := fill(part.Name(), root, p.file(s.Path), s, want); err != nil {
 		os.Remove(part.Name())
 		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 	}
@@ -96,7 +113,7 @@ func buildSource(dir string, p Package, s Source) (string, error) {
 		}
 	}
 	// Matched by name alone: the directory's path may hold what a pattern
-	// would read as its own.
+	// would read as its own. It holds no file of the package.
 	entries, _ := os.ReadDir(dir)
 	pattern := databaseFile(s.Name, strings.Repeat("?", 16))
 	for _, e := range entries {
@@ -107,16 +124,16 @@ func buildSource(dir string, p Package, s Source) (string, error) {
 	return target, nil
 }
 
-// fill loads data source s, in file, into a table of its name in the empty
-// database at path, refusing it unless it has the rows the manifest says, and
-// records fingerprint in it.
-func fill(path, file string, s Source, fingerprint string) error {
+// fill loads data source s, in file f of root, into a table of its name in
+// the empty database at path, refusing it unless it has the rows the manifest
+// says, and records fingerprint in it.
+func fill(path string, root *os.Root, f File, s Source, fingerprint string) error {
 	db, err := sql.Open("sqlite", databaseURI(path, "rwc"))
 	if err != nil {
 		return err
 	}
 	loadErr := func() error {
-		rows, err := load(db, file, s.Name)
+		rows, err := loadSource(db, root, f, s.Name)
 		if err != nil {
 			return err
 		}
@@ -160,23 +177,42 @@ func databaseURI(path, mode string) string {
 	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=" + mode}).String()
 }
 
-// load reads a data source into a new table, and says how many rows it has.
-func load(db *sql.DB, path, table string) (int, error) {
+// loadSource reads data source file f of root into a new table, and says how
+// many rows it has. The file was checked with the package, but may have
+// changed since: what is loaded is checked again, as it is read, and refused
+// unless it is f.
+func loadSource(db *sql.DB, root *os.Root, f File, table string) (int, error) {
+	in, err := root.Open(filepath.FromSlash(f.Path))
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	h := sha256.New()
+	r := io.TeeReader(in, h)
 	var (
 		columns []column
 		rows    [][]any
-		err     error
 	)
-	switch strings.ToLower(filepath.Ext(path)) {
+	switch strings.ToLower(path.Ext(f.Path)) {
 	case ".csv":
-		columns, rows, err = readCSV(path)
+		columns, rows, err = readCSV(r)
 	case ".json":
-		columns, rows, err = readJSON(path)
+		columns, rows, err = readJSON(r)
 	default:
-		return 0, fmt.Errorf("no loader for %s files", filepath.Ext(path))
+		return 0, fmt.Errorf("no loader for %s files", path.Ext(f.Path))
 	}
 	if err != nil {
 		return 0, err
+	}
+	if _, err := io.Copy(h, in); err != nil { // what follows what was read
+		return 0, err
+	}
+	n, err := in.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	if err := matches(n, h.Sum(nil), f); err != nil {
+		return 0, fmt.Errorf("changed since it was checked: %w", err)
 	}
 	return len(rows), insert(db, table, columns, rows)
 }
@@ -224,13 +260,14 @@ type column struct{ name, kind string }
 // such as 0742 is text, as are Go's other ways of writing numbers and the
 // words for infinity and not-a-number. A column without a name, such as the
 // index a data frame was saved with, is called unnamed_ and its position.
-func readCSV(path string) ([]column, [][]any, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
+func readCSV(in io.Reader) ([]column, [][]any, error) {
+	// Spreadsheets save CSV with a byte order mark: it is not the first
+	// column's name, nor its quote's start.
+	b := bufio.NewReader(in)
+	if mark, _ := b.Peek(len(byteOrderMark)); string(mark) == byteOrderMark {
+		b.Discard(len(byteOrderMark))
 	}
-	defer f.Close()
-	r := csv.NewReader(f)
+	r := csv.NewReader(b)
 	header, err := r.Read()
 	if err != nil {
 		return nil, nil, err
@@ -246,9 +283,6 @@ func readCSV(path string) ([]column, [][]any, error) {
 		}
 		records = append(records, rec)
 	}
-	// Spreadsheets save CSV with a byte order mark: it is not the first
-	// column's name.
-	header[0] = strings.TrimPrefix(header[0], "\ufeff")
 	names := make([]string, len(header))
 	for i, h := range header {
 		names[i] = strings.TrimSpace(h)
@@ -268,6 +302,9 @@ func readCSV(path string) ([]column, [][]any, error) {
 	}
 	return columns, rows, nil
 }
+
+// byteOrderMark is UTF-8's.
+const byteOrderMark = "\ufeff"
 
 // boolean is the kind of a CSV column of true and false, stored as INTEGER.
 const boolean = "BOOLEAN"
@@ -355,13 +392,8 @@ func csvValue(v, kind string) any {
 // readJSON reads a JSON array of objects: its columns are the objects' keys,
 // in the order they first appear. Arrays and objects are kept as JSON text,
 // to be read with SQLite's JSON functions; true and false become 1 and 0.
-func readJSON(path string) ([]column, [][]any, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
+func readJSON(in io.Reader) ([]column, [][]any, error) {
+	dec := json.NewDecoder(in)
 	dec.UseNumber()
 	notObjects := errors.New("want a JSON array of objects")
 	if t, err := dec.Token(); err != nil || t != json.Delim('[') {

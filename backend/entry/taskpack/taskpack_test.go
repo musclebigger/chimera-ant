@@ -46,8 +46,7 @@ func files(rows int) map[string]string {
 func manifest(contents map[string]string, edit func(m map[string]any)) map[string]any {
 	var list []any
 	for _, path := range []string{"context/payments.csv", "context/payments-readme.md", "context/rules.json", "context/secret.csv", "context/secret-dict.md", "context/manual.md", "tasks/dev.jsonl"} {
-		sum := sha256.Sum256([]byte(contents[path]))
-		list = append(list, map[string]any{"path": path, "url": "https://example.com/" + path, "size": len(contents[path]), "sha256": hex.EncodeToString(sum[:])})
+		list = append(list, fileEntry(path, contents[path]))
 	}
 	m := map[string]any{
 		"name": "fixture", "title": "A fixture", "task_type": "测试", "summary": "a fixture",
@@ -67,6 +66,12 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 		edit(m)
 	}
 	return m
+}
+
+// fileEntry is a manifest's entry of the file at path holding data.
+func fileEntry(path, data string) map[string]any {
+	sum := sha256.Sum256([]byte(data))
+	return map[string]any{"path": path, "url": "https://example.com/" + path, "size": len(data), "sha256": hex.EncodeToString(sum[:])}
 }
 
 // rowsOf is how many rows a fixture's data holds: the lines after a CSV's
@@ -221,7 +226,7 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	open(t, dir, everyFixtureSource).Close()
-	databases, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite"))
+	databases, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "taskpack-payments-*.sqlite"))
 	if len(databases) != 1 {
 		t.Fatalf("databases %v", databases)
 	}
@@ -243,10 +248,10 @@ func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("not built again from the new data: %s", got)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack-*.part")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "*.part")); len(left) > 0 {
 		t.Errorf("partial databases were left: %v", left)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "taskpack-payments-*.sqlite")); len(left) != 1 || left[0] == db {
+	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "taskpack-payments-*.sqlite")); len(left) != 1 || left[0] == db {
 		t.Errorf("the databases after the data changed: %v, the old one %s", left, db)
 	}
 }
@@ -752,7 +757,7 @@ func TestAPackageOpensFromAnyDirectory(t *testing.T) {
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("payments, its data changed: %s", got)
 	}
-	entries, _ := os.ReadDir(dir)
+	entries, _ := os.ReadDir(filepath.Join(dir, ".taskpack"))
 	var databases []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "taskpack-payments-") {
@@ -870,8 +875,9 @@ func TestATaskIsGrantedAtMostTenSources(t *testing.T) {
 func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
 	dir := t.TempDir()
 	contents := files(3)
-	// Saved with a byte order mark, as spreadsheets save CSV.
-	contents["context/secret.csv"] = "\ufeffzip,period,odd,rate,big,count\n" +
+	// Saved with a byte order mark, as spreadsheets save CSV, its first name
+	// quoted.
+	contents["context/secret.csv"] = "\ufeff\"zip\",period,odd,rate,big,count\n" +
 		"01234,2024_01,nan,0.5,1e3,-7\n" +
 		"0742,2024_02,Inf,-2.25,2.5E-3,0\n" +
 		"9999,2024_03,0x1p3,10,3,12\n"
@@ -1026,5 +1032,68 @@ func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
 	}
 	if _, err := alone.Query(context.Background(), "SELECT 4"); !errors.Is(err, taskpack.ErrQuotaUsed) {
 		t.Errorf("a fourth query without a usage file: %v", err)
+	}
+}
+
+// TestTheDatabasesDirectoryIsThePackagesOwn: databases are built in a
+// directory of the package's own, which holds none of its files, so that
+// removing the older ones removes no file of the package, however named.
+func TestTheDatabasesDirectoryIsThePackagesOwn(t *testing.T) {
+	for _, path := range []string{".taskpack/notes.md", ".TASKPACK/notes.md", ".taskpack. /notes.md"} {
+		dir := fixture(t, 3, func(m map[string]any) {
+			m["files"] = append(m["files"].([]any), fileEntry(path, "notes"))
+		})
+		if _, err := taskpack.Load(dir); err == nil || !strings.Contains(err.Error(), "where the package's databases are built") {
+			t.Errorf("a file at %s: %v", path, err)
+		}
+	}
+	// A document named as a database of payments is.
+	const named = "taskpack-payments-0123456789abcdef.sqlite"
+	add := func(m map[string]any) {
+		m["files"] = append(m["files"].([]any), fileEntry(named, "a document"))
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": named, "description": "named so"})
+	}
+	dir := fixture(t, 3, add)
+	write(t, dir, named, "a document")
+	open(t, dir, everyFixtureSource).Close()
+	contents := files(5)
+	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
+	data, _ := json.Marshal(manifest(contents, add))
+	write(t, dir, "package.json", string(data))
+	open(t, dir, everyFixtureSource).Close()
+	if err := taskpack.Verify(dir); err != nil {
+		t.Errorf("after the data changed: %v", err)
+	}
+}
+
+// TestQuestionsMatchTheManifest: a question file is read only as the
+// manifest has it, so that an answer changed since is not taken for the
+// package's.
+func TestQuestionsMatchTheManifest(t *testing.T) {
+	dir := fixture(t, 3, nil)
+	write(t, dir, "tasks/dev.jsonl", strings.Replace(files(3)["tasks/dev.jsonl"], `"answer": "NL"`, `"answer": "BE"`, 1))
+	if _, err := taskpack.Questions(dir, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("an answer changed: %v", err)
+	}
+}
+
+// TestColumnNamesAreWithinTheResultsBytes: the columns' names are of what a
+// query brings back, and as many bytes as a row: cut with the rest, saying
+// so, even of a query with no rows.
+func TestColumnNamesAreWithinTheResultsBytes(t *testing.T) {
+	dir := fixture(t, 3, func(m map[string]any) {
+		m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 300, "max_queries": 100}
+	})
+	env := open(t, dir, everyFixtureSource)
+	long := strings.Repeat("x", 400)
+	for _, sql := range []string{
+		fmt.Sprintf(`SELECT 1 AS %q WHERE 0`, long),
+		fmt.Sprintf(`SELECT merchant AS %q FROM payments`, long),
+	} {
+		got := query(t, env, sql)
+		body, note, ok := strings.Cut(got, "（")
+		if !ok || len(body) > 300 || !strings.Contains(note, "超过 300 字节") {
+			t.Errorf("%.40s: %d bytes before the note %q", sql, len(body), note)
+		}
 	}
 }

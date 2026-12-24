@@ -94,6 +94,11 @@ type File struct {
 // manifestFile is the manifest's name in a package's directory.
 const manifestFile = "package.json"
 
+// databases is the directory, in a package's directory, its data sources'
+// databases are built in (see build): the package's own, holding none of its
+// files.
+const databases = ".taskpack"
+
 var (
 	packageName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	tableName   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -103,9 +108,21 @@ var (
 // Load reads the manifest of the package in dir, and refuses one that is not
 // whole: a package without a task type, a data source, document or question
 // file that is not among its files (and so cannot be checked), a file outside
-// the package, or a compute limit not set.
+// the package or in its databases' directory, or a compute limit not set.
 func Load(dir string) (Package, error) {
-	data, err := os.ReadFile(filepath.Join(dir, manifestFile))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Package{}, err
+	}
+	defer root.Close()
+	return load(root, dir)
+}
+
+// load reads the manifest of the package in dir, opened as root. A package's
+// files are read and written through its root, so that none is reached
+// outside its directory, as through a link in it to elsewhere.
+func load(root *os.Root, dir string) (Package, error) {
+	data, err := root.ReadFile(manifestFile)
 	if err != nil {
 		return Package{}, err
 	}
@@ -140,6 +157,9 @@ func (p Package) check() error {
 		switch {
 		case !inside(f.Path):
 			bad("file %q must be a path inside the package", f.Path)
+		// Windows drops the dots and spaces a name ends in.
+		case strings.EqualFold(strings.TrimRight(strings.Split(f.Path, "/")[0], ". "), databases):
+			bad("file %q is in %s, where the package's databases are built", f.Path, databases)
 		case folded[fold(f.Path)]:
 			bad("file %q is listed twice", f.Path)
 		case f.URL == "":

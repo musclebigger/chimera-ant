@@ -60,8 +60,8 @@ var ErrQuotaUsed = errors.New("the task has run all the queries its compute allo
 // Env is a package open for one task: the data sources it is granted, which
 // it queries read-only where the data lives, within the package's compute.
 type Env struct {
-	maxArgs int // how many arguments an SQL function takes on the connection
-	dir     string
+	maxArgs int      // how many arguments an SQL function takes on the connection
+	root    *os.Root // the package's directory, its documents read through it
 	pkg     Package
 	grant   map[string]bool
 	usage   string // the file the task's queries are counted in, if any
@@ -96,7 +96,21 @@ func Open(ctx context.Context, dir string, task Task) (*Env, error) {
 var errGone = errors.New("the database was removed before it was attached")
 
 func openOnce(ctx context.Context, dir string, task Task) (*Env, error) {
-	p, err := Load(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	e, err := openIn(ctx, root, dir, task)
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	return e, nil
+}
+
+// openIn opens the package in dir, opened as root, for task. The environment
+// it returns closes root with itself.
+func openIn(ctx context.Context, root *os.Root, dir string, task Task) (*Env, error) {
+	p, err := load(root, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +118,10 @@ func openOnce(ctx context.Context, dir string, task Task) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.verify(dir); err != nil {
+	if err := p.verify(root); err != nil {
 		return nil, err
 	}
-	paths, err := build(dir, p, slices.Collect(maps.Keys(granted)))
+	paths, err := build(root, dir, p, slices.Collect(maps.Keys(granted)))
 	if err != nil {
 		return nil, err
 	}
@@ -115,9 +129,9 @@ func openOnce(ctx context.Context, dir string, task Task) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Env{dir: dir, pkg: p, grant: granted, usage: task.Usage, db: db}
+	e := &Env{root: root, pkg: p, grant: granted, usage: task.Usage, db: db}
 	if err := e.open(ctx, paths); err != nil {
-		return nil, errors.Join(err, e.Close())
+		return nil, errors.Join(err, e.closeDatabase())
 	}
 	return e, nil
 }
@@ -160,6 +174,14 @@ func (e *Env) open(ctx context.Context, paths map[string]string) error {
 		}
 	}
 	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+		return err
+	}
+	// What a statement keeps of its rows while it runs (sorting them, telling
+	// them apart, a common table expression made whole, what a recursion has
+	// still to go through) goes to temporary files once past SQLite's cache,
+	// not to memory, however many rows that is: no query holds the data in
+	// the server's memory.
+	if _, err := conn.ExecContext(ctx, "PRAGMA temp_store = FILE"); err != nil {
 		return err
 	}
 	if _, err := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_LENGTH, maxValue); err != nil {
@@ -214,8 +236,12 @@ func (e *Env) authorize(action sqlite.AuthorizerActionCode, arg1, arg2, database
 	return sqlite.AuthorizerDeny
 }
 
-// Close closes the database.
+// Close closes the database and the package's directory.
 func (e *Env) Close() error {
+	return errors.Join(e.closeDatabase(), e.root.Close())
+}
+
+func (e *Env) closeDatabase() error {
 	var err error
 	if e.conn != nil {
 		err = e.conn.Close()
@@ -410,7 +436,7 @@ func (e *Env) run(ctx context.Context, q string, maxRows, maxBytes int) (string,
 	for i, c := range columns {
 		header[i] = flat(c)
 	}
-	r.b.WriteString(strings.Join(header, "\t") + "\n")
+	r.keep(strings.Join(header, "\t") + "\n")
 	token := rand.Text()
 	results.Store(token, r)
 	defer results.Delete(token)
@@ -479,7 +505,8 @@ func takeRow(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, erro
 }
 
 // result is what a query brings back: its columns' names, then up to maxRows
-// of its rows, all cut at maxBytes, and how many rows there were.
+// of its rows, all cut at maxBytes, and how many rows there were. What it
+// keeps never passes maxBytes.
 type result struct {
 	maxRows, maxBytes int
 	b                 strings.Builder
@@ -523,7 +550,12 @@ func (r *result) take(cells []string) {
 	if r.total > r.maxRows || r.cut {
 		return // counted, not brought back
 	}
-	line := strings.Join(cells, "\t") + "\n"
+	r.keep(strings.Join(cells, "\t") + "\n")
+}
+
+// keep adds line to the result, the columns' names or a row, while there is
+// room, and cuts it where there is not; then nothing more is kept.
+func (r *result) keep(line string) {
 	if r.b.Len()+len(line) > r.maxBytes {
 		// Cut, leaving room for the line the note starts on.
 		r.b.WriteString(prefix(line, r.maxBytes-r.b.Len()-1))
@@ -569,7 +601,7 @@ func (e *Env) Document(name string) (string, error) {
 	docs := e.documents()
 	for _, d := range docs {
 		if d.name == name {
-			data, err := os.ReadFile(filepath.Join(e.dir, filepath.FromSlash(d.path)))
+			data, err := e.root.ReadFile(filepath.FromSlash(d.path))
 			return string(data), err
 		}
 	}
@@ -613,7 +645,6 @@ func documentName(path string) string {
 // cellWithin is a value as a field of a result, cut at n bytes: a value may
 // be far larger than what a result brings back.
 func cellWithin(v any, n int) string {
-	n = max(n, 0) // the names of the columns alone may fill the result
 	switch x := v.(type) {
 	case []byte:
 		if len(x) > n {

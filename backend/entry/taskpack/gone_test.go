@@ -31,11 +31,15 @@ func TestADatabaseRemovedBeforeItIsAttachedIsBuiltAgain(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	p, err := Load(dir)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths, err := build(dir, p, []string{"a"})
+	p, err := load(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := build(root, dir, p, []string{"a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +50,7 @@ func TestADatabaseRemovedBeforeItIsAttachedIsBuiltAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &Env{dir: dir, pkg: p, grant: map[string]bool{"a": true}, db: db}
+	e := &Env{root: root, pkg: p, grant: map[string]bool{"a": true}, db: db}
 	err = e.open(context.Background(), paths)
 	e.Close()
 	if !errors.Is(err, errGone) {
