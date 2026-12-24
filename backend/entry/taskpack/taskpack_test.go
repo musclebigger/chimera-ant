@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -221,45 +222,54 @@ func TestBuildLoadsTablesWithTypes(t *testing.T) {
 	}
 }
 
-// TestTheDatabaseIsBuiltOnceFromItsData: a package's database is built once,
-// and again only when its data changes.
-func TestTheDatabaseIsBuiltOnceFromItsData(t *testing.T) {
-	dir := fixture(t, 3, nil)
-	open(t, dir, everyFixtureSource).Close()
-	databases, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "taskpack-payments-*.sqlite"))
-	if len(databases) != 1 {
-		t.Fatalf("databases %v", databases)
+// TestATasksDatabasesAreItsOwn: a task's databases are built in a directory
+// made for it alone, not in the package's, which stays as it is, and are
+// removed with it.
+func TestATasksDatabasesAreItsOwn(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(name, temp)
 	}
-	db := databases[0]
-	first, err := os.Stat(db)
-	if err != nil {
+	dir := fixture(t, 3, nil)
+	before := listing(t, dir)
+	env := open(t, dir, everyFixtureSource)
+	built, _ := filepath.Glob(filepath.Join(temp, "taskpack-*", "*.sqlite"))
+	if len(built) != 3 {
+		t.Fatalf("the task's databases: %v", built)
+	}
+	if runtime.GOOS != "windows" { // where a file's mode tells who may read it
+		if info, err := os.Stat(filepath.Dir(built[0])); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the task's directory: %v, %v", info.Mode(), err)
+		}
+	}
+	if err := env.Close(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	open(t, dir, everyFixtureSource).Close()
-	if again, _ := os.Stat(db); !again.ModTime().Equal(first.ModTime()) {
-		t.Error("the database was built again from the same data")
+	if left, _ := filepath.Glob(filepath.Join(temp, "taskpack-*")); len(left) > 0 {
+		t.Errorf("left once closed: %v", left)
 	}
-	// Five payments now, and the manifest's checksums with them.
-	contents := files(5)
-	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
-	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
-		t.Errorf("not built again from the new data: %s", got)
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "*.part")); len(left) > 0 {
-		t.Errorf("partial databases were left: %v", left)
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".taskpack", "taskpack-payments-*.sqlite")); len(left) != 1 || left[0] == db {
-		t.Errorf("the databases after the data changed: %v, the old one %s", left, db)
+	if after := listing(t, dir); after != before {
+		t.Errorf("the package's directory, before:\n%s\nafter:\n%s", before, after)
 	}
 }
 
+// listing is every file in dir, by its path.
+func listing(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		fmt.Fprintln(&b, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 // TestATaskReadsWhatItIsGranted: a task reads the data sources it is granted
-// and nothing else: not another source, not the schema, not what the
-// database records of itself; it writes nothing, attaches nothing, sets no
-// pragma. It sees only the granted sources and their dictionaries.
+// and nothing else: not another source, not the schema; it writes nothing,
+// attaches nothing, sets no pragma. It sees only the granted sources and their dictionaries.
 func TestATaskReadsWhatItIsGranted(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	env := open(t, dir, taskpack.Task{Sources: []string{"payments", "rules"}})
@@ -283,7 +293,6 @@ func TestATaskReadsWhatItIsGranted(t *testing.T) {
 		"SELECT name FROM temp.sqlite_master",
 		"SELECT name FROM sqlite_master",
 		"SELECT name FROM sqlite_schema",
-		"SELECT * FROM _taskpack",
 		"SELECT name FROM pragma_table_info('secret')",
 		"PRAGMA query_only = OFF",
 		"ATTACH 'other.db' AS other",
@@ -634,10 +643,8 @@ func TestATableNotGrantedIsNotThere(t *testing.T) {
 			}
 		}
 	}
-	for _, sql := range []string{"SELECT name FROM payments.sqlite_master", "SELECT * FROM payments._taskpack"} {
-		if _, err := env.Query(context.Background(), sql); !errors.Is(err, taskpack.ErrNotGranted) {
-			t.Errorf("%s: %v, want it refused", sql, err)
-		}
+	if _, err := env.Query(context.Background(), "SELECT name FROM payments.sqlite_master"); !errors.Is(err, taskpack.ErrNotGranted) {
+		t.Errorf("a granted source's schema: %v, want it refused", err)
 	}
 }
 
@@ -756,16 +763,6 @@ func TestAPackageOpensFromAnyDirectory(t *testing.T) {
 	write(t, dir, "package.json", string(data))
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("payments, its data changed: %s", got)
-	}
-	entries, _ := os.ReadDir(filepath.Join(dir, ".taskpack"))
-	var databases []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "taskpack-payments-") {
-			databases = append(databases, e.Name())
-		}
-	}
-	if len(databases) != 1 {
-		t.Errorf("payments' databases, its data changed: %v", databases)
 	}
 }
 
@@ -958,9 +955,9 @@ func TestDocumentNamesAreOneEach(t *testing.T) {
 	}
 }
 
-// TestPackagesOpenTogether: tasks opening a package at once, its database not
-// built yet, all open it whole; and one opening it after its data changed
-// opens the new data while another still reads the old.
+// TestPackagesOpenTogether: tasks opening a package at once all open it
+// whole; and one opening it after its data changed opens the new data while
+// another still reads the old.
 func TestPackagesOpenTogether(t *testing.T) {
 	dir := fixture(t, 3, nil)
 	const n = 8
@@ -1032,37 +1029,6 @@ func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
 	}
 	if _, err := alone.Query(context.Background(), "SELECT 4"); !errors.Is(err, taskpack.ErrQuotaUsed) {
 		t.Errorf("a fourth query without a usage file: %v", err)
-	}
-}
-
-// TestTheDatabasesDirectoryIsThePackagesOwn: databases are built in a
-// directory of the package's own, which holds none of its files, so that
-// removing the older ones removes no file of the package, however named.
-func TestTheDatabasesDirectoryIsThePackagesOwn(t *testing.T) {
-	for _, path := range []string{".taskpack/notes.md", ".TASKPACK/notes.md", ".taskpack. /notes.md"} {
-		dir := fixture(t, 3, func(m map[string]any) {
-			m["files"] = append(m["files"].([]any), fileEntry(path, "notes"))
-		})
-		if _, err := taskpack.Load(dir); err == nil || !strings.Contains(err.Error(), "where the package's databases are built") {
-			t.Errorf("a file at %s: %v", path, err)
-		}
-	}
-	// A document named as a database of payments is.
-	const named = "taskpack-payments-0123456789abcdef.sqlite"
-	add := func(m map[string]any) {
-		m["files"] = append(m["files"].([]any), fileEntry(named, "a document"))
-		m["documents"] = append(m["documents"].([]any), map[string]any{"path": named, "description": "named so"})
-	}
-	dir := fixture(t, 3, add)
-	write(t, dir, named, "a document")
-	open(t, dir, everyFixtureSource).Close()
-	contents := files(5)
-	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
-	data, _ := json.Marshal(manifest(contents, add))
-	write(t, dir, "package.json", string(data))
-	open(t, dir, everyFixtureSource).Close()
-	if err := taskpack.Verify(dir); err != nil {
-		t.Errorf("after the data changed: %v", err)
 	}
 }
 

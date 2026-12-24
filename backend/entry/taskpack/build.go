@@ -2,16 +2,13 @@ package taskpack
 
 import (
 	"bufio"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -24,15 +21,6 @@ import (
 	_ "modernc.org/sqlite" // the "sqlite" driver, pure Go
 )
 
-// format is the version of how data sources are loaded: a database another
-// version built is built again.
-const format = 6
-
-// built is the table a source's database records what it was built from in;
-// a data source's name starts with a letter, so none is named so, and a task
-// reads nothing of a database but its source's table.
-const built = "_taskpack"
-
 // file is the file of p at path.
 func (p Package) file(path string) File {
 	for _, f := range p.Files {
@@ -43,140 +31,50 @@ func (p Package) file(path string) File {
 	return File{}
 }
 
-// fingerprint is what source s's database is made from and checked against:
-// how sources are loaded, and the source's name, file, checksum and rows.
-func (p Package) fingerprint(s Source) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "format %d\n%s %s %s %d\n", format, s.Name, s.Path, p.file(s.Path).SHA256, s.Rows)
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// databaseFile is the name of source's database made from what fingerprint
-// names. A source's name has no hyphen, so the names of one source's
-// databases match a pattern no other source's do.
-func databaseFile(source, fingerprint string) string {
-	return "taskpack-" + source + "-" + fingerprint[:16] + ".sqlite"
-}
-
-// build makes sure each of p's data sources named has a database of its own,
-// in the databases' directory of p's directory dir, opened as root, holding
-// its table, and returns where each is. A database is named by what it is
-// made from and built in a file of its own, which takes the name only once
-// whole: tasks opening the package at once each find it whole or build it,
-// and one still reading an older database reads on. A source's older
-// databases are removed, those still open where they can be. They are made
-// from the data, so they are not kept in the repository either.
-//
-// SQLite opens a database by its path, not through root, so the directory is
-// checked to be the package's own, not a link to elsewhere; and should it be
-// made one meanwhile, nothing is made or removed outside the package: files
-// are made, named and removed through root, and SQLite only reads, or writes
-// into a file made through root, by a name no one knows before.
+// build builds a database of each of p's data sources named, holding its
+// table, in the directory at dir, reading their data from root, and returns
+// where each is. The directory is one of the task's own, made for it alone
+// and removed with it (see Open), so that no one else reads or replaces what
+// is built in it, and no database is shared or kept: each task builds its
+// own from the data it checked.
 func build(root *os.Root, dir string, p Package, sources []string) (map[string]string, error) {
-	if err := root.Mkdir(databases, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
-	if info, err := root.Lstat(databases); err != nil || info.Mode().Type() != fs.ModeDir {
-		return nil, fmt.Errorf("taskpack: %s: %s is not a directory of the package's own", p.Name, databases)
-	}
 	out := map[string]string{}
 	for _, s := range p.DataSources {
 		if !slices.Contains(sources, s.Name) {
 			continue
 		}
-		path, err := buildSource(root, dir, p, s)
+		path := filepath.Join(dir, s.Name+".sqlite")
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return nil, err
+		}
+		f.Close()
+		if err := fill(path, root, p.file(s.Path), s); err != nil {
+			return nil, fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
 		}
 		out[s.Name] = path
 	}
 	return out, nil
 }
 
-// buildSource builds source s's database in the databases' directory of the
-// package in dir, opened as root.
-func buildSource(root *os.Root, dir string, p Package, s Source) (string, error) {
-	want := p.fingerprint(s)
-	name := databaseFile(s.Name, want)
-	target := filepath.Join(dir, databases, name)
-	if have, err := fingerprintOf(target); err == nil && have == want {
-		return target, nil
-	}
-	part := filepath.Join(databases, "."+rand.Text()+".part")
-	f, err := root.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	f.Close()
-	if err := fill(filepath.Join(dir, part), root, p.file(s.Path), s, want); err != nil {
-		root.Remove(part)
-		return "", fmt.Errorf("taskpack: %s: %s: %w", p.Name, s.Path, err)
-	}
-	if err := root.Rename(part, filepath.Join(databases, name)); err != nil {
-		root.Remove(part)
-		// Another task built it meanwhile, and has it open.
-		if have, ferr := fingerprintOf(target); ferr != nil || have != want {
-			return "", err
-		}
-	}
-	d, err := root.Open(databases)
-	if err != nil {
-		return "", err
-	}
-	entries, _ := d.ReadDir(-1)
-	d.Close()
-	// The directory holds no file of the package.
-	pattern := databaseFile(s.Name, strings.Repeat("?", 16))
-	for _, e := range entries {
-		if ok, _ := filepath.Match(pattern, e.Name()); ok && e.Name() != name {
-			root.Remove(filepath.Join(databases, e.Name())) // in use by a task still reading it, it stays
-		}
-	}
-	return target, nil
-}
-
 // fill loads data source s, in file f of root, into a table of its name in
 // the empty database at path, refusing it unless it has the rows the manifest
-// says, and records fingerprint in it. The database is there already: it is
-// not made where there is none.
-func fill(path string, root *os.Root, f File, s Source, fingerprint string) error {
+// says.
+func fill(path string, root *os.Root, f File, s Source) error {
 	db, err := sql.Open("sqlite", databaseURI(path, "rw"))
 	if err != nil {
 		return err
 	}
-	loadErr := func() error {
-		rows, err := loadSource(db, root, f, s.Name)
-		if err != nil {
-			return err
-		}
-		if rows != s.Rows {
-			// Tasks are told of a source by its manifest.
-			return fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
-		}
-		_, err = db.Exec(fmt.Sprintf("CREATE TABLE %s (fingerprint TEXT); INSERT INTO %[1]s VALUES (?)", ident(built)), fingerprint)
-		return err
-	}()
-	return errors.Join(loadErr, db.Close())
-}
-
-// fingerprintOf is what the database at path records it was made from.
-func fingerprintOf(path string) (string, error) {
-	if _, err := os.Stat(path); err != nil {
-		return "", err
+	rows, err := loadSource(db, root, f, s.Name)
+	if err == nil && rows != s.Rows {
+		// Tasks are told of a source by its manifest.
+		err = fmt.Errorf("%d rows, the manifest says %d", rows, s.Rows)
 	}
-	db, err := sql.Open("sqlite", databaseURI(path, "ro"))
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	var f string
-	err = db.QueryRow(fmt.Sprintf("SELECT fingerprint FROM %s", ident(built))).Scan(&f)
-	return f, err
+	return errors.Join(err, db.Close())
 }
 
 // databaseURI is the URI that opens the database at path in mode, ro or rw,
-// whatever the path holds: a plain path SQLite would cut at
-// its first ?.
+// whatever the path holds: a plain path SQLite would cut at its first ?.
 func databaseURI(path, mode string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {

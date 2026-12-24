@@ -85,8 +85,7 @@ func TestAFileIsDownloadedWhateverItsName(t *testing.T) {
 
 // TestAPackagesFilesAreInItsDirectory: a package's files are read and
 // written in its directory alone: a directory of it that is a link to
-// elsewhere is not followed, to download into, to read data or documents
-// from, or to build databases in.
+// elsewhere is not followed, to download into or to read data from.
 func TestAPackagesFilesAreInItsDirectory(t *testing.T) {
 	contents := files(3)
 	urls := served(t, contents)
@@ -112,12 +111,6 @@ func TestAPackagesFilesAreInItsDirectory(t *testing.T) {
 	write(t, dir, "tasks/dev.jsonl", contents["tasks/dev.jsonl"])
 	if _, err := taskpack.Open(context.Background(), dir, everyFixtureSource); err == nil {
 		t.Error("opened with its data elsewhere")
-	}
-
-	built := fixture(t, 3, nil)
-	link(t, t.TempDir(), filepath.Join(built, ".taskpack"))
-	if _, err := taskpack.Open(context.Background(), built, everyFixtureSource); err == nil || !strings.Contains(err.Error(), "not a directory of the package's own") {
-		t.Errorf("its databases' directory a link to elsewhere: %v", err)
 	}
 }
 

@@ -11,8 +11,7 @@ import (
 )
 
 // TestADatabaseIsBuiltFromTheDataChecked: a data source changed after the
-// package was checked, its rows as many, is refused as it is loaded, and no
-// database is made of it.
+// package was checked, its rows as many, is refused as it is loaded.
 func TestADatabaseIsBuiltFromTheDataChecked(t *testing.T) {
 	dir := t.TempDir()
 	data := "x\n1\n2\n"
@@ -44,10 +43,7 @@ func TestADatabaseIsBuiltFromTheDataChecked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.csv"), []byte("x\n7\n8\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := build(root, dir, p, []string{"a"}); err == nil || !strings.Contains(err.Error(), "changed since it was checked") {
+	if _, err := build(root, t.TempDir(), p, []string{"a"}); err == nil || !strings.Contains(err.Error(), "changed since it was checked") {
 		t.Errorf("building from data changed since it was checked: %v", err)
-	}
-	if left, _ := os.ReadDir(filepath.Join(dir, databases)); len(left) > 0 {
-		t.Errorf("made of it: %v", left)
 	}
 }
