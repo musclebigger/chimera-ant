@@ -66,20 +66,34 @@ func NewWork(id, task string, candidates []Candidate, acceptance Acceptance, at 
 		return nil, fmt.Errorf("%w: Task Agents have not accepted %s's work for task %s", semantic.ErrForbidden, caller.Name, task)
 	case id == "" || task == "":
 		return nil, fmt.Errorf("%w: work needs an ID and a task", semantic.ErrInvalid)
-	case len(candidates) == 0:
-		return nil, fmt.Errorf("%w: work %s has no candidate", semantic.ErrInvalid, id)
+	}
+	if err := Check(candidates); err != nil {
+		return nil, fmt.Errorf("work %s: %w", id, err)
+	}
+	return &Work{ID: id, Worker: caller.Name, Task: task, Candidates: candidates, Accepted: acceptance, Written: at}, nil
+}
+
+// Check reports whether candidates hold under the Node Contract, as work is
+// made of them: at least one, each named once, each a fact, an entity or a
+// claim with a statement, resting on fields each named once, every one saying
+// its source, the source's type, itself and the source's version, and, but in
+// a database, where in the source it is. Whoever hands candidates on checks
+// them by it, as work is written.
+func Check(candidates []Candidate) error {
+	if len(candidates) == 0 {
+		return fmt.Errorf("%w: there is no candidate", semantic.ErrInvalid)
 	}
 	var ids []string
 	for _, c := range candidates {
 		if err := c.validate(); err != nil {
-			return nil, fmt.Errorf("work %s: %w", id, err)
+			return err
 		}
 		if slices.Contains(ids, c.ID) {
-			return nil, fmt.Errorf("%w: work %s has candidate %s twice", semantic.ErrInvalid, id, c.ID)
+			return fmt.Errorf("%w: candidate %s is named twice", semantic.ErrInvalid, c.ID)
 		}
 		ids = append(ids, c.ID)
 	}
-	return &Work{ID: id, Worker: caller.Name, Task: task, Candidates: candidates, Accepted: acceptance, Written: at}, nil
+	return nil
 }
 
 func (c Candidate) validate() error {

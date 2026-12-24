@@ -29,7 +29,7 @@ Task Agents（蓝图对象 48）：做一项评测任务的 agent 空间。它�
 e := &taskagents.Evaluation{
     ID:       "dabstep-q5-run-1", // 每次运行一个新 ID
     Space:    taskagents.Space{Assembly: a, Entry: "task-lead", Askers: []string{"asker"}},
-    Workers:  workers,       // Worker 运行组（#38），实现 taskagents.Workers
+    Workers:  groups,        // Worker 运行组（agents/workers 的 workers.Groups），实现 taskagents.Workers
     MaxAsks:  200,           // 问数上限
     TaskType: "支付数据分析", // 任务类型
     Memory:   nil,           // 记忆继承：上一次运行的 Result.Memory，nil 从头开始
@@ -48,7 +48,7 @@ res, err := e.Run(ctx, taskagents.Task{Question: q, Package: pkg, Sources: grant
 
 | 参数 | 字段 | 含义 |
 |---|---|---|
-| 可用 Worker 运行组 | `Workers` | 空闲数（`Idle`）、做一道题（`Do`）、验收后写入自己的 Work（`Write`）。接口由这个包声明，Worker 运行组（#38）实现 |
+| 可用 Worker 运行组 | `Workers` | 空闲数（`Idle`）、做一道题（`Do`）、验收后写入自己的 Work（`Write`）。接口由这个包声明，Worker 运行组（#38，[agents/workers](../workers/)）实现 |
 | 问数上限 | `MaxAsks` | 一次决定最多问语义层几次，每调用一次知识工具算一次。是上限，不必问满。决定被拒后重来的那次尝试是一次新的协作，额度重新算 |
 | 任务类型 | `TaskType` | 空间是为这种任务组装的；任务包的 `task_type` 不一致就拒绝。提示词和 Skills 由组件管理在组装时按任务类型绑定（见下面「Skills」） |
 | 记忆继承 | `Memory` | 上一次运行留下的记忆（题目、回答、依据、各任务的追踪记录），带进第一轮；nil 表示不继承，做对照评测时用 |
@@ -133,7 +133,7 @@ cd backend/agents/taskagents && go test ./...
 - 知识工具：按版本读；各工具的内容（包括交回的补做和关键词查找），包括证据是否仍然有效、整条归并链上的证据（不含归并后又作废的节点）；问数上限跨工具服务计数，同时问也不超额；成功读到的另记（查交回的补做不算）。
 
 功能测试必须调用真模型，在临时测试底座里（`backend/testbed` 的 `TestE2ETaskAgents`）：
-1. 从 DABstep 的一道题出发，Task Agents（群聊）派给临时的 Worker（带任务包查询工具的 Claude Code）；
+1. 从 DABstep 的一道题出发，Task Agents（群聊）派给正式的 Worker 运行组（`agents/workers`，空间是带任务包查询工具的 Claude Code）；
 2. 逐份验收后写入；
 3. 真的 Knowledge Runner 在语义空间上做首次构建；
 4. Task Agents 经 `host knowledge-tools` 问语义层作答，和标准答案比对。
