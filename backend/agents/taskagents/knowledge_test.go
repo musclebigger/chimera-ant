@@ -188,7 +188,8 @@ func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
 	f := newFixture(t, nil)
 	v := leaveOpen(t, f.e.Knowledge)
 	dir := t.TempDir()
-	s := serveKnowledge(t, Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks")})
+	k := Knowledge{Runtime: f.e.Knowledge, Version: v, MaxAsks: 10, Usage: filepath.Join(dir, "asks"), Reads: filepath.Join(dir, "reads")}
+	s := serveKnowledge(t, k)
 	all, _ := ask(t, s, "semantic_open_items", nil)
 	if !strings.Contains(all, "U1（证据不足，关于 node N3）：only one field backs NL") || !strings.Contains(all, "U2（互相矛盾") || strings.Contains(all, "U3") || strings.Contains(all, "U4") || strings.Contains(all, "U5") {
 		t.Errorf("the items handed back:\n%s", all)
@@ -198,6 +199,13 @@ func TestTheItemsHandedBackAreAskedFor(t *testing.T) {
 	}
 	if none, _ := ask(t, s, "semantic_open_items", map[string]any{"q": "nothing like it"}); !strings.Contains(none, "没有这样的事项") {
 		t.Errorf("no item found:\n%s", none)
+	}
+	// Each is an ask, none a read an answer may rest on.
+	if used, _ := count(k.Usage); used != 3 {
+		t.Errorf("asks counted %d, want 3", used)
+	}
+	if reads, _ := count(k.Reads); reads != 0 {
+		t.Errorf("reads counted %d, want none", reads)
 	}
 }
 

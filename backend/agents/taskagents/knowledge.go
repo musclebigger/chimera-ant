@@ -50,13 +50,15 @@ const maxFound = 50
 // semantic_overview, semantic_find, semantic_node and semantic_open_items.
 func (k Knowledge) Server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "knowledge", Version: "v1"}, nil)
-	answer := func(ctx context.Context, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
+	// ask answers an ask, which counts against the decision's; one that
+	// read knowledge an answer may rest on counts as read as well.
+	ask := func(ctx context.Context, knowledge bool, read func(runtime.Snapshot, *strings.Builder) error) (*mcp.CallToolResult, any, error) {
 		var b strings.Builder
 		err := k.take()
 		if err == nil {
 			err = k.Runtime.At(ctx, k.Version, func(snap runtime.Snapshot) error { return read(snap, &b) })
 		}
-		if err == nil {
+		if err == nil && knowledge {
 			err = k.read()
 		}
 		if err != nil {
@@ -69,7 +71,7 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_overview",
 		Description: "语义层的概况：语义域、概念、关系类型，以及节点按状态的计数。先用它了解语义层里有什么。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, overview)
+		return ask(ctx, true, overview)
 	})
 	type findIn struct {
 		Q       string `json:"q,omitempty" jsonschema:"关键词，在节点的 ID 和陈述里找，不区分大小写"`
@@ -79,7 +81,7 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_find",
 		Description: fmt.Sprintf("按关键词或概念找语义层里在用的节点（已归并、已作废的不列），每个给出 ID、类别、陈述和概念，最多 %d 个。", maxFound) + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in findIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return find(snap, b, in.Q, in.Concept) })
+		return ask(ctx, true, func(snap runtime.Snapshot, b *strings.Builder) error { return find(snap, b, in.Q, in.Concept) })
 	})
 	type nodeIn struct {
 		ID string `json:"id" jsonschema:"节点的 ID"`
@@ -88,7 +90,7 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_node",
 		Description: "一个节点和判断它需要的东西：陈述、概念、是否已核实、归并进来的节点、它所综合的节点、它参与的关系，以及证据（来自哪个数据源的哪个字段、位置、来源版本、原文）。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nodeIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
+		return ask(ctx, true, func(snap runtime.Snapshot, b *strings.Builder) error { return node(snap, b, in.ID) })
 	})
 	type itemsIn struct {
 		Q      string `json:"q,omitempty" jsonschema:"关键词，在事项的 ID、说明和关于的对象里找，不区分大小写；不写就列出全部"`
@@ -98,7 +100,8 @@ func (k Knowledge) Server() *mcp.Server {
 		Name:        "semantic_open_items",
 		Description: "语义层交回的补做：开着的证据不足、互相矛盾事项，每个给出 ID、种类、关于哪些对象、说明。派题针对它们时，把事项 ID 写进那道题的 covers。一页列不下时，结果最后会写明用哪个 offset 接着看。" + limits,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in itemsIn) (*mcp.CallToolResult, any, error) {
-		return answer(ctx, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q, in.Offset) })
+		// What is left open is no knowledge an answer rests on.
+		return ask(ctx, false, func(snap runtime.Snapshot, b *strings.Builder) error { return openItems(snap, b, in.Q, in.Offset) })
 	})
 	return s
 }
