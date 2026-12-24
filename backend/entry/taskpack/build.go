@@ -99,9 +99,9 @@ func loadSource(ctx context.Context, db *sql.DB, root *os.Root, f File, table st
 	)
 	switch strings.ToLower(path.Ext(f.Path)) {
 	case ".csv":
-		columns, rows, err = readCSV(r)
+		columns, rows, err = readCSV(ctx, r)
 	case ".json":
-		columns, rows, err = readJSON(r)
+		columns, rows, err = readJSON(ctx, r)
 	default:
 		return 0, fmt.Errorf("no loader for %s files", path.Ext(f.Path))
 	}
@@ -177,7 +177,8 @@ type column struct{ name, kind string }
 // such as 0742 is text, as are Go's other ways of writing numbers and the
 // words for infinity and not-a-number. A column without a name, such as the
 // index a data frame was saved with, is called unnamed_ and its position.
-func readCSV(in io.Reader) ([]column, [][]any, error) {
+// Once ctx ends, it reads and converts no further.
+func readCSV(ctx context.Context, in io.Reader) ([]column, [][]any, error) {
 	// Spreadsheets save CSV with a byte order mark: it is not the first
 	// column's name, nor its quote's start.
 	b := bufio.NewReader(in)
@@ -210,10 +211,16 @@ func readCSV(in io.Reader) ([]column, [][]any, error) {
 	names = columnNames(names)
 	columns := make([]column, len(header))
 	for i := range header {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		columns[i] = column{name: names[i], kind: csvKind(records, i)}
 	}
 	rows := make([][]any, len(records))
 	for n, rec := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		row := make([]any, len(header))
 		for i, v := range rec {
 			row[i] = csvValue(v, columns[i].kind)
@@ -312,7 +319,8 @@ func csvValue(v, kind string) any {
 // readJSON reads a JSON array of objects: its columns are the objects' keys,
 // in the order they first appear. Arrays and objects are kept as JSON text,
 // to be read with SQLite's JSON functions; true and false become 1 and 0.
-func readJSON(in io.Reader) ([]column, [][]any, error) {
+// Once ctx ends, it reads and converts no further.
+func readJSON(ctx context.Context, in io.Reader) ([]column, [][]any, error) {
 	dec := json.NewDecoder(in)
 	dec.UseNumber()
 	notObjects := errors.New("want a JSON array of objects")
@@ -372,6 +380,9 @@ func readJSON(in io.Reader) ([]column, [][]any, error) {
 	}
 	rows := make([][]any, len(objects))
 	for n, obj := range objects {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		row := make([]any, len(names))
 		for i, name := range names {
 			row[i] = jsonValue(obj[name])

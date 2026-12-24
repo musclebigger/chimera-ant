@@ -92,3 +92,16 @@ func TestBuildingStopsWhenItsContextEnds(t *testing.T) {
 		t.Errorf("reading a JSON source once its context ended: %v", err)
 	}
 }
+
+// TestConvertingStopsWhenItsContextEnds: a source read whole is converted no
+// further once the context ends, CSV and JSON alike.
+func TestConvertingStopsWhenItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := readCSV(ctx, strings.NewReader("x,y\n1,2\n3,4\n")); !errors.Is(err, context.Canceled) {
+		t.Errorf("CSV: %v", err)
+	}
+	if _, _, err := readJSON(ctx, strings.NewReader(`[{"x": 1}, {"x": 2}]`)); !errors.Is(err, context.Canceled) {
+		t.Errorf("JSON: %v", err)
+	}
+}
