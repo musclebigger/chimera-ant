@@ -56,8 +56,8 @@ type Groups struct {
 	busy map[string]bool
 	// freed is closed, and made anew, as a group is freed.
 	freed chan struct{}
-	// last is the report of each task, until its work is written: a task
-	// returned is worked on from it.
+	// last is the report each group gave last: a task returned to it is
+	// worked on from it.
 	last map[string]taskagents.Report
 }
 
@@ -110,9 +110,9 @@ func (g *Groups) Do(ctx context.Context, a taskagents.Assignment) (taskagents.Re
 		emit = func(runner.Event) {}
 	}
 	g.mu.Lock()
-	last, returned := g.last[a.Task]
+	last, returned := g.last[name]
 	g.mu.Unlock()
-	input := g.input(a, last, returned)
+	input := g.input(a, last, returned && last.Task == a.Task && len(a.Returns) > 0)
 	prompt := input
 	for attempt := 1; ; attempt++ {
 		id := fmt.Sprintf("%s-%s-r%d-%d", name, a.Task, len(a.Returns), attempt)
@@ -126,7 +126,7 @@ func (g *Groups) Do(ctx context.Context, a taskagents.Assignment) (taskagents.Re
 			if g.last == nil {
 				g.last = map[string]taskagents.Report{}
 			}
-			g.last[a.Task] = rep
+			g.last[name] = rep
 			g.mu.Unlock()
 			return rep, nil
 		}
@@ -151,9 +151,6 @@ func (g *Groups) Write(ctx context.Context, r taskagents.Report, acceptance prod
 	if err := g.Work.WriteWork(ctx, caller, WorkID(r.Task), r.Task, r.Candidates, acceptance); err != nil {
 		return fmt.Errorf("workers: %s writing task %s's work: %w", r.Worker, r.Task, err)
 	}
-	g.mu.Lock()
-	delete(g.last, r.Task)
-	g.mu.Unlock()
 	return nil
 }
 
@@ -212,9 +209,9 @@ func (g *Groups) input(a taskagents.Assignment, last taskagents.Report, returned
 		}
 	}
 	if docs := g.documents(a); len(docs) > 0 {
-		b.WriteString("\n## 能读的文档\n")
+		b.WriteString("\n## 能读的文档（字段的来源写路径）\n")
 		for _, d := range docs {
-			fmt.Fprintf(&b, "- %s\n", taskpack.DocumentName(d))
+			fmt.Fprintf(&b, "- %s\n", d)
 		}
 	}
 	if len(a.Returns) > 0 {
@@ -223,11 +220,10 @@ func (g *Groups) input(a taskagents.Assignment, last taskagents.Report, returned
 			fmt.Fprintf(&b, "第 %d 次退回的原因：%s\n", i+1, why)
 		}
 		if returned {
-			fmt.Fprintf(&b, "\n上一次交回的工作总结：\n%s\n", last.Summary)
-			for _, c := range last.Candidates {
-				data, _ := json.Marshal(c)
-				fmt.Fprintf(&b, "上一次交回的候选节点：%s\n", data)
-			}
+			// As the format says, what the code fills in left out: one
+			// copying it reports as asked.
+			data, _ := json.Marshal(reportOf(last))
+			fmt.Fprintf(&b, "\n上一次交回的结果：\n<report>%s</report>\n", data)
 		}
 	}
 	b.WriteString("\n## 交回\n" + reportFormat)
@@ -235,9 +231,49 @@ func (g *Groups) input(a taskagents.Assignment, last taskagents.Report, returned
 }
 
 const reportFormat = `在回复的最后写一个 <report> 块，里面是一个 JSON 对象：
-<report>{"summary": "执行了哪些查询、覆盖了哪些记录和期间、没覆盖什么、结果是什么", "candidates": [{"id": "c1", "kind": "fact", "statement": "一句完整的陈述，带上数值", "fields": [{"source": "数据源或文档", "name": "字段，文档写章节", "locator": "怎么定位到的，比如查询条件；文档必须写"}], "proposal": "初始分类提案", "uncertainty": "不确定性"}]}</report>
+<report>{"summary": "执行了哪些查询、覆盖了哪些记录和期间、没覆盖什么、结果是什么", "candidates": [{"id": "c1", "kind": "fact", "statement": "一句完整的陈述，带上数值", "fields": [{"source": "数据源，或文档的路径", "name": "字段，文档写章节", "locator": "怎么定位到的，比如查询条件；文档必须写"}], "proposal": "初始分类提案", "uncertainty": "不确定性"}]}</report>
 kind 只能是 fact、entity 或 claim；每个候选节点至少依据一个字段，同一个字段在一个候选节点里只写一次；字段只能来自上面列出的数据源和文档。
 `
+
+// namesSource reports whether a data source of the package is named name.
+func (g *Groups) namesSource(name string) bool {
+	return slices.ContainsFunc(g.Package.DataSources, func(s taskpack.Source) bool { return s.Name == name })
+}
+
+// reported is a report as a group gives it, in the format it is told.
+type reported struct {
+	Summary    string              `json:"summary"`
+	Candidates []reportedCandidate `json:"candidates"`
+}
+
+type reportedCandidate struct {
+	ID          string          `json:"id"`
+	Kind        string          `json:"kind"`
+	Statement   string          `json:"statement"`
+	Fields      []reportedField `json:"fields"`
+	Proposal    string          `json:"proposal,omitempty"`
+	Uncertainty string          `json:"uncertainty,omitempty"`
+}
+
+type reportedField struct {
+	Source  string `json:"source"`
+	Name    string `json:"name"`
+	Locator string `json:"locator,omitempty"`
+}
+
+// reportOf is r as a group gives it: what the code fills in, the fields'
+// types and versions, left out.
+func reportOf(r taskagents.Report) reported {
+	out := reported{Summary: r.Summary}
+	for _, c := range r.Candidates {
+		rc := reportedCandidate{ID: c.ID, Kind: string(c.Kind), Statement: c.Statement, Proposal: c.Proposal, Uncertainty: c.Uncertainty}
+		for _, f := range c.Fields {
+			rc.Fields = append(rc.Fields, reportedField{Source: f.Source, Name: f.Name, Locator: f.Locator})
+		}
+		out.Candidates = append(out.Candidates, rc)
+	}
+	return out
+}
 
 // documents are the paths of the documents a may rest on: the package's,
 // and the dictionaries of the data sources it may read.
@@ -268,21 +304,7 @@ func (g *Groups) report(a taskagents.Assignment, name, reply string) (taskagents
 	if !ok {
 		return taskagents.Report{}, errors.New("<report> 块没有以 </report> 结束")
 	}
-	var out struct {
-		Summary    string `json:"summary"`
-		Candidates []struct {
-			ID          string `json:"id"`
-			Kind        string `json:"kind"`
-			Statement   string `json:"statement"`
-			Proposal    string `json:"proposal"`
-			Uncertainty string `json:"uncertainty"`
-			Fields      []struct {
-				Source  string `json:"source"`
-				Name    string `json:"name"`
-				Locator string `json:"locator"`
-			} `json:"fields"`
-		} `json:"candidates"`
-	}
+	var out reported
 	dec := json.NewDecoder(bytes.NewReader([]byte(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil {
@@ -314,15 +336,20 @@ func (g *Groups) report(a taskagents.Assignment, name, reply string) (taskagents
 }
 
 // field is the field named of source, as a rests on it: a data source a may
-// read is a database, a document a document, either at the version of its
-// file in the package.
+// read is a database, a document, named by its path, or by its name if no
+// data source is named so, a document named by its path; either at the
+// version of its file in the package.
 func (g *Groups) field(a taskagents.Assignment, source, name, locator string) (production.Field, error) {
 	f := production.Field{Source: source, Name: name, Locator: locator}
 	path := ""
+	docs := g.documents(a)
 	if i := slices.IndexFunc(g.Package.DataSources, func(s taskpack.Source) bool { return s.Name == source }); i >= 0 && slices.Contains(a.Sources, source) {
 		f.Type, path = semantic.Database, g.Package.DataSources[i].Path
-	} else if i := slices.IndexFunc(g.documents(a), func(d string) bool { return d == source || taskpack.DocumentName(d) == source }); i >= 0 {
-		f.Type, path = semantic.Document, g.documents(a)[i]
+	} else if i := slices.IndexFunc(docs, func(d string) bool {
+		return d == source || taskpack.DocumentName(d) == source && !g.namesSource(source)
+	}); i >= 0 {
+		f.Type, path = semantic.Document, docs[i]
+		f.Source = path
 	} else {
 		return f, fmt.Errorf("字段 %s.%s 的来源不在这道题能用的数据源（%s）和文档里", source, name, strings.Join(a.Sources, "、"))
 	}

@@ -156,7 +156,7 @@ func TestATaskIsWorkedOnAndItsWorkWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := f.agent.input(0)
-	for _, want := range []string{"# 任务 eval-1-r1-t1", "主体：issuing countries", "- payments：the payments", "- manual", "- payments-readme", "<report>"} {
+	for _, want := range []string{"# 任务 eval-1-r1-t1", "主体：issuing countries", "- payments：the payments", "- context/manual.md", "- context/payments-readme.md", "<report>"} {
 		if !strings.Contains(in, want) {
 			t.Errorf("the group was not told %q:\n%s", want, in)
 		}
@@ -185,7 +185,8 @@ func TestATaskIsWorkedOnAndItsWorkWritten(t *testing.T) {
 
 // TestADocumentIsTypedAsOne: a field of a document, the package's or the
 // dictionary of a data source the task may read, by name or by path, is a
-// document's, at its file's version.
+// document's, named by its path, at its file's version; so one field of it
+// is not rested on twice, by its name and by its path.
 func TestADocumentIsTypedAsOne(t *testing.T) {
 	f := newFixture(t, replying(ofDoc))
 	rep, err := f.g.Do(ctx, task)
@@ -193,8 +194,37 @@ func TestADocumentIsTypedAsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := rep.Candidates[0].Fields
-	if len(fields) != 2 || fields[0].Type != semantic.Document || fields[0].Version != "sha256:dd" || fields[1].Type != semantic.Document || fields[1].Version != "sha256:bb" {
+	if len(fields) != 2 || fields[0].Source != "context/manual.md" || fields[0].Type != semantic.Document || fields[0].Version != "sha256:dd" ||
+		fields[1].Source != "context/payments-readme.md" || fields[1].Type != semantic.Document || fields[1].Version != "sha256:bb" {
 		t.Errorf("the fields %+v", fields)
+	}
+	twice := `<report>{"summary": "read the manual", "candidates": [{"id": "c1", "kind": "claim", "statement": "fees are by scheme", "fields": [{"source": "manual", "name": "fees", "locator": "section 5"}, {"source": "context/manual.md", "name": "fees", "locator": "section 5"}]}]}</report>`
+	f = newFixture(t, replying(twice))
+	if _, err := f.g.Do(ctx, task); !errors.Is(err, ErrNoReport) || !strings.Contains(f.agent.input(1), "twice") {
+		t.Errorf("a document's field rested on by its name and its path: %v", err)
+	}
+}
+
+// TestADocumentNamedLikeADataSourceIsNamedByItsPath: a document whose name
+// is a data source's is the document by its path only; by the name, it is
+// the data source, if the task may read it, and nothing otherwise.
+func TestADocumentNamedLikeADataSourceIsNamedByItsPath(t *testing.T) {
+	f := newFixture(t, nil)
+	f.g.Package.Documents = append(f.g.Package.Documents, taskpack.Document{Path: "docs/fees.md"})
+	f.g.Package.Files = append(f.g.Package.Files, taskpack.File{Path: "docs/fees.md", SHA256: "ee"})
+	field := func(a taskagents.Assignment, source string) (production.Field, error) {
+		return f.g.field(a, source, "rate", "section 1")
+	}
+	fees := task
+	fees.Sources = []string{"payments", "fees"}
+	if got, err := field(fees, "fees"); err != nil || got.Type != semantic.Database || got.Version != "sha256:cc" {
+		t.Errorf("fees, the task reading it: %+v, %v; want the data source", got, err)
+	}
+	if got, err := field(task, "docs/fees.md"); err != nil || got.Type != semantic.Document || got.Version != "sha256:ee" {
+		t.Errorf("the document by its path: %+v, %v", got, err)
+	}
+	if got, err := field(task, "fees"); err == nil {
+		t.Errorf("fees, the task not reading it: %+v; want neither the data source nor the document named like it", got)
 	}
 }
 
@@ -217,7 +247,7 @@ func TestAReportThatDoesNotHoldIsAskedForAgain(t *testing.T) {
 		"a field of the format not":   strings.Replace(good, `"summary"`, `"confidence": 1, "summary"`, 1),
 		"no candidate":                `<report>{"summary": "nothing found", "candidates": []}</report>`,
 		"saying nothing done":         `<report>{"summary": " ", "candidates": [{"id": "c1", "kind": "fact", "statement": "x", "fields": [{"source": "payments", "name": "x"}]}]}</report>`,
-		"two objects":                 `<report>{"summary": "x", "candidates": []} {}</report>`,
+		"two objects":                 strings.Replace(good, "</report>", " {}</report>", 1),
 		"of no kind":                  `<report>{"summary": "x", "candidates": [{"id": "c1", "kind": "opinion", "statement": "x", "fields": [{"source": "payments", "name": "x"}]}]}</report>`,
 	} {
 		f := newFixture(t, replying(reply))
@@ -252,12 +282,30 @@ func TestAReturnedTaskGoesBackToItsGroup(t *testing.T) {
 	}
 	close(f.agent.hold)
 	must(t, <-done)
+	// The group done with the other task, the task returned is told what
+	// it gave last of none: it gave the other's.
 	rep, err := f.g.Do(ctx, again)
 	must(t, err)
 	in := f.agent.input(f.agent.runs() - 1)
-	if rep.Worker != "worker-1" || !strings.Contains(in, "第 1 次退回的原因：say the period covered") ||
-		!strings.Contains(in, "上一次交回的工作总结：\nCOUNT(*) by issuing_country") || !strings.Contains(in, "NL issues 29622 payments") {
-		t.Errorf("the task returned, done by %s, told:\n%s", rep.Worker, in)
+	if rep.Worker != "worker-1" || !strings.Contains(in, "第 1 次退回的原因：say the period covered") || strings.Contains(in, "上一次交回的结果") {
+		t.Errorf("the task returned, done by %s, after another, told:\n%s", rep.Worker, in)
+	}
+	// Returned again, it is told what it gave last, as the format has it,
+	// which the group may copy and give again.
+	f.agent.reply = func(input string, _ int) string {
+		_, last, _ := strings.Cut(input, "上一次交回的结果：\n")
+		report, _, _ := strings.Cut(last, "</report>")
+		return report + "</report>"
+	}
+	again.Returns = append(again.Returns, "say it again")
+	rep, err = f.g.Do(ctx, again)
+	in = f.agent.input(f.agent.runs() - 1)
+	if err != nil || !strings.Contains(in, `"source":"payments","name":"issuing_country","locator":"GROUP BY issuing_country"`) || strings.Contains(in, "sha256") || strings.Contains(in, `"Type"`) ||
+		len(rep.Candidates) != 1 || rep.Candidates[0].Fields[0].Version != "sha256:aa" {
+		t.Errorf("the task returned again: %+v, %v; told:\n%s", rep, err, in)
+	}
+	if len(f.g.last) > len(f.g.Names) {
+		t.Errorf("%d reports kept for %d groups", len(f.g.last), len(f.g.Names))
 	}
 	if _, err := f.g.Do(ctx, taskagents.Assignment{Task: "t", Sources: []string{"payments"}, Worker: "worker-9"}); err == nil {
 		t.Error("a task returned to no such group")
@@ -322,10 +370,12 @@ func TestGroupsWorkAtOnce(t *testing.T) {
 	if reps[0].Worker == reps[1].Worker {
 		t.Errorf("both tasks done by %s", reps[0].Worker)
 	}
-	// Each writes its own, the other's not waited for.
-	must(t, f.g.Write(ctx, reps[1], production.Acceptance{Task: reps[1].Task, Worker: reps[1].Worker, By: "task-lead"}))
-	if w := works(t, f.rt, reps[1].Task); len(w) != 1 {
-		t.Errorf("the second task's work %+v", w)
+	// Each writes its own, in any order, the other's not waited for.
+	for _, r := range []taskagents.Report{reps[1], reps[0]} {
+		must(t, f.g.Write(ctx, r, production.Acceptance{Task: r.Task, Worker: r.Worker, By: "task-lead"}))
+		if w := works(t, f.rt, r.Task); len(w) != 1 || w[0].Worker != r.Worker {
+			t.Errorf("task %s's work %+v", r.Task, w)
+		}
 	}
 }
 
