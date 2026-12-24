@@ -108,6 +108,73 @@ func TestTheFirstBuildIsToldWhatItNeeds(t *testing.T) {
 	}
 }
 
+// TestAnEndedBuildLeavesWhatItDidNotOrganizeBesideTheMainLine: on a real
+// database, a first build whose attempt organized part of its first round
+// and failed holds the round's work back until the Evaluation is ended; then
+// what the attempt did not organize waits for a bypass run, what it did stays
+// as it is, and however the layer comes along, the build stays ended: the
+// second round is not released, and no revision is kept of it again.
+func TestAnEndedBuildLeavesWhatItDidNotOrganizeBesideTheMainLine(t *testing.T) {
+	rt := fixture(t) // T1's W1 holds c1 and c2; T2's W2, c1
+	g := &runner.Gate{Runner: &runner.Runner{}, Builds: rt}
+	dispatched, err := g.Dispatched(ctx, "E1", []string{"T1"})
+	must(t, err)
+	// The first attempt organizes W1's c1, then fails.
+	attempt := dispatched
+	attempt.State, attempt.Attempt, attempt.Run, attempt.Revision = runner.BuildRunning, 1, "first-build/E1/1", 2
+	must(t, rt.SaveBuild(ctx, attempt))
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: attempt.Run, Key: "part", Base: current(t, rt), Reason: "part of the first build", Ops: []semantic.Op{
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+	}})
+	must(t, err)
+	failed := attempt
+	failed.State, failed.Problems, failed.Revision = runner.BuildFailed, []string{"no concept is in effect"}, 3
+	must(t, rt.SaveBuild(ctx, failed))
+	if w, err := rt.Waiting(ctx); err != nil || w.New != 1 {
+		t.Fatalf("waiting while the failed build holds T1: %+v, %v; want W2's c1 alone", w, err)
+	}
+
+	ended, err := g.Ended(ctx, "E1")
+	if err != nil || ended.State != runner.BuildEnded || ended.Attempt != 1 || !slices.Equal(ended.Problems, failed.Problems) || ended.Revision != 4 {
+		t.Fatalf("ending the build: %+v, %v", ended, err)
+	}
+	if kept, _, err := rt.LoadBuild(ctx, "E1"); err != nil || kept.State != runner.BuildEnded || kept.Run != failed.Run {
+		t.Errorf("the build kept: %+v, %v", kept, err)
+	}
+	run, scope, err := rt.Claim(ctx, 0)
+	must(t, err)
+	if got := objects(scope); !slices.Equal(got, []string{"W1/c2", "W2/c1"}) {
+		t.Fatalf("a bypass run took %v; want what the attempt did not organize, W1's c2, with W2's c1", got)
+	}
+	// The bypass run organizes them, enough for a layer to be usable.
+	_, err = rt.Submit(ctx, agents, runtime.ChangeRequest{Run: run, Key: "bypass", Base: current(t, rt), Reason: "beside the main line", Ops: []semantic.Op{
+		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
+		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.AddNode{ID: "N3", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit Hanna", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+	}})
+	must(t, err)
+	must(t, settled(rt.Settle(ctx, run, runner.Scope{}, false)))
+	if w, err := rt.Waiting(ctx); err != nil || w.New != 0 {
+		t.Errorf("waiting once organized: %+v, %v", w, err)
+	}
+	for name, got := range map[string]func() (runner.Build, error){
+		"advanced":    func() (runner.Build, error) { return g.Advance(ctx, "E1") },
+		"tried again": func() (runner.Build, error) { return g.Retry(ctx, ended, 0) },
+		"ended again": func() (runner.Build, error) { return g.Ended(ctx, "E1") },
+	} {
+		if b, err := got(); err != nil || b.State != runner.BuildEnded || b.Released() || b.Revision != ended.Revision {
+			t.Errorf("the ended build %s: %+v, %v", name, b, err)
+		}
+	}
+	later := ended
+	later.State, later.Revision = runner.BuildRunning, ended.Revision+1
+	if err := rt.SaveBuild(ctx, later); !errors.Is(err, runner.ErrEnded) {
+		t.Errorf("a revision of an ended build: %v", err)
+	}
+}
+
 // TestACandidateIsNamedApartFromEveryOther: a candidate named as an object
 // of a run's scope is told apart from every other, whatever its work's and
 // its own IDs hold.

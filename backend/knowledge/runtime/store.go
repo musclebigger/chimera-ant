@@ -105,8 +105,8 @@ type Reader interface {
 	// WaitingCandidates returns up to limit, 0 for all, of the candidates
 	// of the work kept that no node was made of and no bypass run took up,
 	// and those a run took and put back, in the order they were written;
-	// not those of the tasks a first build not ready waits for, which are
-	// its own to organize.
+	// not those of the tasks a first build neither ready nor ended waits
+	// for, which are its own to organize.
 	WaitingCandidates(limit int) ([]semantic.Source, error)
 	// WaitingRechecks returns up to limit, 0 for all, of the open rechecks
 	// no bypass run took up since they last changed, and those a run took

@@ -59,6 +59,9 @@ func (s *builds) SaveBuild(ctx context.Context, b Build) error {
 	if b.Revision != kept.Revision+1 {
 		return fmt.Errorf("build %s revision %d: %w", b.Evaluation, b.Revision, ErrStaleBuild)
 	}
+	if kept.State == BuildEnded {
+		return fmt.Errorf("build %s: %w", b.Evaluation, ErrEnded)
+	}
 	if !ok && len(b.Dropped) > 0 || ok && !(slices.Equal(b.Tasks, kept.Tasks) && slices.Equal(b.Dropped, kept.Dropped)) && !Dropping(kept, b) {
 		return fmt.Errorf("build %s: %w", b.Evaluation, ErrOtherTasks)
 	}
@@ -232,6 +235,196 @@ func TestADroppedTaskIsNotWaitedFor(t *testing.T) {
 }
 
 func errOf(_ Build, err error) error { return err }
+
+// TestAnEndedBuildIsNeverTriedAgain: an Evaluation ended before its first
+// build released the second round ends the build in one revision, the
+// attempts and why the last failed kept, whether it waited or failed; ended,
+// it is never advanced, tried again nor dropped from, nor ended again. A
+// build ready is left as it is; one an attempt is being made at, to it.
+func TestAnEndedBuildIsNeverTriedAgain(t *testing.T) {
+	ctx := context.Background()
+	k := &knowledge{outcomes: []Outcome{{Version: "v2"}, {Version: "v3", Changes: []Change{chg("c1", "T1/c1", "a")}}}}
+	s := &space{}
+	bs := &builds{problems: []string{"no concept is in effect"}, work: map[string]bool{"T1": true}}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1"})))
+	failed, err := g.Advance(ctx, "E1")
+	if err != nil || failed.State != BuildFailed {
+		t.Fatalf("the build: %+v, %v", failed, err)
+	}
+	saves := bs.saves
+	ended, err := g.Ended(ctx, "E1")
+	if err != nil || ended.State != BuildEnded || ended.Released() || ended.Attempt != 1 || ended.Run != failed.Run ||
+		!slices.Equal(ended.Problems, failed.Problems) || ended.Revision != failed.Revision+1 || bs.saves != saves+1 {
+		t.Fatalf("ending a failed build: %+v, %v, %d revisions", ended, err, bs.saves-saves)
+	}
+	// The layer usable now, by what was organized beside the main line, the
+	// build stays ended, and the second round is not released.
+	bs.version, bs.problems = "v3", nil
+	for name, got := range map[string]func() (Build, error){
+		"advanced":    func() (Build, error) { return g.Advance(ctx, "E1") },
+		"tried again": func() (Build, error) { return g.Retry(ctx, ended, 0) },
+		"ended again": func() (Build, error) { return g.Ended(ctx, "E1") },
+	} {
+		if b, err := got(); err != nil || b.State != BuildEnded || b.Released() || b.Revision != ended.Revision {
+			t.Errorf("an ended build %s: %+v, %v", name, b, err)
+		}
+	}
+	if _, err := g.Dropped(ctx, "E1", "T1"); !errors.Is(err, ErrNotWaiting) {
+		t.Errorf("dropping a task of an ended build: %v", err)
+	}
+	if len(s.scopes) != 1 || bs.saves != saves+1 {
+		t.Errorf("an ended build ran %d times, kept %d revisions since", len(s.scopes), bs.saves-saves)
+	}
+
+	// Waiting: ended before it started, it never starts.
+	must(t, errOf(g.Dispatched(ctx, "E2", []string{"T2"})))
+	if b, err := g.Ended(ctx, "E2"); err != nil || b.State != BuildEnded {
+		t.Fatalf("ending a waiting build: %+v, %v", b, err)
+	}
+	bs.accept("T2")
+	if b, err := g.Advance(ctx, "E2"); err != nil || b.State != BuildEnded || len(s.scopes) != 1 {
+		t.Errorf("an ended build advanced, its work kept: %+v, %v, ran %d times", b, err, len(s.scopes))
+	}
+
+	// Ready: it holds no work back, and is left as it is.
+	must(t, errOf(g.Dispatched(ctx, "E3", []string{"T3"})))
+	bs.accept("T3")
+	ready, err := g.Advance(ctx, "E3")
+	if err != nil || !ready.Released() {
+		t.Fatalf("the build: %+v, %v", ready, err)
+	}
+	if b, err := g.Ended(ctx, "E3"); err != nil || !b.Released() || b.Revision != ready.Revision {
+		t.Errorf("ending a ready build: %+v, %v", b, err)
+	}
+
+	// Building, an attempt being made at it here: left to the attempt.
+	must(t, errOf(g.Dispatched(ctx, "E4", []string{"T4"})))
+	building, _, _ := bs.LoadBuild(ctx, "E4")
+	must(t, g.attempt(ctx, &building))
+	g.Runner.claim(building.Run)
+	if b, err := g.Ended(ctx, "E4"); !errors.Is(err, ErrBuilding) || b.State != BuildRunning || b.Revision != building.Revision {
+		t.Errorf("ending a build an attempt is made at: %+v, %v", b, err)
+	}
+	g.Runner.release(building.Run)
+
+	// Not kept, a build is not told ended.
+	must(t, errOf(g.Dispatched(ctx, "E5", []string{"T5"})))
+	bs.onSave = func(Build) error { bs.onSave = nil; return errors.New("the database is gone") }
+	if b, err := g.Ended(ctx, "E5"); err == nil || b.State != BuildWaiting {
+		t.Errorf("ending, the keeping failing: %+v, %v; want it as found, waiting", b, err)
+	}
+
+	if _, err := g.Ended(ctx, "E9"); err == nil {
+		t.Error("ending the build of a first round never dispatched")
+	}
+}
+
+// TestABuildLeftBuildingIsEnded: a build left building with no attempt made
+// at it, by a failure of Knowledge Runtime as its run began, or by a
+// restart, is ended as the Evaluation ends, its run ended as abandoned, not
+// made, so that its work is not held back for good.
+func TestABuildLeftBuildingIsEnded(t *testing.T) {
+	ctx := context.Background()
+	// The run's first record is not kept: the attempt errs, ctx live, and
+	// the build stays building.
+	k := &knowledge{failSave: 1}
+	s := &space{}
+	bs := &builds{work: map[string]bool{"T1": true}}
+	g := &Gate{Runner: newRunner(k, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1"})))
+	if b, err := g.Advance(ctx, "E1"); err == nil || b.State != BuildRunning {
+		t.Fatalf("an attempt whose run was not kept: %+v, %v", b, err)
+	}
+	k.mu.Lock()
+	k.failSave = 0 // the disk has room again
+	k.mu.Unlock()
+	b, err := g.Ended(ctx, "E1")
+	if err != nil || b.State != BuildEnded || len(b.Problems) != 1 || !strings.Contains(b.Problems[0], "left building") || len(s.scopes) != 0 {
+		t.Fatalf("ending a build left building: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+	if rec, ok, _ := k.LoadRun(ctx, b.Run); !ok || rec.Exit.Reason != Abandoned {
+		t.Errorf("its run %+v, kept %v; want it abandoned", rec, ok)
+	}
+
+	// Its run ended, the build's keeping fails: ended again, the run is
+	// found ended, not made, and the build is ended.
+	k = &knowledge{failSave: 1}
+	s = &space{}
+	bs = &builds{work: map[string]bool{"T1": true}}
+	g = &Gate{Runner: newRunner(k, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1"})))
+	if b, err := g.Advance(ctx, "E1"); err == nil || b.State != BuildRunning {
+		t.Fatalf("an attempt whose run was not kept: %+v, %v", b, err)
+	}
+	k.mu.Lock()
+	k.failSave = 0
+	k.mu.Unlock()
+	bs.onSave = func(b Build) error {
+		bs.onSave = nil
+		return errors.New("the database is gone")
+	}
+	if b, err := g.Ended(ctx, "E1"); err == nil || b.State != BuildRunning {
+		t.Fatalf("ending, the build's keeping failing: %+v, %v; want it as found, building", b, err)
+	}
+	if kept, _, _ := bs.LoadBuild(ctx, "E1"); kept.State != BuildRunning {
+		t.Fatalf("the build kept %+v; want it still building", kept)
+	}
+	saved := len(k.saved)
+	if b, err := g.Ended(ctx, "E1"); err != nil || b.State != BuildEnded || len(s.scopes) != 0 || len(k.saved) != saved {
+		t.Errorf("ended again: %+v, %v; the space was given %v, %d run records kept since", b, err, s.scopes, len(k.saved)-saved)
+	}
+
+	// Left by a restart, its run kept running.
+	k = &knowledge{}
+	bs = &builds{work: map[string]bool{"T1": true}}
+	before := &Gate{Runner: newRunner(k, &space{}), Builds: bs}
+	must(t, errOf(before.Dispatched(ctx, "E1", []string{"T1"})))
+	left, _, _ := bs.LoadBuild(ctx, "E1")
+	must(t, before.attempt(ctx, &left))
+	gen, err := k.Begin(ctx, left.Run)
+	must(t, err)
+	must(t, k.SaveRun(ctx, RunRecord{ID: left.Run, Generation: gen, Revision: 1, Budget: budget, Started: t0, State: Running, Layers: []Layer{{Number: 1, Scope: scope(item("T1/c1", "new"))}}}))
+	s = &space{}
+	after := &Gate{Runner: newRunner(k, s), Builds: bs}
+	if b, err := after.Ended(ctx, "E1"); err != nil || b.State != BuildEnded || len(s.scopes) != 0 {
+		t.Fatalf("ending a build left by a restart: %+v, %v; the space was given %v", b, err, s.scopes)
+	}
+	if rec, _, _ := k.LoadRun(ctx, left.Run); rec.Exit.Reason != Abandoned {
+		t.Errorf("its run %+v; want it abandoned", rec)
+	}
+}
+
+// TestAnAttemptMadeAsTheBuildEndsIsNotMade: an attempt whose keeping meets
+// the build ended meanwhile is not made: nothing runs, and the build stays
+// ended.
+func TestAnAttemptMadeAsTheBuildEndsIsNotMade(t *testing.T) {
+	ctx := context.Background()
+	s := &space{}
+	bs := &builds{problems: []string{"no concept is in effect"}, work: map[string]bool{"T1": true}}
+	g := &Gate{Runner: newRunner(&knowledge{outcomes: []Outcome{{Version: "v2"}}}, s), Builds: bs}
+	must(t, errOf(g.Dispatched(ctx, "E1", []string{"T1"})))
+	failed, err := g.Advance(ctx, "E1")
+	if err != nil || failed.State != BuildFailed {
+		t.Fatalf("the build: %+v, %v", failed, err)
+	}
+	var ended Build
+	bs.onSave = func(b Build) error {
+		if b.State == BuildRunning {
+			bs.onSave = nil
+			var err error
+			ended, err = g.Ended(ctx, "E1")
+			must(t, err)
+		}
+		return nil
+	}
+	if b, err := g.Retry(ctx, failed, 0); err != nil || b.State != BuildEnded || b.Revision != ended.Revision {
+		t.Errorf("an attempt made as the build ended: %+v, %v; want the build as it ended", b, err)
+	}
+	if kept, _, _ := bs.LoadBuild(ctx, "E1"); kept.State != BuildEnded || kept.Revision != ended.Revision || len(s.scopes) != 1 {
+		t.Errorf("kept %+v; the build ran %d times", kept, len(s.scopes))
+	}
+}
 
 // TestAFirstBuildThatLeavesNoUsableLayerFails: a build whose run ends
 // without a usable layer, or is stopped by a failure, fails, saying why, and

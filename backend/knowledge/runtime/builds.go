@@ -44,7 +44,8 @@ func (rt *Runtime) LoadBuild(ctx context.Context, evaluation string) (runner.Bui
 // the Evaluation that dispatched it. The first drops no task. A later one
 // waits for the tasks the first did, having dropped the same, or, while the
 // build waits, drops more (runner.Dropping); any other fails with an error
-// that wraps runner.ErrOtherTasks.
+// that wraps runner.ErrOtherTasks. A build that ended is kept as it ended:
+// a later revision of it fails with an error that wraps runner.ErrEnded.
 func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 	if b.Evaluation == "" {
 		return fmt.Errorf("%w: a build names its Evaluation", semantic.ErrInvalid)
@@ -66,6 +67,8 @@ func (rt *Runtime) SaveBuild(ctx context.Context, b runner.Build) error {
 			return err
 		case b.Revision != k.Revision+1:
 			return fmt.Errorf("runtime: build of %s, revision %d on %d: %w", b.Evaluation, b.Revision, k.Revision, runner.ErrStaleBuild)
+		case k.State == runner.BuildEnded:
+			return fmt.Errorf("runtime: build of %s, revision %d: %w", b.Evaluation, b.Revision, runner.ErrEnded)
 		case !(slices.Equal(b.Tasks, k.Tasks) && slices.Equal(b.Dropped, k.Dropped)) && !runner.Dropping(*k, b):
 			return fmt.Errorf("runtime: build of %s waits for %v, %v dropped, not %v, %v dropped: %w", b.Evaluation, k.Tasks, k.Dropped, b.Tasks, b.Dropped, runner.ErrOtherTasks)
 		}

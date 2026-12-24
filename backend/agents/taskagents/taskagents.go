@@ -86,6 +86,7 @@ type Gate interface {
 	Dropped(ctx context.Context, evaluation string, tasks ...string) (krunner.Build, error)
 	Advance(ctx context.Context, evaluation string) (krunner.Build, error)
 	Retry(ctx context.Context, b krunner.Build, most int) (krunner.Build, error)
+	Ended(ctx context.Context, evaluation string) (krunner.Build, error)
 }
 
 // Space is the space of Task Agents, assembled by component management: its
@@ -189,12 +190,20 @@ func (e *Evaluation) Run(ctx context.Context, task Task) (Result, error) {
 	}
 }
 
-// stop ends the Evaluation, with err, before the first build is released:
-// the build waits for none of the first round's tasks any more, so that the
-// work accepted is organized beside the main line. It does so however ctx
-// ended.
+// stop ends the Evaluation, with err, before the first build is released.
+// The Evaluation is over, each Run being of an ID of its own, and Task
+// Agents say so: the first build is ended, never to be tried again, and the
+// first round's work accepted is organized beside the main line. It does so
+// however ctx ended. A Run that dispatched no first round, or was refused
+// one, has no build of its own to end.
 func (r *run) stop(ctx context.Context, err error) error {
-	return errors.Join(err, r.release(context.WithoutCancel(ctx)))
+	if !slices.ContainsFunc(r.tracks(), func(t Track) bool { return t.Round == 1 }) {
+		return err
+	}
+	if _, end := r.e.Gate.Ended(context.WithoutCancel(ctx), r.e.ID); end != nil {
+		err = errors.Join(err, fmt.Errorf("taskagents: ending the first build: %w", end))
+	}
+	return err
 }
 
 // run is the state of an Evaluation's Run.
@@ -464,26 +473,6 @@ type failure struct{ err error }
 
 func (f *failure) Error() string { return f.err.Error() }
 func (f *failure) Unwrap() error { return f.err }
-
-// release drops from the first build every first-round task it waits for,
-// at once: those not accepted, whose work will not come, and those accepted,
-// whose work is then left to organizing beside the main line. A build no
-// longer waiting has taken the work up already, and is left as it is.
-func (r *run) release(ctx context.Context) error {
-	var tasks []string
-	for _, t := range r.tracks() {
-		if t.Round == 1 && t.State != Dropped {
-			tasks = append(tasks, t.Task)
-		}
-	}
-	if len(tasks) == 0 {
-		return nil
-	}
-	if _, err := r.e.Gate.Dropped(ctx, r.e.ID, tasks...); err != nil && !errors.Is(err, krunner.ErrNotWaiting) {
-		return fmt.Errorf("taskagents: letting go of the first round's tasks: %w", err)
-	}
-	return nil
-}
 
 // work has a Worker group do a and the space review each report, returning
 // it until it is accepted, and written, or dropped.
