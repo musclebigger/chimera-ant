@@ -209,6 +209,15 @@ def labels(value: str) -> list:
     return [w.lower() for w in WORD.findall(value) if not w[0].isdigit() and w[0] != "."]
 
 
+def marks(value: str) -> list:
+    """Each item's words that are not numbers and the signs of its numbers:
+    of a list, in any order, as the scorer takes a list's items; of any
+    other answer, as it is."""
+    if "," not in value and ";" not in value:
+        return [(labels(value), signs(value))]
+    return sorted((labels(i), signs(i)) for i in re.split(r"[,;]", re.sub(r"^\[|\]$", "", value)) if i.strip())
+
+
 def items(value: str) -> set:
     return {i.strip().lower() for i in re.split(r"[,;]", re.sub(r"^\[|\]$", "", value.strip())) if i.strip()}
 
@@ -231,10 +240,11 @@ def score(answer: str, expected: str) -> tuple:
         return False, "the answer is empty" if not a else "the answer is not empty, the expected answer is"
     if len(WORD.findall(a)) != len(WORD.findall(e)):
         return False, "the answer has %d words, the expected answer %d: it is not one answer as asked" % (len(WORD.findall(a)), len(WORD.findall(e)))
-    if labels(a) != labels(e):
-        return False, "the answer's words are not the expected answer's"
-    if signs(a) != signs(e):
-        return False, "the answer's numbers are not signed as the expected answer's"
+    for (al, asg), (el, esg) in zip(marks(a), marks(e)):
+        if al != el:
+            return False, "the answer's words are not the expected answer's"
+        if asg != esg:
+            return False, "the answer's numbers are not signed as the expected answer's"
     if not question_scorer(a, e):
         if "," in e or ";" in e:
             missing, extra = sorted(items(e) - items(a)), sorted(items(a) - items(e))
