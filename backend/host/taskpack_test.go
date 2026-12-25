@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,31 +12,50 @@ import (
 	"testing"
 )
 
-// taskPack writes a package of two data sources, a and b, into a directory of
-// its own.
+// taskPack writes a package of two data sources, a and b, a Harbor task,
+// into a directory of its own.
 func taskPack(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{"a.csv": "x\n1\n2\n", "b.csv": "y\n3\n"}
-	var list []any
+	config := `artifacts = ["/app/answer.txt"]
+
+[task]
+name = "pack/sums"
+
+[metadata.fuwalls]
+task_type = "测试"
+
+[metadata.fuwalls.compute]
+query_timeout_seconds = 5
+max_rows = 10
+max_result_bytes = 1000
+max_queries = 10
+
+[[metadata.fuwalls.data_sources]]
+name = "a"
+path = "a.csv"
+rows = 2
+
+[[metadata.fuwalls.data_sources]]
+name = "b"
+path = "b.csv"
+rows = 1
+`
+	if err := os.MkdirAll(filepath.Join(dir, "environment"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"a.csv", "b.csv"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(files[name]), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "environment", name), []byte(files[name]), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256([]byte(files[name]))
-		list = append(list, map[string]any{"path": name, "url": "https://example.com/" + name, "size": len(files[name]), "sha256": hex.EncodeToString(sum[:])})
+		config += fmt.Sprintf("\n[[metadata.fuwalls.files]]\npath = %q\nsize = %d\nsha256 = %q\n", name, len(files[name]), hex.EncodeToString(sum[:]))
 	}
-	manifest, _ := json.Marshal(map[string]any{
-		"name": "pack", "task_type": "测试",
-		"data_sources": []any{
-			map[string]any{"name": "a", "path": "a.csv", "rows": 2},
-			map[string]any{"name": "b", "path": "b.csv", "rows": 1},
-		},
-		"compute": map[string]any{"query_timeout_seconds": 5, "max_rows": 10, "max_result_bytes": 1000, "max_queries": 10},
-		"files":   list,
-	})
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o644); err != nil {
-		t.Fatal(err)
+	for name, text := range map[string]string{"task.toml": config, "instruction.md": "What is the sum of x?\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
@@ -51,7 +69,13 @@ func TestTheServiceServesATaskItsPackage(t *testing.T) {
 	toServer, toolsIn := io.Pipe()
 	toolsOut, fromServer := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- serveTaskPack([]string{"-package", dir, "-grant", "a"}, toServer, fromServer) }()
+	go func() {
+		err := serveTaskPack([]string{"-package", dir, "-grant", "a"}, toServer, fromServer)
+		// Ended, as on an error, it is asked and answers no more.
+		toServer.Close()
+		fromServer.Close()
+		done <- err
+	}()
 	answers := bufio.NewScanner(toolsOut)
 	ask := func(line string) string {
 		t.Helper()

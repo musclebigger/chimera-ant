@@ -1,7 +1,9 @@
-// Command fetch downloads the external test task packages named on the command
-// line (all of them, when none is named) into backend/entry/packages, and
-// checks every file against its package's manifest. Run it from
-// backend/entry.
+// Command fetch downloads the files of the external test task packages in
+// the datasets named on the command line (all of them, when none is named)
+// in backend/entry/packages, and checks every file against its package's
+// metadata. A dataset is a directory of packages, each a Harbor task; a file
+// is downloaded once, into packages/.cache, and linked from there into every
+// package that has it. Run it from backend/entry.
 package main
 
 import (
@@ -15,33 +17,47 @@ import (
 	"entry/taskpack"
 )
 
-// packages is where the packages are, from backend/entry.
-const packages = "packages"
+const (
+	// packages is where the datasets are, from backend/entry.
+	packages = "packages"
+	// cache is where each file is downloaded once.
+	cache = "packages/.cache"
+)
 
 func main() {
-	names := os.Args[1:]
-	if len(names) == 0 {
+	datasets := os.Args[1:]
+	if len(datasets) == 0 {
 		entries, err := os.ReadDir(packages)
 		if err != nil {
 			fail(err)
 		}
 		for _, e := range entries {
-			if _, err := os.Stat(filepath.Join(packages, e.Name(), "package.json")); e.IsDir() && err == nil {
-				names = append(names, e.Name())
+			if e.IsDir() && e.Name() != filepath.Base(cache) {
+				datasets = append(datasets, e.Name())
 			}
 		}
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
-	for _, name := range names {
-		dir := filepath.Join(packages, name)
-		err := taskpack.Fetch(context.Background(), client, dir, func(path string) { fmt.Printf("%s: downloading %s\n", name, path) })
-		if err == nil {
-			err = taskpack.Verify(dir)
-		}
+	for _, dataset := range datasets {
+		tasks, err := filepath.Glob(filepath.Join(packages, dataset, "*", "task.toml"))
 		if err != nil {
 			fail(err)
 		}
-		fmt.Printf("%s: complete\n", name)
+		if len(tasks) == 0 {
+			fail(fmt.Errorf("%s: no task in %s", dataset, filepath.Join(packages, dataset)))
+		}
+		for _, config := range tasks {
+			dir := filepath.Dir(config)
+			name := dataset + "/" + filepath.Base(dir)
+			err := taskpack.Fetch(context.Background(), client, dir, cache, func(path string) { fmt.Printf("%s: downloading %s\n", name, path) })
+			if err == nil {
+				err = taskpack.Verify(dir)
+			}
+			if err != nil {
+				fail(err)
+			}
+			fmt.Printf("%s: complete\n", name)
+		}
 	}
 }
 

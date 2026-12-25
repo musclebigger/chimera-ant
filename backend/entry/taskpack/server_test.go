@@ -3,7 +3,9 @@ package taskpack_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,13 +102,13 @@ func TestTheToolsAreServedOverMCP(t *testing.T) {
 // from one revision, as its checksum is of one: a branch moves on, and the
 // file would no longer match.
 func TestPackagesArePinned(t *testing.T) {
-	manifests, err := filepath.Glob(filepath.Join("..", "packages", "*", "package.json"))
-	if err != nil || len(manifests) == 0 {
+	configs, err := filepath.Glob(filepath.Join("..", "packages", "*", "*", "task.toml"))
+	if err != nil || len(configs) == 0 {
 		t.Fatalf("no package: %v", err)
 	}
 	pinned := regexp.MustCompile(`^https://huggingface\.co/datasets/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
-	for _, m := range manifests {
-		p, err := taskpack.Load(filepath.Dir(m))
+	for _, c := range configs {
+		p, err := taskpack.Load(filepath.Dir(c))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,25 +120,36 @@ func TestPackagesArePinned(t *testing.T) {
 	}
 }
 
-// TestDABstep: on the real data, when it has been downloaded (go run
-// ./cmd/fetch dabstep), the package opens with every source, each of the rows
-// its manifest says, and its first development question is answered by a
-// query, as its answer says.
+// TestDABstep: DABstep's development questions are ten scored tasks; on the
+// real data, when it has been downloaded (go run ./cmd/fetch dabstep), the
+// first opens with every source, each of the rows its metadata says, and is
+// answered by a query as its verifier's answer says.
 func TestDABstep(t *testing.T) {
-	dir := filepath.Join("..", "packages", "dabstep")
-	if _, err := os.Stat(filepath.Join(dir, "context", "payments.csv")); err != nil {
-		t.Skip("DABstep is not downloaded: go run ./cmd/fetch dabstep")
+	configs, err := filepath.Glob(filepath.Join("..", "packages", "dabstep", "*", "task.toml"))
+	if err != nil || len(configs) != 10 {
+		t.Fatalf("DABstep's development questions: %d tasks, %v", len(configs), err)
 	}
-	qs, err := taskpack.Questions(dir, "tasks/dev.jsonl")
-	if err != nil {
+	for _, c := range configs {
+		if p, err := taskpack.Load(filepath.Dir(c)); err != nil || !p.Scored || p.Artifact != "/app/answer.txt" {
+			t.Errorf("%s: scored %v, artifact %q, %v", c, p.Scored, p.Artifact, err)
+		}
+	}
+	dir := filepath.Join("..", "packages", "dabstep", "task-5")
+	if err := taskpack.Verify(dir); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("DABstep is not downloaded (go run ./cmd/fetch dabstep): %v", err)
+	} else if err != nil {
 		t.Fatal(err)
-	}
-	if len(qs) != 10 || qs[0].ID != "5" || qs[0].Answer != "NL" {
-		t.Fatalf("the development questions: %d, first %+v", len(qs), qs[0])
 	}
 	p, err := taskpack.Load(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasPrefix(p.Instruction, "Which issuing country has the highest number of transactions?") {
+		t.Errorf("task 5's instruction: %q", p.Instruction)
+	}
+	answer, err := os.ReadFile(filepath.Join(dir, "tests", "answer.txt"))
+	if err != nil || strings.TrimSpace(string(answer)) != "NL" {
+		t.Fatalf("task 5's answer: %q, %v", answer, err)
 	}
 	var every []string
 	for _, s := range p.DataSources {

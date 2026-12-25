@@ -23,8 +23,8 @@ import (
 
 // The functional test: an agent on a real model, Claude Code with the model
 // backend/.env configures (CC_BASE_URL, CC_MODEL, CC_API_KEY, CC_DIRECT),
-// answers DABstep's easy development questions with the package's tools
-// alone. It is skipped when the model is not configured, Claude Code is not on
+// answers the tasks of DABstep's easy development questions with the
+// package's tools alone. It is skipped when the model is not configured, Claude Code is not on
 // PATH, or DABstep is not downloaded.
 
 // The test binary is also the tool server the agent starts: with these set,
@@ -56,35 +56,43 @@ func TestE2EAnAgentAnswersWithThePackage(t *testing.T) {
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("Claude Code is not on PATH")
 	}
-	dir, err := filepath.Abs(filepath.Join("..", "packages", "dabstep"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "context", "payments.csv")); err != nil {
-		t.Skip("DABstep is not downloaded: go run ./cmd/fetch dabstep")
+	configs, err := filepath.Glob(filepath.Join("..", "packages", "dabstep", "*", "task.toml"))
+	if err != nil || len(configs) == 0 {
+		t.Fatalf("no DABstep task: %v", err)
 	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := claudecode.Harness{BaseURL: env["CC_BASE_URL"], Model: env["CC_MODEL"], APIKey: env["CC_API_KEY"], Direct: env["CC_DIRECT"] == "true"}
-	questions, err := taskpack.Questions(dir, "tasks/dev.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
 	right := 0
-	for _, q := range questions {
-		if q.Level != "easy" {
+	for _, c := range configs {
+		dir, err := filepath.Abs(filepath.Dir(c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := taskpack.Verify(dir); err != nil {
+			t.Skipf("DABstep is not downloaded (go run ./cmd/fetch dabstep): %v", err)
+		}
+		p, err := taskpack.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Level != "easy" {
 			continue
 		}
-		answer, calls := ask(t, h, self, dir, q)
-		ok := matches(answer, q.Answer)
+		want, err := os.ReadFile(filepath.Join(dir, "tests", "answer.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, calls := ask(t, h, self, dir, p)
+		ok := matches(answer, strings.TrimSpace(string(want)))
 		if ok {
 			right++
 		}
-		t.Logf("question %s: %q\n  answered %q (want %q, right %v) after %d tool calls:\n  %s", q.ID, q.Question, lastLine(answer), q.Answer, ok, len(calls), strings.Join(calls, "\n  "))
+		t.Logf("%s: %q\n  answered %q (want %q, right %v) after %d tool calls:\n  %s", p.Name, p.Instruction, lastLine(answer), strings.TrimSpace(string(want)), ok, len(calls), strings.Join(calls, "\n  "))
 		if !hasQuery(calls) {
-			t.Errorf("question %s was answered without querying the data", q.ID)
+			t.Errorf("%s was answered without querying the data", p.Name)
 		}
 	}
 	if right == 0 {
@@ -92,9 +100,10 @@ func TestE2EAnAgentAnswersWithThePackage(t *testing.T) {
 	}
 }
 
-// ask has the agent answer q with the package's tools alone, granted every
-// data source, and returns its answer and the tools it called.
-func ask(t *testing.T, h claudecode.Harness, self, dir string, q taskpack.Question) (string, []string) {
+// ask has the agent answer the task of package p in dir with the package's
+// tools alone, granted every data source, and returns its answer and the
+// tools it called.
+func ask(t *testing.T, h claudecode.Harness, self, dir string, p taskpack.Package) (string, []string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -103,10 +112,6 @@ func ask(t *testing.T, h claudecode.Harness, self, dir string, q taskpack.Questi
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	p, err := taskpack.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var sources []string
 	for _, s := range p.DataSources {
 		sources = append(sources, s.Name)
@@ -116,7 +121,7 @@ func ask(t *testing.T, h claudecode.Harness, self, dir string, q taskpack.Questi
 		calls []string
 	)
 	resp, err := h.Run(ctx, harness.Request{
-		Input: []byte(fmt.Sprintf("%s\n\n%s\n\n用任务包的工具在数据上查询来回答；最后一行只写答案。", q.Question, q.Guidelines)),
+		Input: []byte(fmt.Sprintf("%s\n用任务包的工具在数据上查询来回答；最后一行只写答案，也就是要写进 %s 的内容。", p.Instruction, p.Artifact)),
 		Env:   ws,
 		Tools: []harness.Tool{{
 			Name: "taskpack", Command: self,
@@ -136,7 +141,7 @@ func ask(t *testing.T, h claudecode.Harness, self, dir string, q taskpack.Questi
 		},
 	})
 	if err != nil {
-		t.Fatalf("question %s: %v", q.ID, err)
+		t.Fatalf("%s: %v", p.Name, err)
 	}
 	return string(resp.Output), calls
 }

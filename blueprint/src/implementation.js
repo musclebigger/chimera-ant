@@ -42,16 +42,16 @@ const work = [
 const objectProgress = {
   52: [
     ['任务定义', [
-      ['接收任务输入', 'partial', '任务包带来题目与标准答案（#37，backend/entry/taskpack 的 Questions）；经 Task Board 接收任务还没有（对象 58）'],
-      ['任务类型（必填）', 'done', '清单没有任务类型就拒绝加载（#37）'],
-      ['题目与标准答案', 'done', '题目文件一行一题，带答案的题目文件每题都要有答案，题数和清单一致；判分归 Evaluation（#37）'],
+      ['接收任务输入', 'partial', '任务包是一个 Harbor 任务：题面是 instruction.md，答案交付到 task.toml 唯一的 artifact（#42，backend/entry/taskpack）；经 Task Board 接收任务还没有（对象 58）'],
+      ['任务类型（必填）', 'done', 'task.toml 的 [metadata.fuwalls] 没有任务类型就拒绝加载（#37、#42）'],
+      ['题目与标准答案', 'done', '题目是 instruction.md；标准答案和评分规则只在 tests/（verifier）和 solution/ 里，从不交给答题的 agent，environment/ 里有和它们内容相同的文件就拒绝；没有 tests/ 的是盲测任务。DABstep 的 10 道开发题各是一个 Harbor 任务，verifier 用官方判分规则，Harbor 实跑 oracle 全得 1 分、nop 全得 0 分（#42）。判分归 Evaluation'],
     ]],
     ['任务包带来的执行环境', [
-      ['数据源目录与字段字典', 'done', '每个数据源一张表，字段字典是一份文档；数据、字典、文档都要在清单的文件里，打开前逐个校验 SHA-256（#37）'],
+      ['数据源目录与字段字典', 'done', '每个数据源一张表，字段字典是一份文档；数据、字典、文档都要在 [metadata.fuwalls] 的 files 里，打开前逐个校验 SHA-256（#37、#42）'],
       ['查询接口', 'done', 'MCP 的 list_sources、query、read_document，由 host taskpack-tools 在 agent 的 stdio 上提供（#37）'],
-      ['弹性计算配额', 'partial', '配额由清单给出：每条查询的时限、带回行数，一个任务的查询次数，查询在数据所在处执行（#37）；按需扩缩计算还没有'],
+      ['弹性计算配额', 'partial', '配额由 [metadata.fuwalls] 的 compute 给出：每条查询的时限、带回行数，一个任务的查询次数，查询在数据所在处执行（#37）；按需扩缩计算还没有'],
       ['访问权限（只读，按任务授权）', 'done', '任务只读被授权的数据源，由 SQLite 的 authorizer 在引擎层逐条语句把关（#37）'],
-      ['任务参数（如重要性水平）', 'done', '清单的 parameters，经 list_sources 告诉任务（#37）'],
+      ['任务参数（如重要性水平）', 'done', '[metadata.fuwalls] 的 parameters，经 list_sources 告诉任务（#37、#42）'],
     ]],
   ],
   58: [
@@ -421,6 +421,8 @@ const verRun = '2026-12-21 #11 功能测试：成员提交时写上读到的版�
 const evRun = '2026-12-21 #5 功能测试：成员记证据、标支持或反驳、验证节点，backend/testbed/.runs/TestE2EKnowledgeRunner/20261221-135411 与 TestE2EKnowledgeRunnerResume/20261221-140310'
 const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据所在的数据源，再跑一轮复核，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261221-183424'
 const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
+const harborRun = '2026-12-25 #42 用 Harbor 0.25 实跑 DABstep dataset：oracle agent 与 nop agent 各跑 10 题'
+const harborTaskAgentsRun = '2026-12-25 #42 题面改为 Harbor 任务的 instruction.md 后重跑 Task Agents，backend/testbed/.runs/TestE2ETaskAgents/20261225-020359'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
@@ -494,6 +496,7 @@ export const sediment = {
       ['问数要有真正的查询通道：临时空间里问数和追踪只能根据局面描述作答，追踪明确说手上没有每个任务的主体、期间、口径明细。真 Task Agents 要能查询 Knowledge Runtime 的语义层（带版本），并有结构化的任务追踪记录。', taskRun],
       ['问数和派发要分开：派发方案里的第一个任务是「只用现有 86 个节点重算，不新取数」，这本该是 Task Agents 自己问数，不该占用一个 Worker。', taskRun],
       ['派发要以任务包的数据源为边界：派出的任务要求退货台账、红字发票等数据，但局面里没有说任务包是否提供。真 Task Agents 派发前要知道外部测试任务包有哪些数据源和查询接口。', taskRun],
+      ['Harbor 的题面写着交付方式（把答案写进 /app/answer.txt），可 Task Agents 不写文件：输入里在题面后加一句「回答会原样写进 /app/answer.txt 交付：只写要交付的内容本身」。真模型两次回答都只交了 NL，没有被写文件的要求带偏。把回答写成 artifact、交给 verifier，是 Evaluation 的事。', harborTaskAgentsRun],
     ],
   },
   52: {
@@ -510,6 +513,11 @@ export const sediment = {
       ['工具由任务带来，不是 harness 的权限：agent 只拿到任务包的三个工具（list_sources、query、read_document），不需要开放 shell 或写文件。harness 要做的只是把任务带来的工具接给 agent，并只允许这些工具（Claude Code 用 --strict-mcp-config，不读用户自己配置的 MCP）。', '2026-12-20 实现 harness 的 Request.Tools'],
       ['计算配额里的内存上限不能靠默认值：查询中途要留住的行（排序、去重、物化的 CTE、递归队列）能不能不占内存，取决于 SQLite 把临时数据放在文件还是内存。驱动编译时默认放文件，所以原来就没有超限，但没有一行代码保证它。实测 30 万行、约 300 MB 的排序、物化和去重：默认时进程增长不到 200 MiB，改成 temp_store = MEMORY 后分别涨到 0.6 GB、0.6 GB 和 3 GB。现在由连接显式设置 temp_store = FILE，并有测试守着。这个驱动不做内存统计，SQLite 的堆上限不生效，所以只能这样从源头不让行留在内存里。', '2026-12-24 PR #40 合并后的 codex 评审（#37）'],
       ['任务包的文件要在它自己的目录里读写，并且「校验过」和「用到的」必须是同一份字节：只看路径写法，包里一个指向别处的链接就能让下载写到包外；先校验、后另开文件读，中间文件被换掉，就会用旧清单的指纹记下新数据。改为经 os.Root 访问包目录，建库时边读边再算一遍 SHA-256。', '2026-12-24 PR #40 合并后的 codex 评审（#37）'],
+      ['任务包改用 Harbor 任务后，答案从结构上就和 agent 看到的东西分开了：#37 的清单要靠一条条规则挡住答案泄漏（文档不能是带答案的题目文件，也不能是它的副本）；Harbor 里答案和评分规则只在 tests/、solution/，taskpack 只需核对 environment/ 里没有和它们内容相同的文件。', '2026-12-25 #42 与 owner 讨论后改用 Harbor 格式'],
+      ['Harbor 任务各自完整，同一个 dataset 的题却共用数据：DABstep 每道题都要那份 23.6 MB 的交易表，各存一份就是题数那么多倍。改为每个文件按 SHA-256 只下载一次进缓存，再硬链接进各任务：10 个任务和缓存共用一份（链接数 11），没有重新下载。正式题有 450 道，这一点更要紧。', '2026-12-25 #42 go run ./cmd/fetch'],
+      ['公开基准自带的判分规则不一定挡得住投机：DABstep 官方判分为了接受合理的写法变体，按单词子集匹配，数值只取第一个数、不看正负号，有数字的答案只比数字，于是「NL or Not Applicable」、在答案后附一段说明、只交「Applicable」、把负数写成正数、第 2697 题交「A:13.57」（应为 E）都判对。Harbor 任务的 verifier 检查分两轮指出这些；官方判分原样保留，外面加上「词数和不是数字的词与标准答案一样、每个数的正负号一致」，并用每题的正反例（cases.json）核对：26 个投机答案只用官方判分全被判对，加上检查后全被判错。', '2026-12-25 #42 harbor-verifier-check v1 第 1、2 轮'],
+      ['检查记录不能放进任务目录：第 1 轮任务检查要求任务目录里留下检查过程，第 2 轮又指出放进去的 review.md 写着标准答案和得分，会随任务交出去。评审模型前后两轮的要求会互相冲突，要按「答案不随任务交出」这条原则取舍；记录挪到 dataset 层的 REVIEW.md。', '2026-12-25 #42 harbor-tasks-check v1 第 1、2 轮'],
+      ['verifier 要先用 Harbor 自己跑一遍：oracle（参考解）10 题都得 1 分，nop（什么都不交）10 题都得 0 分，才能确认判分跑得通，也不会把空交付判成功。没交答案时 verifier 在 result.json 里写明找不到答案文件，再给 0 分。', harborRun],
       ['由数据派生的缓存不要放进数据所在的目录：库原来缓存在包目录里，codex 连着三轮各指出一处新问题：清理旧库误删同名文件，目录检查之后被换成链接，库文件权限放宽，经包内链接误删清单文件。每补一处都牵出下一处，根子在于包目录别人也能写。先改成每个任务在私有临时目录里建库，codex 第 4 轮又指出 Windows 上目录权限挡不住共享 TEMP 的 ACL、数据源名撞上 con 之类的设备名，还是落盘带来的。最后让库根本不落盘：每个任务在进程内存里建库（SQLite 的 memdb，名字随机），挂上后只读，连接关掉就释放；指纹、旧库清理、保留目录名、库被删后的重试、路径的 URI 转义整块删掉。代价是每次打开重建（DABstep 约 0.8 秒），数据源整个占内存。真要缓存时，应放在 host 自己管、别人写不进的地方。', '2026-12-24 PR #40 合并后的 codex 第 2～4 轮评审（#37）'],
     ],
   },

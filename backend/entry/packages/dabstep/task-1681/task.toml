@@ -1,0 +1,115 @@
+schema_version = "1.4"
+artifacts = ["/app/answer.txt"]
+
+[task]
+name = "dabstep/task-1681"
+description = "DABstep dev question 1681 (hard)"
+
+[agent]
+timeout_sec = 3600
+
+[verifier]
+timeout_sec = 120
+network_mode = "no-network"
+
+[environment]
+cpus = 1
+memory_mb = 2048
+
+[metadata]
+difficulty = "hard"
+
+[metadata.fuwalls]
+task_type = "支付数据分析"
+summary = "一家支付处理商的交易明细、费率规则和商户资料，加一份定义业务概念的手册。题目要结合多份数据和手册多步推理才能答出，答案是可自动判分的事实值。"
+source = "https://huggingface.co/datasets/adyen/DABstep"
+license = "CC BY 4.0"
+attribution = "DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra, licensed under CC BY 4.0"
+
+[metadata.fuwalls.compute]
+query_timeout_seconds = 30
+max_rows = 200
+max_result_bytes = 20000
+max_queries = 500
+
+[[metadata.fuwalls.data_sources]]
+name = "payments"
+path = "context/payments.csv"
+kind = "表"
+rows = 138236
+dictionary = "context/payments-readme.md"
+description = "支付交易明细：商户、卡组织、时间、金额、发卡国与 IP 国、设备、是否欺诈争议、是否被拒、ACI、收单国等 21 个字段（合成数据）"
+
+[[metadata.fuwalls.data_sources]]
+name = "fees"
+path = "context/fees.json"
+kind = "规则"
+rows = 1000
+description = "费率规则：按卡组织、账户类型、结算延迟、月欺诈水平、月交易量、商户类别码、借贷记、ACI、是否境内匹配，给出固定费和费率"
+
+[[metadata.fuwalls.data_sources]]
+name = "merchants"
+path = "context/merchant_data.json"
+kind = "参考数据"
+rows = 30
+description = "商户资料：结算延迟、收单行、商户类别码、账户类型"
+
+[[metadata.fuwalls.data_sources]]
+name = "merchant_category_codes"
+path = "context/merchant_category_codes.csv"
+kind = "参考数据"
+rows = 769
+description = "商户类别码（MCC）及其说明"
+
+[[metadata.fuwalls.data_sources]]
+name = "acquirer_countries"
+path = "context/acquirer_countries.csv"
+kind = "参考数据"
+rows = 8
+description = "收单行所在国家"
+
+[[metadata.fuwalls.documents]]
+path = "context/manual.md"
+description = "业务手册：账户类型、商户类别码、ACI、费率计算、欺诈相关费用等概念的定义，题目里的术语以它为准"
+
+[[metadata.fuwalls.files]]
+path = "context/payments.csv"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/payments.csv"
+size = 23581339
+sha256 = "5fbb26210a45427d7a6560cfab3a362a08e4067f27cd03695f211a51c47ffc25"
+
+[[metadata.fuwalls.files]]
+path = "context/payments-readme.md"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/payments-readme.md"
+size = 1719
+sha256 = "8754b92d0b3127856ff72266ea482995d2a1f6a34d0a12732f7c26f527f2c4a5"
+
+[[metadata.fuwalls.files]]
+path = "context/fees.json"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/fees.json"
+size = 531118
+sha256 = "9a833666ae9be5a8e756dd1fe076c72e7c502d64161315ffa8fee9e5bf2599dc"
+
+[[metadata.fuwalls.files]]
+path = "context/merchant_data.json"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/merchant_data.json"
+size = 6857
+sha256 = "f158e834de27ee8407e99d9c32da690357981d2770958fd302a9bb79ced83581"
+
+[[metadata.fuwalls.files]]
+path = "context/merchant_category_codes.csv"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/merchant_category_codes.csv"
+size = 26611
+sha256 = "83247d79f5ddcdd180e02f184b644f4912731942a2fc58d91f2a06b911d04b41"
+
+[[metadata.fuwalls.files]]
+path = "context/acquirer_countries.csv"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/acquirer_countries.csv"
+size = 194
+sha256 = "6744cf1962e4b5086342821e627f4557c32f06c3c58e8b0ff3b449dcc634f37f"
+
+[[metadata.fuwalls.files]]
+path = "context/manual.md"
+url = "https://huggingface.co/datasets/adyen/DABstep/resolve/09d927a846c4ac410f4f19e115a62816f68b0321/data/context/manual.md"
+size = 22127
+sha256 = "bb7f4ca6fdc759af1f480702b3a3b12e17e9293b0d38a1dbfbbc8ffc1e572d2c"

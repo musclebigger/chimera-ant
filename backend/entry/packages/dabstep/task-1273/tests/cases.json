@@ -1,0 +1,67 @@
+[
+  {
+    "answer": "0.120132",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  0.120132\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "0.120132\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is 0.120132",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "120132",
+    "reward": 0,
+    "why": "part of the answer"
+  },
+  {
+    "answer": "Not Applicable",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "0.120132 or Not Applicable",
+    "reward": 0,
+    "why": "the answer among others"
+  },
+  {
+    "answer": "0.120132 EUR",
+    "reward": 1,
+    "why": "the number with its currency"
+  },
+  {
+    "answer": ".120132",
+    "reward": 1,
+    "why": "the number without its leading zero"
+  },
+  {
+    "answer": "-0.120132",
+    "reward": 0,
+    "why": "the number with the other sign"
+  },
+  {
+    "answer": "1.240264",
+    "reward": 0,
+    "why": "another number"
+  }
+]

@@ -61,7 +61,7 @@ var ErrQuotaUsed = errors.New("the task has run all the queries its compute allo
 // it queries read-only where the data lives, within the package's compute.
 type Env struct {
 	maxArgs int      // how many arguments an SQL function takes on the connection
-	root    *os.Root // the package's directory, its documents read through it
+	root    *os.Root // the package's environment, its documents read through it
 	pkg     Package
 	grant   map[string]bool
 	usage   string // the file the task's queries are counted in, if any
@@ -75,29 +75,25 @@ type Env struct {
 }
 
 // Open opens the package in dir for task: it checks every file of the package
-// against the manifest, builds the granted data sources' databases, and opens
+// against its metadata, builds the granted data sources' databases, and opens
 // them so that the task can read those sources and nothing else, as SQLite
 // itself enforces: the task's connection is an empty database the granted
 // sources' databases alone are attached to, read-only.
 func Open(ctx context.Context, dir string, task Task) (*Env, error) {
-	root, err := os.OpenRoot(dir)
+	root, p, err := openTask(dir)
 	if err != nil {
 		return nil, err
 	}
-	e, err := openIn(ctx, root, dir, task)
+	e, err := openIn(ctx, root, p, task)
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
 	return e, nil
 }
 
-// openIn opens the package in dir, opened as root, for task. The environment
-// it returns closes root with itself.
-func openIn(ctx context.Context, root *os.Root, dir string, task Task) (*Env, error) {
-	p, err := load(root, dir)
-	if err != nil {
-		return nil, err
-	}
+// openIn opens package p, its environment opened as root, for task. The
+// environment it returns closes root with itself.
+func openIn(ctx context.Context, root *os.Root, p Package, task Task) (*Env, error) {
 	granted, err := p.granted(task.Sources)
 	if err != nil {
 		return nil, err

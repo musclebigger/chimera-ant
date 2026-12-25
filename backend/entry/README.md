@@ -14,57 +14,82 @@
 - 计算配额
 - 访问权限
 - 任务参数
-- 题目与标准答案
+- 题目，以及判分的 verifier
 
 Task Agents 把题目拆成任务派给 Worker，Worker 用任务包的查询接口在数据所在处计算，只把结果带回来。
 
-每个包是 [packages](packages/) 下的一个目录，用清单 `package.json` 描述。只有清单进版本库；数据和由数据建成的查询库都不进版本库，由清单里每个文件的下载地址和 SHA-256 取回、校验。下载地址要固定在数据集的某一个提交上（比如 HuggingFace 的 `resolve/<提交>/`），不能跟着分支走，否则上游一更新，文件就和清单对不上了：
+### Harbor 任务
+
+一个任务包就是一个 [Harbor](https://github.com/laude-institute/harbor) 任务：
+
+| 路径 | 内容 |
+|---|---|
+| `instruction.md` | 题面：问什么，答案按什么格式交付 |
+| `task.toml` | Harbor 的任务配置。fuwalls 读其中几项：`[task]` 的 `name`（`org/name`，不含 `..`）；`artifacts`，只能有一个，是答案交付到的路径；`[metadata]` 的 `difficulty`，是难度；`[metadata.fuwalls]`，fuwalls 需要的执行环境（见「元数据」）。时限、资源、网络等其他设置，以及 `[metadata]` 里 Harbor 任务自己放的其他键（比如 Harbor 任务模板里的 `category`），都归 Harbor |
+| `environment/` | agent 能看到的东西：Dockerfile，以及数据和文档 |
+| `tests/`（可选） | verifier，入口是 `tests/test.sh`，按 Harbor 的约定把分数写进 `/logs/verifier/reward.txt`。没有 `tests/` 的任务是盲测：照样回答，只是不判分 |
+| `solution/`（可选） | 参考解，Harbor 的 oracle agent 用它验证 verifier 能给满分 |
+
+一组任务是一个 dataset：一个目录，每个子目录是一个任务。dataset 放在 [packages](packages/) 下。
+
+fuwalls 的 Worker 不进容器：Dockerfile 不执行，只把 `[metadata.fuwalls]` 里列出的 `environment/` 文件装进查询接口。Dockerfile 留着，是为了让任务包仍是合法的 Harbor 任务，verifier 和其他 Harbor agent 照常用它。答案和评分规则只在 `tests/`、`solution/` 里，任务包从不把它们交给答题的 agent。`taskpack` 只用它们做两件事：看任务有没有 verifier；读出 `tests/`、`solution/` 里每个普通文件（空文件除外，它什么也藏不了），算出 SHA-256，核对 `environment/` 里列出的文件没有和它们一字不差的。这是逐字节的比对：内容差一个字节（比如少个换行）的副本、`tests/` 里指向别处的链接，都核对不到。
+
+### 下载
+
+数据和由数据建成的查询库都不进版本库。`[metadata.fuwalls]` 的 `files` 写明每个文件的路径（相对 `environment/`）、大小、SHA-256，以及下载地址；没有下载地址的文件随任务一起交来，比如人上传的任务包。下载地址要固定在数据集的某一个提交上（比如 HuggingFace 的 `resolve/<提交>/`），不能跟着分支走，否则上游一更新，文件就和元数据对不上了：
 
 ```sh
 cd backend/entry
-go run ./cmd/fetch          # 下载所有包
+go run ./cmd/fetch          # 下载所有 dataset
 go run ./cmd/fetch dabstep  # 只下载一个
 ```
 
-已经存在且校验一致的文件不会重复下载；下载的文件和清单对不上时拒绝保留。每次下载都写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到包里别的文件。
+每个文件只下载一次，放进 `packages/.cache`，以 SHA-256 命名，再硬链接进每个用到它的任务；链接不了（比如不在同一个卷上）就复制。所以同一个 dataset 的题共用一份数据，不会每题各存一份。已经存在且校验一致的文件不会重复下载；下载的文件和元数据对不上时拒绝保留。每次下载、链接或复制都先写进自己新建、随机命名的临时文件（名字长度固定，和目标文件名无关，所以文件名再长也能下载），校验一致才替换目标文件，所以同时下载同一个文件不会互相覆盖，也不会碰到任务里别的文件。下载被强行中断时，这个临时文件（`.<随机名>.part`）会留下，不会自动清掉。缓存里的文件不是普通文件（比如是链接）时也改为复制。版本库只忽略下载来的文件（`packages/.gitignore`，按 dataset 写，新加的 dataset 要在这里加上它下载到的目录），随任务交来的文件跟任务一起进版本库；任务的题面、配置、`tests/` 和 `solution/` 里的文本文件、Dockerfile 一律用 LF（`packages/.gitattributes`），`environment/` 里的其他文件逐字节保留（不当作文本，签出时不转换换行），它们的 SHA-256 写在 `task.toml` 里。所以 `environment/` 里要在容器里运行的脚本（Dockerfile 以外），要自己保证是 LF。
 
-包的文件只在包目录里读写：包里的子目录如果是指向别处的链接（符号链接或 Windows 的 junction），下载、校验、建库、读数据、读文档和题目都不会经由它走到包外，而是报错。
+任务的文件只在 `environment/` 里读写：`environment/` 本身或其中的子目录如果是指向别处的链接（符号链接或 Windows 的 junction），下载、校验、建库、读数据和读文档都不会经由它走到外面，而是报错。只有一处例外：硬链接是按路径建的（Go 的 `os.Root` 没有建硬链接的方法），如果在建好目录之后、建链接之前，有人把那个目录换成指向别处的链接，硬链接会建到外面；随后经 `environment/` 找不到这个文件，下载报错，任务里不会用到它。这需要有人能在下载时改写任务目录。
 
-### 清单
+### 元数据
+
+`task.toml` 的 `[metadata.fuwalls]`（难度用 Harbor 的 `[metadata]` 里的 `difficulty`）：
 
 | 字段 | 内容 |
 |---|---|
-| `name`、`title`、`summary` | 包名（a-z、0-9、`_`、`-`，字母开头）、标题、简介 |
 | `task_type` | 任务类型，**必填**。它决定 Task Agents 用哪套提示词和 Skills |
+| `summary` | 任务包的简介 |
 | `data_sources` | 数据源目录：每个数据源是一张表。字段有名字（a-z、0-9、`_`，字母开头；不能是 SQLite 自己用的名字：`main`、`temp`、`sqlite_` 开头的名字、`json_each`、`json_tree`）、文件（CSV 带表头，或 JSON 对象数组）、类型、行数、字段字典（一份文档）和说明 |
 | `documents` | 题目里的术语以之为准的文档，比如业务手册 |
-| `tasks` | 题目文件：题数、是否带标准答案、难度分布、怎么判分 |
 | `compute` | 计算配额：`query_timeout_seconds` 是每条查询的时限，`max_rows` 和 `max_result_bytes` 是每条查询最多带回的行数和字节数，`max_queries` 是一个任务最多查询几次；四项都必须大于 0 |
 | `parameters` | 任务参数，比如重要性水平（可选） |
 | `source`、`license`、`attribution` | 来源、许可与署名 |
-| `files` | 组成这个包的每个文件：路径、下载地址、大小、SHA-256 |
+| `files` | `environment/` 里 agent 要读的每个文件：路径、下载地址（随任务交来的文件不写）、大小、SHA-256 |
 
-`taskpack.Load` 读清单时，以下情况会拒绝并说明原因：
+`taskpack.Load` 读任务包时，以下情况会拒绝并说明原因：
 
+- `[task]` 没有 `name`，或不是 `org/name`；
+- 没有 `instruction.md`，或它是空的；
+- 没有 `environment/`；
+- `artifacts` 不是恰好一个绝对路径；
+- 任务分成多步（`steps`）：一个任务是一道题，回答一次；
+- 有 `tests/` 却没有 `tests/test.sh`；
 - 没有任务类型；
-- 数据源、字段字典、文档或题目文件不在 `files` 里（这样就无法校验）；
-- 文件路径跑出包目录；
+- 数据源、字段字典或文档不在 `files` 里（这样就无法校验）；
+- 文件路径跑出 `environment/`；
+- `environment/` 里列出的文件和 `tests/` 或 `solution/` 里某个文件内容一样（SHA-256 相同）：答案和评分规则不能让答题的 agent 看到。verifier 在任务环境里跑，读得到环境里的数据，不必在 `tests/` 里再放一份；
 - 同一个文件登记两次，包括只差大小写的路径（Windows、macOS 的文件系统不区分大小写，那就是同一个文件）；
 - 两份文档或字典去掉扩展名后同名（读文档时按这个名字称呼），也不区分大小写；
 - 一个文件既是文档又是某个数据源的字段字典，或者文档的内容和某个字段字典一模一样（文档人人可读，字典只随数据源的授权可读）；
 - 文档或字段字典就是某个数据源的数据文件，或者内容和它一模一样（SHA-256 相同）：那样数据就能绕过授权被读出来；
-- 文档或字段字典就是带答案的题目文件，或者内容和它一模一样：答案不该给答题的 agent 看到；
 - 配额没有设置；
-- 有不认识的字段。
+- `[metadata.fuwalls]` 里有不认识的字段（`[metadata]` 里其他的键归 Harbor 任务自己，不检查）。
 
-题目文件一行一个 JSON 对象，字段是 `task_id`、`question`、`guidelines`、`level` 和 `answer`。`taskpack.Questions` 读出题目：题目文件必须和清单的大小、SHA-256 一致（改过的答案不会被当成包里的答案），带答案的题目文件里每题都必须有答案，题数必须和清单一致。怎么判分不归任务包管，判分是 Evaluation 的事；清单只说明这些题打算怎么判分。
+题目就是 `instruction.md`，答案交付到 `artifacts` 那个路径。判分不归任务包管：verifier 由 Evaluation 按 Harbor 的方式运行。
 
 ### 执行环境
 
 `taskpack.Open(ctx, dir, task)` 为一个任务打开任务包：
 
-- **完整**：打开前按清单校验每个文件，任何一个对不上都不打开。
-- **建库**：每个数据源建成单独的一个 SQLite 库，库里只有它的一张表。只建任务被授权的那些。建库读的就是校验过的那份数据：读的同时再算一遍 SHA-256，和清单对不上（校验之后文件被换了）就拒绝。建库时核对行数，和清单写的 `rows` 不一致就拒绝，因为 `list_sources` 就是按清单把数据规模告诉任务的。
+- **完整**：打开前按元数据校验每个文件，任何一个对不上都不打开。
+- **建库**：每个数据源建成单独的一个 SQLite 库，库里只有它的一张表。只建任务被授权的那些。建库读的就是校验过的那份数据：读的同时再算一遍 SHA-256，和元数据对不上（校验之后文件被换了）就拒绝。建库时核对行数，和元数据写的 `rows` 不一致就拒绝，因为 `list_sources` 就是按元数据把数据规模告诉任务的。
   - 库建在进程的内存里（SQLite 的 memdb），每个库的名字为这个任务随机生成，同一进程里的连接按名字找到它，以只读方式挂上；所有连接都关掉时库就释放。库不落到任何文件上：不放进包目录，不进临时目录，不在任务之间共用，所以别人读不到也换不了任务的库，文件的权限、路径、Windows 的保留文件名都与它无关，进程被强行结束也不留下什么。多个任务同时打开同一个包时各建各的，数据变了之后新打开的任务读新数据，还开着的任务照常读它自己的库。代价有三点：每次打开都要重新建库（DABstep 全部五个数据源约 0.8 秒），打开时用的 context 结束了，读数据和插入就停下；数据源整个占内存，规模由任务包定，和查询怎么写无关（查询中途留住的行仍然写临时文件，见「配额」）；一个数据源的库最大 1 GiB，这是这个 SQLite 构建给内存库定的上限，超过时打开报 `database or disk is full`。加载时本来就要把整个数据源先读进内存再插入，所以到了这个规模，需要的是流式加载，加上由 host 放在它自己管、别人写不进的地方的落盘库，而不是把库缓存回包目录。
   - CSV 按列推断类型：全是整数的为 INTEGER，全是数的为 REAL，全是 true/false 的存成 1/0，其余为 TEXT；空值为 NULL；没有列名的列叫 `unnamed_<序号>`（JSON 里没有名字的键也一样）；SQLite 的列名不区分大小写，只差大小写的几列里，第一个保留原名，后面的依次加上 `_2`、`_3`……（跳过已有的名字），`list_sources` 列出的就是这些名字；电子表格存 CSV 时带的字节顺序标记（BOM）在解析之前去掉，不算进第一列的名字，第一列的名字带引号也一样。数字只认普通十进制写法，比如 `-7`、`0.5`、`2.5E-3`；超出 INTEGER 范围的整数和 JSON 里一样按 REAL 存（因此只保留约 16 位有效数字），整列仍按数字比较和排序。带前导零的编码（比如 `0742`）、Go 认得的其他数字写法（比如 `0x1p3`、`2024_01`）、`nan`/`Inf` 这类词都按文本存。
   - JSON 对象数组每个对象一行，列按键第一次出现的顺序排列；嵌套的数组和对象存成 JSON 文本，用 `json_each`、`json_extract` 读取。一个键都没有的 JSON 数据源（比如 `[]`）建不出表，拒绝并说明原因。
@@ -93,13 +118,15 @@ go run ./cmd/fetch dabstep  # 只下载一个
 
 host 自己就是这个工具服务：Agent 的 harness 用 `host taskpack-tools -package <包目录> -grant <数据源,…> [-usage <文件>]` 在 stdio 上启动它。
 
-## 现有的包
+## 现有的 dataset
 
-| 包 | 任务类型 | 数据 | 题目 | 许可 |
+| dataset | 任务类型 | 数据 | 题目 | 许可 |
 |---|---|---|---|---|
-| `dabstep` | 支付数据分析 | 13.8 万条支付交易（21 个字段，约 23.6 MB）、1,000 条费率规则、30 家商户资料、769 个商户类别码、8 个收单国家，加一份定义业务概念的手册 | 10 道开发题带标准答案，本地可判分；450 道正式题答案不公开，要提交官方排行榜判分 | CC BY 4.0 |
+| `dabstep` | 支付数据分析 | 13.8 万条支付交易（21 个字段，约 23.6 MB）、1,000 条费率规则、30 家商户资料、769 个商户类别码、8 个收单国家，加一份定义业务概念的手册 | 10 道开发题，每题一个 Harbor 任务，verifier 用 DABstep 官方的判分规则比对标准答案 | CC BY 4.0 |
 
-`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。
+`dabstep` 来自 [DABstep](https://huggingface.co/datasets/adyen/DABstep)（Adyen 与 Hugging Face）：DABstep: Data Agent Benchmark for Multi-step Reasoning © 2025 by Alexander David Egg, Martin Iglesias Goyanes, Andreu Mora, Friso H. Kingma, Thomas Wolf, Leandro Von Werra，以 CC BY 4.0 授权。交易数据是合成的。各任务的 `tests/score.py` 里是 DABstep 官方的判分代码（[adyen/DABstep](https://huggingface.co/spaces/adyen/DABstep) 的 `dabstep_benchmark/evaluation/scorer.py`，同样以 CC BY 4.0 授权），原样保留，外面加了几项检查：官方判分按单词子集匹配，数值只取第一个数、不看正负号，有数字的答案只比数字，罗列几个答案、在答案后附说明、只交部分答案、把符号写反、数字对而标签错都会被判对；所以答案的词数和不是数字的词都要和标准答案一样，每个数的正负号要一致（空白和换行不算，列表可以分行写，逗号后可有可无空格；数值后面写上币种 EUR、省掉小数点前的 0、用 Unicode 的减号都算合法写法）。判分结果连同原因写进 `/logs/verifier/result.json`。`tests/cases.json` 是每题必须判对和必须判错的答案，`python3 tests/selftest.py` 逐例核对。第 2697 题的格式模板上游写成了 `{card_scheme}:{fee}`，而题目要的、答案给的都是 ACI，这里改成 `{aci}:{fee}`。450 道正式题的答案不公开，没有打包；要用时可以打包成没有 `tests/` 的盲测任务。
+
+[packages/dabstep/REVIEW.md](packages/dabstep/REVIEW.md) 记着这些任务过了哪些检查：Harbor 任务的两道检查脚本（任务内容、verifier）各轮的发现和处理，Harbor 实跑 oracle agent（交参考答案）10 题都得 1 分、nop agent（什么都不交）10 题都得 0 分，以及真模型作答的结果。记录放在 dataset 这一层，不放进任务目录，任务目录里只留运行和判分要用的文件。
 
 ## 测试
 
@@ -110,17 +137,16 @@ go test -run E2E -v -timeout 40m ./...   # 功能测试，调用真模型
 ```
 
 - **单元测试**：
-  - 清单哪些情况会被拒绝、打开时的完整性校验，建库时数据在校验之后被换掉；
-  - 下载不覆盖包里名字像临时文件的文件，文件名长到文件系统的上限也能下载；包里指向别处的链接不会被经由（下载、打开；Windows 上用 junction 测）；任务的库不落到任何文件上，包目录和临时目录都不变；
+  - 任务包哪些情况会被拒绝（Harbor 任务的名字、题面、`environment/`、唯一的 artifact、多步任务，元数据的各项），有 `tests/` 的任务判分、没有的盲测，`environment/` 里的文件和 `tests/`、`solution/` 里的内容相同时拒绝；打开时的完整性校验，建库时数据在校验之后被换掉；
+  - 下载不覆盖包里名字像临时文件的文件，文件名长到文件系统的上限也能下载；同一个文件只下载一次，各任务里是同一个文件；随任务交来的文件不下载，缺了就拒绝；`environment/` 本身或其中指向别处的链接不会被经由（下载、打开；Windows 上用 junction 测）；任务的库不落到任何文件上，包目录和临时目录都不变；
   - 建库时的类型推断，只建一次、数据变了才重建；
   - 授权，包括用子查询、CTE、带库名、读库结构、PRAGMA、ATTACH、写入、`load_extension` 来绕过；未授权的表无论怎么写（自连接、当函数调用、`INDEXED BY`、`USING`、`REINDEX`）都和不存在的表报错一样，不透露它的列；最多授权 10 个数据源；
-  - 数据源不能用 SQLite 自己的名字，文档或字典不能是数据文件，数据的行数和清单一致；包目录路径里有特殊字符也能打开，数据变了读到新数据（路径含 `?` 的情况只在非 Windows 系统上测试）；
+  - 数据源不能用 SQLite 自己的名字，文档或字典不能是数据文件，数据的行数和元数据一致；包目录路径里有特殊字符也能打开，数据变了读到新数据（路径含 `?` 的情况只在非 Windows 系统上测试）；
   - 一次只能一条语句，字符串、带引号的名字和注释里的分号不算；查询里写了参数就拒绝；
   - CSV 只把普通十进制当数字、去掉 BOM（第一列名带引号也一样）；没有列的 JSON 数据源被拒绝；文档不能重名；
   - 多个任务同时打开同一个包，以及数据变了之后新打开的任务读新数据、还开着的照常读旧数据；
   - 配额：行数、字节数（包括只有一行的大结果）、单个值的大小、时限（包括第一行之后才慢的查询，以及调用方先结束的情况）、次数，以及用使用记录文件在多个环境之间累计；结果的顺序、列名（包括同名的列）和原查询一致，最多 2000 列也能带回；列名也受字节数限制；排序、物化、去重时留住的行不占内存（只在 Windows 上测，按进程的私有内存量）；
   - 打开时的 context 结束后，建库不再读数据、不再插入；
-  - 题目读取，题目文件和清单对不上就拒绝；
   - 经 MCP 调用三个工具；
-  - DABstep 已下载时，在真数据上答出第一道开发题。
-- **功能测试**：真模型驱动的 Agent（Claude Code，模型配置在 `backend/.env` 的 `CC_BASE_URL`、`CC_MODEL`、`CC_API_KEY`、`CC_DIRECT`）只用任务包的工具，回答 DABstep 的简单开发题，并和标准答案比对。没有配置模型、没有 `claude` CLI 或没有下载 DABstep 时跳过。测试二进制本身就是 Agent 启动的工具服务。
+  - DABstep 的 10 道开发题都是判分的任务；已下载时，在真数据上答出第 5 题。
+- **功能测试**：真模型驱动的 Agent（Claude Code，模型配置在 `backend/.env` 的 `CC_BASE_URL`、`CC_MODEL`、`CC_API_KEY`、`CC_DIRECT`）只用任务包的工具，回答 DABstep 的简单开发题（题面就是 `instruction.md`），并和 `tests/` 里的标准答案比对。没有配置模型、没有 `claude` CLI 或没有下载 DABstep 时跳过。测试二进制本身就是 Agent 启动的工具服务。

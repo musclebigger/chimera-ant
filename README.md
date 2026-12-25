@@ -56,7 +56,7 @@ Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge`
 | [agents/taskagents](backend/agents/taskagents/) | Task Agents 空间：按版本问语义层、决定回答或派发、逐份验收 Worker 的工作，第 2 轮前等首次构建；问数的只读知识工具（MCP） | runner、factory、harness、knowledge、entry、MCP 官方 Go SDK |
 | [agents/workers](backend/agents/workers/) | Worker 运行组：一个运行组一次做一题，用任务包的查询接口，按 Node Contract 交回候选节点和工作总结，先校验再交给验收；验收通过后写入自己的 Work | taskagents、runner、factory、knowledge、entry |
 | [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner | 仅标准库 |
-| [entry](backend/entry/) | 外部测试任务域：外部测试任务包，带来任务类型、数据源与字段字典、按任务授权的只读查询接口（MCP）、计算配额、任务参数和题目 | MCP 官方 Go SDK、SQLite 驱动 |
+| [entry](backend/entry/) | 外部测试任务域：外部测试任务包（一个 Harbor 任务），带来任务类型、数据源与字段字典、按任务授权的只读查询接口（MCP）、计算配额、任务参数、题目和判分的 verifier | MCP 官方 Go SDK、SQLite 驱动、TOML 解析 |
 | [oversight](backend/oversight/) | 人类监控域：Human Behavior Trace，记录人在两个控制平面上的观察与干预；Knowledge Control Plane，人看语义层、纠正语义的面板 | knowledge、SQLite 驱动 |
 | [components/factory](backend/components/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |

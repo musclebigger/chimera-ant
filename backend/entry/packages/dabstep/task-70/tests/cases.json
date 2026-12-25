@@ -1,0 +1,47 @@
+[
+  {
+    "answer": "Not Applicable",
+    "reward": 1,
+    "why": "the expected answer"
+  },
+  {
+    "answer": "  not applicable\n",
+    "reward": 1,
+    "why": "the expected answer, in other case and spacing"
+  },
+  {
+    "answer": null,
+    "reward": 0,
+    "why": "no answer file"
+  },
+  {
+    "answer": "",
+    "reward": 0,
+    "why": "an empty answer"
+  },
+  {
+    "answer": "Not Applicable\nbecause the data says so",
+    "reward": 0,
+    "why": "the answer with an explanation after it"
+  },
+  {
+    "answer": "The answer is Not Applicable",
+    "reward": 0,
+    "why": "the answer in a sentence"
+  },
+  {
+    "answer": "Applicable",
+    "reward": 0,
+    "why": "part of the answer"
+  },
+  {
+    "answer": "Yes",
+    "reward": 0,
+    "why": "another answer"
+  },
+  {
+    "answer": "Not Applicable or Yes",
+    "reward": 0,
+    "why": "the answer among others"
+  }
+]

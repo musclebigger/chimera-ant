@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
 	"entry/taskpack"
 )
 
-// files are a small package's files: a CSV table with its dictionary, a JSON
-// table, a table no fixture grant names, a manual and a question file.
+// files are a small package's environment: a CSV table with its dictionary,
+// a JSON table, a table no fixture grant names, and a manual.
 func files(rows int) map[string]string {
 	var csv strings.Builder
 	csv.WriteString(",merchant,amount,country,note,fraud\n")
@@ -36,28 +38,24 @@ func files(rows int) map[string]string {
 		"context/secret.csv":     "who,salary\nann,100\n",
 		"context/secret-dict.md": "salaries",
 		"context/manual.md":      "# Manual\nA fine applies above 8.3%.",
-		"tasks/dev.jsonl": `{"task_id": "5", "question": "Which country?", "guidelines": "Just the code.", "level": "easy", "answer": "NL"}
-{"task_id": 7, "question": "How many?", "guidelines": "", "level": "hard", "answer": "3"}
-`,
 	}
 }
 
-// manifest is the fixture's manifest, with the checksums of contents; edit
+// metadata is the fixture's metadata, with the checksums of contents; edit
 // changes it before it is written.
-func manifest(contents map[string]string, edit func(m map[string]any)) map[string]any {
+func metadata(contents map[string]string, edit func(m map[string]any)) map[string]any {
 	var list []any
-	for _, path := range []string{"context/payments.csv", "context/payments-readme.md", "context/rules.json", "context/secret.csv", "context/secret-dict.md", "context/manual.md", "tasks/dev.jsonl"} {
+	for _, path := range []string{"context/payments.csv", "context/payments-readme.md", "context/rules.json", "context/secret.csv", "context/secret-dict.md", "context/manual.md"} {
 		list = append(list, fileEntry(path, contents[path]))
 	}
 	m := map[string]any{
-		"name": "fixture", "title": "A fixture", "task_type": "测试", "summary": "a fixture",
+		"task_type": "测试", "summary": "a fixture",
 		"data_sources": []any{
 			map[string]any{"name": "payments", "path": "context/payments.csv", "kind": "表", "rows": rowsOf(contents["context/payments.csv"]), "dictionary": "context/payments-readme.md", "description": "payments"},
 			map[string]any{"name": "rules", "path": "context/rules.json", "kind": "规则", "rows": rowsOf(contents["context/rules.json"]), "description": "rules"},
 			map[string]any{"name": "secret", "path": "context/secret.csv", "kind": "表", "rows": rowsOf(contents["context/secret.csv"]), "dictionary": "context/secret-dict.md", "description": "not for every task"},
 		},
 		"documents":  []any{map[string]any{"path": "context/manual.md", "description": "the manual"}},
-		"tasks":      []any{map[string]any{"path": "tasks/dev.jsonl", "count": 2, "answers": true, "scoring": "exact"}},
 		"compute":    map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_result_bytes": 20000, "max_queries": 100},
 		"parameters": map[string]any{"significance": 0.05},
 		"source":     "https://example.com", "license": "CC0", "attribution": "nobody",
@@ -69,7 +67,7 @@ func manifest(contents map[string]string, edit func(m map[string]any)) map[strin
 	return m
 }
 
-// fileEntry is a manifest's entry of the file at path holding data.
+// fileEntry is the metadata's entry of the file at path holding data.
 func fileEntry(path, data string) map[string]any {
 	sum := sha256.Sum256([]byte(data))
 	return map[string]any{"path": path, "url": "https://example.com/" + path, "size": len(data), "sha256": hex.EncodeToString(sum[:])}
@@ -88,21 +86,45 @@ func rowsOf(data string) int {
 	return strings.Count(strings.TrimRight(data, "\n"), "\n")
 }
 
-// fixture writes the package, with the manifest edit makes, in a directory
+// fixture writes the package, with the metadata edit makes, in a directory
 // of its own.
 func fixture(t *testing.T, rows int, edit func(m map[string]any)) string {
 	t.Helper()
 	dir := t.TempDir()
 	contents := files(rows)
 	for name, data := range contents {
-		write(t, dir, name, data)
+		write(t, dir, "environment/"+name, data)
 	}
-	data, err := json.Marshal(manifest(contents, edit))
-	if err != nil {
+	writeTask(t, dir, metadata(contents, edit))
+	return dir
+}
+
+// writeTask writes in dir the Harbor task of metadata m, its fuwalls table:
+// its instruction, its environment's Dockerfile, and its task.toml,
+// delivering the answer at /app/answer.txt, with the metadata Harbor's own
+// task template keeps beside the fuwalls table. It has no verifier: it is
+// answered blind.
+func writeTask(t *testing.T, dir string, m map[string]any) {
+	t.Helper()
+	write(t, dir, "instruction.md", "Which country has the most payments? Write its code to /app/answer.txt.\n")
+	write(t, dir, "environment/Dockerfile", "FROM python:3.11-slim\nCOPY context/ /data/context/\n")
+	writeConfig(t, dir, map[string]any{
+		"schema_version": "1.4",
+		"artifacts":      []any{"/app/answer.txt"},
+		"task":           map[string]any{"name": "fixture/countries"},
+		"verifier":       map[string]any{"timeout_sec": 60},
+		"metadata":       map[string]any{"difficulty": "easy", "category": "data", "fuwalls": m},
+	})
+}
+
+// writeConfig writes c as the task.toml of the task in dir.
+func writeConfig(t *testing.T, dir string, c map[string]any) {
+	t.Helper()
+	var b strings.Builder
+	if err := toml.NewEncoder(&b).Encode(c); err != nil {
 		t.Fatal(err)
 	}
-	write(t, dir, "package.json", string(data))
-	return dir
+	write(t, dir, "task.toml", b.String())
 }
 
 func write(t *testing.T, dir, name, data string) {
@@ -137,13 +159,21 @@ func query(t *testing.T, env *taskpack.Env, sql string) string {
 	return out
 }
 
-// TestAPackageMustBeWhole: a manifest is refused, saying why, without a task
-// type, with a data source, dictionary, document or question file not among
-// its files, with a file outside the package, with no compute limits, or with
-// a field it does not know.
+// TestAPackageMustBeWhole: a package is refused, saying why, without a task
+// type, with a data source, dictionary or document not among its files, with
+// a file outside its environment, with no compute limits, or with a field of
+// its fuwalls table it does not know; a table in its parameters is the
+// task's own.
 func TestAPackageMustBeWhole(t *testing.T) {
 	if _, err := taskpack.Load(fixture(t, 3, nil)); err != nil {
 		t.Fatalf("the fixture: %v", err)
+	}
+	// Parameters are the task's own, tables in them too.
+	nested, err := taskpack.Load(fixture(t, 3, func(m map[string]any) {
+		m["parameters"] = map[string]any{"significance": 0.05, "bands": map[string]any{"low": map[string]any{"below": 10}}, "groups": []any{map[string]any{"name": "a"}}}
+	}))
+	if err != nil || fmt.Sprint(nested.Parameters["bands"]) != "map[low:map[below:10]]" {
+		t.Errorf("nested parameters: %v, %v", nested.Parameters, err)
 	}
 	for _, c := range []struct {
 		name, says string
@@ -159,9 +189,6 @@ func TestAPackageMustBeWhole(t *testing.T) {
 		{"a document not among the files", `document "manual.pdf"`, func(m map[string]any) {
 			m["documents"] = []any{map[string]any{"path": "manual.pdf"}}
 		}},
-		{"a question file not among the files", `question file "tasks/all.jsonl"`, func(m map[string]any) {
-			m["tasks"] = []any{map[string]any{"path": "tasks/all.jsonl", "count": 1}}
-		}},
 		{"a file outside the package", `"../escape.csv" must be a path inside`, func(m map[string]any) {
 			m["files"].([]any)[0].(map[string]any)["path"] = "../escape.csv"
 		}},
@@ -174,7 +201,7 @@ func TestAPackageMustBeWhole(t *testing.T) {
 		{"no limit of a result's bytes", "max_result_bytes", func(m map[string]any) {
 			m["compute"] = map[string]any{"query_timeout_seconds": 5, "max_rows": 200, "max_queries": 100}
 		}},
-		{"an unknown field", `unknown field "environment"`, func(m map[string]any) { m["environment"] = map[string]any{} }},
+		{"an unknown field", `unknown field "metadata.fuwalls.environment"`, func(m map[string]any) { m["environment"] = map[string]any{} }},
 	} {
 		_, err := taskpack.Load(fixture(t, 3, c.edit))
 		if err == nil || !strings.Contains(err.Error(), c.says) {
@@ -184,10 +211,10 @@ func TestAPackageMustBeWhole(t *testing.T) {
 }
 
 // TestAPackageOpensOnlyWhole: a package whose file does not match its
-// manifest does not open.
+// metadata does not open.
 func TestAPackageOpensOnlyWhole(t *testing.T) {
 	dir := fixture(t, 3, nil)
-	write(t, dir, "context/manual.md", "# Manual\nA fine applies above 9%.")
+	write(t, dir, "environment/context/manual.md", "# Manual\nA fine applies above 9%.")
 	_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
 	if err == nil || !strings.Contains(err.Error(), "context/manual.md") {
 		t.Fatalf("a changed manual: %v", err)
@@ -501,10 +528,9 @@ func TestColumnsNamedAlikeButForCaseAreKept(t *testing.T) {
 	contents["context/rules.json"] = `[{"Id": 1, "id": 2, "ID": 3, "id_2": 4, "": 5}]`
 	contents["context/secret.csv"] = "a,A,b\n1,2,3\n"
 	for name, data := range contents {
-		write(t, dir, name, data)
+		write(t, dir, "environment/"+name, data)
 	}
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
+	writeTask(t, dir, metadata(contents, nil))
 	env := open(t, dir, everyFixtureSource)
 	for _, want := range []string{
 		"字段：Id INTEGER, id_3 INTEGER, ID_4 INTEGER, id_2 INTEGER, unnamed_4 INTEGER\n",
@@ -516,43 +542,6 @@ func TestColumnsNamedAlikeButForCaseAreKept(t *testing.T) {
 	}
 	if got := query(t, env, "SELECT Id, id_3, ID_4, id_2, unnamed_4 FROM rules"); !strings.Contains(got, "\n1\t2\t3\t4\t5\n") {
 		t.Errorf("rules: %s", got)
-	}
-}
-
-func TestQuestionsAreReadWithTheirAnswers(t *testing.T) {
-	dir := fixture(t, 3, nil)
-	qs, err := taskpack.Questions(dir, "tasks/dev.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []taskpack.Question{
-		{ID: "5", Question: "Which country?", Guidelines: "Just the code.", Level: "easy", Answer: "NL"},
-		{ID: "7", Question: "How many?", Level: "hard", Answer: "3"},
-	}
-	if fmt.Sprint(qs) != fmt.Sprint(want) {
-		t.Errorf("questions %+v", qs)
-	}
-	if _, err := taskpack.Questions(dir, "tasks/all.jsonl"); err == nil {
-		t.Error("a set the manifest does not have was read")
-	}
-	miscounted := fixture(t, 3, func(m map[string]any) {
-		m["tasks"].([]any)[0].(map[string]any)["count"] = 3
-	})
-	if _, err := taskpack.Questions(miscounted, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "the manifest says 3") {
-		t.Errorf("a set of another count: %v", err)
-	}
-	unanswered := t.TempDir()
-	contents := files(3)
-	contents["tasks/dev.jsonl"] = `{"task_id": "5", "question": "Which country?"}` + "\n"
-	for name, data := range contents {
-		write(t, unanswered, name, data)
-	}
-	data, _ := json.Marshal(manifest(contents, func(m map[string]any) {
-		m["tasks"].([]any)[0].(map[string]any)["count"] = 1
-	}))
-	write(t, unanswered, "package.json", string(data))
-	if _, err := taskpack.Questions(unanswered, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "no answer") {
-		t.Errorf("a question without its answer in a set with answers: %v", err)
 	}
 }
 
@@ -700,37 +689,110 @@ func TestADataFileIsReadOnlyAsItsSource(t *testing.T) {
 	}
 }
 
-// TestAnswersAreNotDocuments: a task set with its answers is not also a
-// document or a dictionary, which every agent answering it could read, nor
-// is a copy of it.
-func TestAnswersAreNotDocuments(t *testing.T) {
-	for what, c := range map[string]struct {
-		says string
-		edit func(m map[string]any)
+// TestATaskIsAHarborTask: a package is read from the Harbor task it is: its
+// name, its instruction, its difficulty and the one artifact its answer is
+// delivered at, as a path or a table of its source; a task without one of
+// them, or of steps, is refused, saying why. Harbor's own settings are
+// Harbor's, and so is what its metadata keeps beside the fuwalls table.
+func TestATaskIsAHarborTask(t *testing.T) {
+	p, err := taskpack.Load(fixture(t, 3, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "fixture/countries" || p.Artifact != "/app/answer.txt" || !strings.HasPrefix(p.Instruction, "Which country") || p.TaskType != "测试" || p.Level != "easy" || p.Scored {
+		t.Errorf("the package: %+v", p)
+	}
+	config := func(edit func(c map[string]any)) map[string]any {
+		c := map[string]any{
+			"schema_version": "1.4",
+			"artifacts":      []any{"/app/answer.txt"},
+			"task":           map[string]any{"name": "fixture/countries"},
+			"metadata":       map[string]any{"fuwalls": metadata(files(3), nil)},
+		}
+		edit(c)
+		return c
+	}
+	for _, c := range []struct {
+		name, says string
+		edit       func(c map[string]any)
 	}{
-		"document": {`"tasks/dev.jsonl" is task set "tasks/dev.jsonl"`, func(m map[string]any) {
-			m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/dev.jsonl"})
+		{"no name", `[task] name ""`, func(c map[string]any) { delete(c, "task") }},
+		{"a name not org/name", `[task] name "countries"`, func(c map[string]any) { c["task"] = map[string]any{"name": "countries"} }},
+		{"a name with ..", `[task] name "a..b/c"`, func(c map[string]any) { c["task"] = map[string]any{"name": "a..b/c"} }},
+		{"no fuwalls table", "task_type is required", func(c map[string]any) { c["metadata"] = map[string]any{"difficulty": "easy"} }},
+		{"no artifact", "artifacts: 0", func(c map[string]any) { delete(c, "artifacts") }},
+		{"two artifacts", "artifacts: 2", func(c map[string]any) { c["artifacts"] = []any{"/app/a.txt", "/app/b.txt"} }},
+		{"an artifact not an absolute path", "is not an absolute path", func(c map[string]any) { c["artifacts"] = []any{"answer.txt"} }},
+		{"the root as the artifact", "is not an absolute path", func(c map[string]any) { c["artifacts"] = []any{"/"} }},
+		{"a difficulty not a word", "difficulty 3 is not a word", func(c map[string]any) {
+			c["metadata"].(map[string]any)["difficulty"] = 3
 		}},
-		"dictionary": {`"tasks/dev.jsonl" is task set "tasks/dev.jsonl"`, func(m map[string]any) {
-			m["data_sources"].([]any)[1].(map[string]any)["dictionary"] = "tasks/dev.jsonl"
-		}},
-		"copy": {`"context/notes.md" holds task set "tasks/dev.jsonl"`, func(m map[string]any) {
-			dev := m["files"].([]any)[6].(map[string]any)
-			m["files"] = append(m["files"].([]any), map[string]any{"path": "context/notes.md", "url": "https://example.com/n", "size": dev["size"], "sha256": dev["sha256"]})
-			m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/notes.md"})
-		}},
+		{"steps", "a task of steps", func(c map[string]any) { c["steps"] = []any{map[string]any{"name": "one"}} }},
 	} {
-		_, err := taskpack.Load(fixture(t, 3, c.edit))
-		if err == nil || !strings.Contains(err.Error(), c.says) {
-			t.Errorf("the answers as a %s: %v, want it to say %s", what, err, c.says)
+		dir := fixture(t, 3, nil)
+		writeConfig(t, dir, config(c.edit))
+		if _, err := taskpack.Load(dir); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want it to say %q", c.name, err, c.says)
 		}
 	}
-	unanswered := func(m map[string]any) {
-		m["tasks"].([]any)[0].(map[string]any)["answers"] = false
-		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "tasks/dev.jsonl"})
+	table := fixture(t, 3, nil)
+	writeConfig(t, table, config(func(c map[string]any) {
+		c["artifacts"] = []any{map[string]any{"source": "/app/answer.json", "destination": "answer.json"}}
+	}))
+	if p, err := taskpack.Load(table); err != nil || p.Artifact != "/app/answer.json" {
+		t.Errorf("an artifact as a table: %q, %v", p.Artifact, err)
 	}
-	if _, err := taskpack.Load(fixture(t, 3, unanswered)); err != nil {
-		t.Errorf("a task set without its answers, as a document: %v", err)
+	bare := fixture(t, 3, nil)
+	if err := os.RemoveAll(filepath.Join(bare, "environment")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskpack.Load(bare); err == nil || !strings.Contains(err.Error(), "environment/ is required") {
+		t.Errorf("no environment: %v", err)
+	}
+	blank := fixture(t, 3, nil)
+	write(t, blank, "instruction.md", " \n")
+	if _, err := taskpack.Load(blank); err == nil || !strings.Contains(err.Error(), "instruction.md is required") {
+		t.Errorf("a blank instruction: %v", err)
+	}
+}
+
+// TestWhatTheVerifierHoldsIsNotInTheEnvironment: a task with a verifier is
+// scored, one without is answered blind; and no file of the environment
+// holds what a file of the verifier or of the solution holds, which the
+// agents answering the task are not to see.
+func TestWhatTheVerifierHoldsIsNotInTheEnvironment(t *testing.T) {
+	scored := fixture(t, 3, nil)
+	write(t, scored, "tests/test.sh", "#!/usr/bin/env bash\n")
+	write(t, scored, "tests/answer.txt", "NL\n")
+	write(t, scored, "solution/solve.sh", "echo NL > /app/answer.txt\n")
+	if p, err := taskpack.Load(scored); err != nil || !p.Scored {
+		t.Errorf("a task with a verifier: scored %v, %v", p.Scored, err)
+	}
+	for what, file := range map[string]string{"verifier": "tests/data/expected.md", "solution": "solution/manual.md"} {
+		dir := fixture(t, 3, nil)
+		write(t, dir, "tests/test.sh", "#!/usr/bin/env bash\n")
+		write(t, dir, file, files(3)["context/manual.md"])
+		_, err := taskpack.Load(dir)
+		if want := `"context/manual.md" holds ` + file; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the manual, also in the %s: %v, want it to say %s", what, err, want)
+		}
+	}
+	// An empty file of the verifier, as a package's __init__.py, is like
+	// any other empty file of the environment: nothing is hidden in it.
+	empty := fixture(t, 3, func(m map[string]any) {
+		m["files"] = append(m["files"].([]any), fileEntry("context/blank.md", ""))
+		m["documents"] = append(m["documents"].([]any), map[string]any{"path": "context/blank.md"})
+	})
+	write(t, empty, "environment/context/blank.md", "")
+	write(t, empty, "tests/test.sh", "#!/usr/bin/env bash\n")
+	write(t, empty, "tests/__init__.py", "")
+	if _, err := taskpack.Load(empty); err != nil {
+		t.Errorf("an empty file of the verifier, and of the environment: %v", err)
+	}
+	noScript := fixture(t, 3, nil)
+	write(t, noScript, "tests/answer.txt", "NL\n")
+	if _, err := taskpack.Load(noScript); err == nil || !strings.Contains(err.Error(), "the verifier has no tests/test.sh") {
+		t.Errorf("a verifier without its script: %v", err)
 	}
 }
 
@@ -749,9 +811,8 @@ func TestAPackageOpensFromAnyDirectory(t *testing.T) {
 	}
 	first.Close()
 	contents := files(5)
-	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
+	write(t, dir, "environment/context/payments.csv", contents["context/payments.csv"])
+	writeTask(t, dir, metadata(contents, nil))
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("payments, its data changed: %s", got)
 	}
@@ -773,25 +834,24 @@ func TestAPackageOpensFromADirectoryWithAQuestionMark(t *testing.T) {
 	}
 }
 
-// TestASourceHasTheRowsItsManifestSays: the rows a manifest gives a data
+// TestASourceHasTheRowsItsMetadataSays: the rows the metadata gives a data
 // source are what tasks are told of it, so a source of other rows is refused,
-// also when only the manifest changed after its database was built.
-func TestASourceHasTheRowsItsManifestSays(t *testing.T) {
+// also when only the metadata changed after its database was built.
+func TestASourceHasTheRowsItsMetadataSays(t *testing.T) {
 	dir := fixture(t, 3, func(m map[string]any) {
 		m["data_sources"].([]any)[0].(map[string]any)["rows"] = 250
 	})
 	_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
-	if err == nil || !strings.Contains(err.Error(), "3 rows, the manifest says 250") {
-		t.Errorf("payments of 3 rows, its manifest saying 250: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "3 rows, the metadata says 250") {
+		t.Errorf("payments of 3 rows, its metadata saying 250: %v", err)
 	}
 	built := fixture(t, 3, nil)
 	open(t, built, everyFixtureSource).Close()
-	data, _ := json.Marshal(manifest(files(3), func(m map[string]any) {
+	writeTask(t, built, metadata(files(3), func(m map[string]any) {
 		m["data_sources"].([]any)[0].(map[string]any)["rows"] = 999
 	}))
-	write(t, built, "package.json", string(data))
-	if _, err := taskpack.Open(context.Background(), built, everyFixtureSource); err == nil || !strings.Contains(err.Error(), "the manifest says 999") {
-		t.Errorf("its manifest changed to 999 rows after it was built: %v", err)
+	if _, err := taskpack.Open(context.Background(), built, everyFixtureSource); err == nil || !strings.Contains(err.Error(), "the metadata says 999") {
+		t.Errorf("its metadata changed to 999 rows after it was built: %v", err)
 	}
 }
 
@@ -870,10 +930,9 @@ func TestCSVValuesAreNumbersOnlyAsDecimals(t *testing.T) {
 		"0742,2024_02,Inf,-2.25,2.5E-3,0\n" +
 		"9999,2024_03,0x1p3,10,3,12\n"
 	for name, data := range contents {
-		write(t, dir, name, data)
+		write(t, dir, "environment/"+name, data)
 	}
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
+	writeTask(t, dir, metadata(contents, nil))
 	env := open(t, dir, taskpack.Task{Sources: []string{"secret"}})
 	if want := "字段：zip TEXT, period TEXT, odd TEXT, rate REAL, big REAL, count INTEGER\n"; !strings.Contains(env.Sources(), want) {
 		t.Errorf("the types, want %q:\n%s", want, env.Sources())
@@ -891,10 +950,9 @@ func TestAWholeNumberTooLargeForAnIntegerIsANumber(t *testing.T) {
 	contents := files(3)
 	contents["context/secret.csv"] = "id\n12345678901234567890\n5\n"
 	for name, data := range contents {
-		write(t, dir, name, data)
+		write(t, dir, "environment/"+name, data)
 	}
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
+	writeTask(t, dir, metadata(contents, nil))
 	env := open(t, dir, everyFixtureSource)
 	if !strings.Contains(env.Sources(), "字段：id REAL\n") {
 		t.Errorf("the column's type:\n%s", env.Sources())
@@ -912,10 +970,9 @@ func TestAJSONSourceWithoutColumnsIsRefused(t *testing.T) {
 		contents := files(3)
 		contents["context/rules.json"] = rules
 		for name, data := range contents {
-			write(t, dir, name, data)
+			write(t, dir, "environment/"+name, data)
 		}
-		data, _ := json.Marshal(manifest(contents, nil))
-		write(t, dir, "package.json", string(data))
+		writeTask(t, dir, metadata(contents, nil))
 		_, err := taskpack.Open(context.Background(), dir, everyFixtureSource)
 		if err == nil || !strings.Contains(err.Error(), "context/rules.json") || !strings.Contains(err.Error(), "no columns") {
 			t.Errorf("%s: %v", rules, err)
@@ -974,9 +1031,8 @@ func TestPackagesOpenTogether(t *testing.T) {
 	}
 	old := open(t, dir, everyFixtureSource)
 	contents := files(5)
-	write(t, dir, "context/payments.csv", contents["context/payments.csv"])
-	data, _ := json.Marshal(manifest(contents, nil))
-	write(t, dir, "package.json", string(data))
+	write(t, dir, "environment/context/payments.csv", contents["context/payments.csv"])
+	writeTask(t, dir, metadata(contents, nil))
 	if got := query(t, open(t, dir, everyFixtureSource), "SELECT count(*) FROM payments"); !strings.Contains(got, "\n5\n") {
 		t.Errorf("the new data: %s", got)
 	}
@@ -1023,17 +1079,6 @@ func TestATaskCountsItsQueriesAcrossEnvironments(t *testing.T) {
 	}
 }
 
-// TestQuestionsMatchTheManifest: a question file is read only as the
-// manifest has it, so that an answer changed since is not taken for the
-// package's.
-func TestQuestionsMatchTheManifest(t *testing.T) {
-	dir := fixture(t, 3, nil)
-	write(t, dir, "tasks/dev.jsonl", strings.Replace(files(3)["tasks/dev.jsonl"], `"answer": "NL"`, `"answer": "BE"`, 1))
-	if _, err := taskpack.Questions(dir, "tasks/dev.jsonl"); err == nil || !strings.Contains(err.Error(), "sha256") {
-		t.Errorf("an answer changed: %v", err)
-	}
-}
-
 // TestColumnNamesAreWithinTheResultsBytes: the columns' names are of what a
 // query brings back, and as many bytes as a row: cut with the rest, saying
 // so, even of a query with no rows.
@@ -1063,12 +1108,11 @@ func TestAByteOrderMarkIsNoColumnsName(t *testing.T) {
 		contents := files(3)
 		contents["context/secret.csv"] = data
 		for name, data := range contents {
-			write(t, dir, name, data)
+			write(t, dir, "environment/"+name, data)
 		}
-		m, _ := json.Marshal(manifest(contents, func(m map[string]any) {
+		writeTask(t, dir, metadata(contents, func(m map[string]any) {
 			m["data_sources"].([]any)[2].(map[string]any)["rows"] = 1 // a blank line is no row
 		}))
-		write(t, dir, "package.json", string(m))
 		env := open(t, dir, taskpack.Task{Sources: []string{"secret"}})
 		if want := "字段：who TEXT, salary INTEGER\n"; !strings.Contains(env.Sources(), want) {
 			t.Errorf("%q: the columns, want %q:\n%s", data, want, env.Sources())
