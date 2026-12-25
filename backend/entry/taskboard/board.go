@@ -1,0 +1,515 @@
+// Package taskboard is the Task Board (blueprint object 58): where external
+// test tasks come in. People submit a Harbor task, or a dataset of them; the
+// board fetches and checks every task before it registers the submission,
+// hands the tasks over to an Evaluation one at a time, in order, each with
+// what the one before it left to remember, and keeps the state and the score
+// of every task for people to see. How a task is answered and scored is the
+// Evaluation's; the board only shows it.
+package taskboard
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"entry/taskpack"
+)
+
+// State is where a task is.
+type State string
+
+const (
+	Registered State = "registered"  // checked and registered; not handed over yet
+	HandedOver State = "handed-over" // handed over to an Evaluation
+	Running    State = "running"     // the Evaluation is at work on it
+	Answered   State = "answered"    // answered; not scored yet
+	Scored     State = "scored"      // answered and scored by the task's verifier
+	Unscored   State = "unscored"    // answered; the task has no verifier
+	Failed     State = "failed"      // the Evaluation did not end with a score, or with an answer to a task without a verifier
+)
+
+// over reports whether a task in state s is done with, one way or another.
+func (s State) over() bool { return s == Scored || s == Unscored || s == Failed }
+
+// Handover is a task handed over to an Evaluation.
+type Handover struct {
+	ID      string           // the Evaluation's: one run's, never handed over again
+	Dir     string           // the task's directory, a Harbor task
+	Package taskpack.Package // what the task says of itself
+	Sources []string         // the data sources it may read: all of its package's
+	// Memory is what the Evaluation of the task before it in its submission
+	// left to remember, as it gave it; nil for the first. The board keeps it
+	// and hands it on, and never reads it.
+	Memory json.RawMessage
+}
+
+// Outcome is how an Evaluation ended.
+type Outcome struct {
+	Answer string          // the answer, as delivered at the task's artifact
+	Memory json.RawMessage // what to remember, for the next task; nil for nothing
+	Scored bool            // whether the task's verifier scored the answer
+	Reward float64         // the verifier's reward, if Scored
+}
+
+// Progress is told how an Evaluation goes.
+type Progress interface {
+	Running()               // the Evaluation is at work
+	Answered(answer string) // it has the answer, and goes on to score it
+}
+
+// Evaluation answers a task handed over, and scores the answer if the task
+// has a verifier. It ends with ctx.
+type Evaluation interface {
+	Evaluate(ctx context.Context, h Handover, p Progress) (Outcome, error)
+}
+
+// Submission is what one person submitted at once: one task, or a dataset of
+// them, in the order they are handed over.
+type Submission struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	By    string    `json:"by"` // who submitted it
+	At    time.Time `json:"at"`
+	Tasks []Task    `json:"tasks"`
+}
+
+// Task is a task of a submission, and where it is.
+type Task struct {
+	Dir      string `json:"dir"` // its directory in the submission; "." for a task submitted alone
+	Name     string `json:"name"`
+	TaskType string `json:"task_type"`
+	Level    string `json:"level,omitempty"`
+	Scored   bool   `json:"scored"` // whether it has a verifier
+
+	State      State     `json:"state"`
+	Evaluation string    `json:"evaluation,omitempty"` // the ID of the Evaluation it was handed over to
+	Answer     string    `json:"answer,omitempty"`
+	Reward     *float64  `json:"reward,omitempty"` // set once Scored
+	Reason     string    `json:"reason,omitempty"` // why it failed
+	Updated    time.Time `json:"updated"`
+}
+
+// ErrRefused is wrapped by the error of a submission the board refuses: one
+// that cannot be put in the board as given, or is not whole.
+var ErrRefused = errors.New("taskboard: the submission is refused")
+
+// A submission's directory in the board's: the tasks as submitted, with what
+// was fetched for them, its record, and what its Evaluations left to
+// remember. A submission still being checked is in its ID with partSuffix.
+const (
+	tasksDir   = "tasks"
+	recordFile = "submission.json"
+	memoryFile = "memory.json"
+	cacheDir   = ".cache" // the files downloaded for every submission, by checksum
+	partSuffix = ".part"
+)
+
+// interrupted is why a task the board left at an Evaluation, when it last
+// stopped, failed: an Evaluation's ID is one run's, so it is not run again.
+const interrupted = "the Task Board stopped while the task was at its Evaluation, which did not end"
+
+// Board keeps the submissions in a directory of its own.
+type Board struct {
+	dir    string
+	client *http.Client
+
+	mu   sync.Mutex
+	subs []*Submission // by when they were submitted
+	wake chan struct{} // a new submission came in
+	// kept is the first record, or memory, that could not be kept since Run
+	// last looked; Run stops on it.
+	kept error
+}
+
+// Open opens the board kept in dir, making it if there is none. A task its
+// last run left at an Evaluation has failed, and is kept so; a submission
+// left half checked is removed. Files are downloaded with client.
+func Open(dir string, client *http.Client) (*Board, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	b := &Board{dir: dir, client: client, wake: make(chan struct{}, 1)}
+	for _, e := range entries {
+		switch name := e.Name(); {
+		case strings.HasSuffix(name, partSuffix):
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				return nil, err
+			}
+		case validID(name):
+			s, err := b.load(name)
+			if err != nil {
+				return nil, err
+			}
+			b.subs = append(b.subs, s)
+		}
+	}
+	slices.SortStableFunc(b.subs, func(x, y *Submission) int { return x.At.Compare(y.At) })
+	return b, nil
+}
+
+func (b *Board) load(id string) (*Submission, error) {
+	data, err := os.ReadFile(filepath.Join(b.dir, id, recordFile))
+	if err != nil {
+		return nil, err
+	}
+	var s Submission
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, fmt.Errorf("taskboard: %s: %w", id, err)
+	}
+	if s.ID != id {
+		return nil, fmt.Errorf("taskboard: %s holds the record of %q", id, s.ID)
+	}
+	changed := false
+	for i := range s.Tasks {
+		if t := &s.Tasks[i]; t.State != Registered && !t.State.over() {
+			t.State, t.Reason, t.Updated = Failed, interrupted, time.Now()
+			changed = true
+		}
+	}
+	if changed {
+		if err := b.save(&s); err != nil {
+			return nil, err
+		}
+	}
+	return &s, nil
+}
+
+// Submissions returns every submission, in the order they came in.
+func (b *Board) Submissions() []Submission {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]Submission, len(b.subs))
+	for i, s := range b.subs {
+		out[i] = s.clone()
+	}
+	return out
+}
+
+// Submission returns the submission with the given ID, and whether there is
+// one.
+func (b *Board) Submission(id string) (Submission, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range b.subs {
+		if s.ID == id {
+			return s.clone(), true
+		}
+	}
+	return Submission{}, false
+}
+
+func (s *Submission) clone() Submission {
+	c := *s
+	c.Tasks = slices.Clone(s.Tasks)
+	return c
+}
+
+// Submit registers the Harbor task, or dataset of tasks, in dir, as by
+// submits it under name: it copies it into the board, and registers it once
+// every task in it is fetched and checked. A dataset is a directory of tasks,
+// handed over in the order of their directories' names; whatever else it
+// holds is not a task, and is left alone, as Harbor does. When name is empty,
+// a task submitted alone is named after itself, and a dataset after its
+// directory. Submit refuses the submission, saying why for each task, if any
+// task is not whole.
+func (b *Board) Submit(ctx context.Context, dir, name, by string) (Submission, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Submission{}, err
+	}
+	return b.submit(ctx, name, filepath.Base(abs), by, func(tasks string) error {
+		return os.CopyFS(tasks, os.DirFS(abs))
+	})
+}
+
+// submit registers what put puts in the directory it is given, which does
+// not exist yet. A dataset is named folder, the name of the directory it was
+// submitted in, if name is empty.
+func (b *Board) submit(ctx context.Context, name, folder, by string, put func(tasks string) error) (Submission, error) {
+	if strings.TrimSpace(by) == "" {
+		return Submission{}, fmt.Errorf("%w: it must say who submits it", ErrRefused)
+	}
+	id := newID()
+	part := filepath.Join(b.dir, id+partSuffix)
+	if err := os.Mkdir(part, 0o755); err != nil {
+		return Submission{}, err
+	}
+	defer os.RemoveAll(part) // a no-op once registered
+	if err := put(filepath.Join(part, tasksDir)); err != nil {
+		return Submission{}, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	s, err := b.check(ctx, part, name, folder)
+	if err != nil {
+		return Submission{}, err
+	}
+	s.ID, s.By, s.At = id, by, time.Now()
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return Submission{}, err
+	}
+	if err := os.WriteFile(filepath.Join(part, recordFile), data, 0o644); err != nil {
+		return Submission{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := os.Rename(part, filepath.Join(b.dir, id)); err != nil {
+		return Submission{}, err
+	}
+	b.subs = append(b.subs, s)
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+	return s.clone(), nil
+}
+
+// check fetches and checks every task in part's tasks, and returns the
+// submission they make, not yet named for who submitted it, or when.
+func (b *Board) check(ctx context.Context, part, name, folder string) (*Submission, error) {
+	root := filepath.Join(part, tasksDir)
+	dirs, err := taskDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	s := &Submission{Name: name}
+	var problems []error
+	for _, d := range dirs {
+		p, err := b.fetch(ctx, filepath.Join(root, d))
+		if err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", d, err))
+			continue
+		}
+		s.Tasks = append(s.Tasks, Task{Dir: d, Name: p.Name, TaskType: p.TaskType, Level: p.Level, Scored: p.Scored, State: Registered, Updated: time.Now()})
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, fmt.Errorf("%w:\n%w", ErrRefused, err)
+	}
+	switch {
+	case s.Name != "":
+	case dirs[0] == ".":
+		s.Name = s.Tasks[0].Name
+	case folder != "":
+		s.Name = folder
+	default:
+		return nil, fmt.Errorf("%w: a dataset must be named", ErrRefused)
+	}
+	return s, nil
+}
+
+// fetch downloads what the task in dir lists and does not hold, checks every
+// file of it, and reads it.
+func (b *Board) fetch(ctx context.Context, dir string) (taskpack.Package, error) {
+	if err := taskpack.Fetch(ctx, b.client, dir, filepath.Join(b.dir, cacheDir), nil); err != nil {
+		return taskpack.Package{}, err
+	}
+	return taskpack.Load(dir)
+}
+
+// taskDirs returns the tasks in root: "." if root is a task, or else the
+// directories in it that are, by name.
+func taskDirs(root string) ([]string, error) {
+	if isTask(root) {
+		return []string{"."}, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() && isTask(filepath.Join(root, e.Name())) {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("%w: it is neither a Harbor task nor a dataset of them: no task.toml", ErrRefused)
+	}
+	return dirs, nil // os.ReadDir sorts by name
+}
+
+func isTask(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, "task.toml"))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// Run hands the registered tasks over to e, one at a time, the submissions in
+// the order they came in, and each submission's tasks in its order, until ctx
+// ends. A task gets what the last Evaluation of its submission to end well
+// left to remember: one failing does not stop the tasks after it. Run fails
+// if a record or a memory cannot be kept, as the board could then no longer
+// say where its tasks are.
+func (b *Board) Run(ctx context.Context, e Evaluation) error {
+	for {
+		s, i, ok := b.next()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case <-b.wake:
+				continue
+			}
+		}
+		b.hand(ctx, e, s, i)
+		b.mu.Lock()
+		err := b.kept
+		b.kept = nil
+		b.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+	}
+}
+
+// next returns the next task to hand over: the first registered one.
+func (b *Board) next() (*Submission, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range b.subs {
+		for i, t := range s.Tasks {
+			if t.State == Registered {
+				return s, i, true
+			}
+		}
+	}
+	return nil, 0, false
+}
+
+func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
+	dir := filepath.Join(b.dir, s.ID, tasksDir, s.Tasks[i].Dir)
+	h := Handover{ID: fmt.Sprintf("%s-%d", s.ID, i+1), Dir: dir}
+	p, err := taskpack.Load(dir)
+	if err == nil {
+		h.Memory, err = b.memory(s)
+	}
+	b.update(s, i, func(t *Task) { t.State, t.Evaluation = HandedOver, h.ID })
+	if err != nil {
+		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, err.Error() })
+		return
+	}
+	h.Package = p
+	for _, src := range p.DataSources {
+		h.Sources = append(h.Sources, src.Name)
+	}
+	out, err := e.Evaluate(ctx, h, progress{b, s, i})
+	if err != nil {
+		reason := err.Error()
+		if ctx.Err() != nil {
+			reason = interrupted
+		}
+		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, reason })
+		return
+	}
+	if out.Memory != nil {
+		if err := writeFileAtomic(filepath.Join(b.dir, s.ID, memoryFile), out.Memory); err != nil {
+			b.failedToKeep(err)
+		}
+	}
+	b.update(s, i, func(t *Task) {
+		t.Answer = out.Answer
+		if t.State, t.Reward = Unscored, nil; out.Scored {
+			t.State, t.Reward = Scored, &out.Reward
+		}
+	})
+}
+
+// memory returns what the last Evaluation of s to end well left to remember;
+// nil if none did, or none left anything.
+func (b *Board) memory(s *Submission) (json.RawMessage, error) {
+	data, err := os.ReadFile(filepath.Join(b.dir, s.ID, memoryFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// update changes task i of s and keeps the record.
+func (b *Board) update(s *Submission, i int, change func(*Task)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	change(&s.Tasks[i])
+	s.Tasks[i].Updated = time.Now()
+	if err := b.save(s); err != nil && b.kept == nil {
+		b.kept = err
+	}
+}
+
+// failedToKeep notes that what err was about could not be kept, unless
+// something before it could not be either.
+func (b *Board) failedToKeep(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.kept == nil {
+		b.kept = err
+	}
+}
+
+func (b *Board) save(s *Submission) error {
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(b.dir, s.ID, recordFile), data)
+}
+
+type progress struct {
+	b *Board
+	s *Submission
+	i int
+}
+
+func (p progress) Running() { p.b.update(p.s, p.i, func(t *Task) { t.State = Running }) }
+
+func (p progress) Answered(answer string) {
+	p.b.update(p.s, p.i, func(t *Task) { t.State, t.Answer = Answered, answer })
+}
+
+// writeFileAtomic replaces path with data, never leaving a partly written
+// file.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op once renamed
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
+	return hex.EncodeToString(b[:])
+}
+
+// validID reports whether id has the form newID produces, which also keeps it
+// from naming a path outside the board.
+func validID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil && strings.ToLower(id) == id
+}

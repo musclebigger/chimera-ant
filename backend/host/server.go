@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"entry/taskboard"
 	"knowledge/runtime"
 	knowledgesql "knowledge/runtime/sqlite"
 	"oversight/kcp"
@@ -49,6 +50,10 @@ type server struct {
 	knowledgePath   string
 	assistant       *assistant
 	assistantConfig assistantConfig
+	// board is the Task Board, nil if it could not be opened, boardDown
+	// saying why: the service runs on.
+	board     *taskboard.Board
+	boardDown error
 }
 
 // newServer returns the service keeping its data in data and serving
@@ -84,6 +89,10 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 	}
 	if s.knowledgePath, err = filepath.Abs(knowledge); err != nil {
 		return nil, err
+	}
+	if s.board, err = taskboard.Open(filepath.Join(data, "taskboard"), http.DefaultClient); err != nil {
+		s.boardDown = err
+		log.Printf("the task board is unavailable, the service runs on without it: %v", err)
 	}
 	if s.assistant, err = newAssistant(filepath.Join(data, "kcp-assistant")); err != nil {
 		return nil, err
@@ -144,6 +153,10 @@ func (s *server) routes() http.Handler {
 	handle("POST /api/test-runs/{id}/cancel", s.cancelTest)
 	handle("DELETE /api/test-runs/{id}", s.deleteTest)
 	handle("GET /api/test-runs/{id}/events", s.testEvents)
+
+	handle("GET /api/taskboard/submissions", s.listSubmissions)
+	handle("POST /api/taskboard/submissions", s.submit)
+	handle("GET /api/taskboard/submissions/{id}", s.getSubmission)
 
 	handle("POST /api/trace/events", s.recordEvent)
 	handle("GET /api/trace/events", s.listEvents)
@@ -427,11 +440,11 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errNotJSON):
+	case errors.Is(err, errNotJSON), errors.Is(err, errNotZip):
 		status = http.StatusUnsupportedMediaType
 	case errors.Is(err, errOtherOrigin):
 		status = http.StatusForbidden
-	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable), errors.Is(err, errAssistantUnavailable):
+	case errors.Is(err, errTraceUnavailable), errors.Is(err, errKCPUnavailable), errors.Is(err, errAssistantUnavailable), errors.Is(err, errBoardUnavailable):
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, errPublished), errors.Is(err, errEnded), errors.Is(err, errRunning), errors.Is(err, errConflicting), errors.Is(err, errAnswering):
 		status = http.StatusConflict

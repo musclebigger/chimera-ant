@@ -42,7 +42,7 @@ const work = [
 const objectProgress = {
   52: [
     ['任务定义', [
-      ['接收任务输入', 'partial', '任务包是一个 Harbor 任务：题面是 instruction.md，答案交付到 task.toml 唯一的 artifact（#42，backend/entry/taskpack）；经 Task Board 接收任务还没有（对象 58）'],
+      ['接收任务输入', 'partial', '任务包是一个 Harbor 任务：题面是 instruction.md，答案交付到 task.toml 唯一的 artifact（#42，backend/entry/taskpack）；经 Task Board 接收任务见对象 58'],
       ['任务类型（必填）', 'done', 'task.toml 的 [metadata.fuwalls] 没有任务类型就拒绝加载（#37、#42）'],
       ['题目与标准答案', 'done', '题目是 instruction.md；标准答案和评分规则只在 tests/（verifier）和 solution/ 里，从不交给答题的 agent，environment/ 里有和它们内容相同的文件就拒绝；没有 tests/ 的是盲测任务。DABstep 的 10 道开发题各是一个 Harbor 任务，verifier 用官方判分规则，Harbor 实跑 oracle 全得 1 分、nop 全得 0 分（#42）。判分归 Evaluation'],
     ]],
@@ -56,12 +56,12 @@ const objectProgress = {
   ],
   58: [
     ['入口', [
-      ['接收各类型的外部测试任务', 'todo', ''],
-      ['登记任务', 'todo', ''],
+      ['接收各类型的外部测试任务', 'partial', 'backend/entry/taskboard 接收一个 Harbor 任务或一个 dataset（目录或 zip），host 提供上传接口 /api/taskboard（#42）；前端还没有'],
+      ['登记任务', 'done', '逐题下载列出的文件、校验，整份通过才登记，否则逐题说明原因、不留东西；记下名字、登记人、时间，每题的任务类型、难度、有没有 verifier（#42）'],
     ]],
     ['追踪', [
-      ['建立追踪看板', 'todo', ''],
-      ['转交给 Task Agents', 'todo', ''],
+      ['建立追踪看板', 'partial', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读（#42）；前端路由还没有；运行过程归人类监控域（#50）'],
+      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：Knowledge Runtime 的 Outcome 和变更请求的翻译只有临时替身，所以真的转交只在临时测试底座里跑'],
     ]],
   ],
   22: [
@@ -423,6 +423,8 @@ const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据�
 const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
 const harborRun = '2026-12-25 #42 用 Harbor 0.25 实跑 DABstep dataset：oracle agent 与 nop agent 各跑 10 题'
 const harborTaskAgentsRun = '2026-12-25 #42 题面改为 Harbor 任务的 instruction.md 后重跑 Task Agents，backend/testbed/.runs/TestE2ETaskAgents/20261225-020359'
+const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一个 dataset 交给 Task Board，按顺序转交给 Evaluation（testbed 组装的 Task Agents 在真模型上作答），harbor 在 Docker 里用任务的 verifier 判分，backend/testbed/.runs/TestE2ETaskBoard/20261225-144137'
+const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
@@ -479,10 +481,22 @@ export const sediment = {
       ['Token 预算要按百万级来设，并且要能在层中途停下：13 个候选节点的一次运行用了 214 万 token（4 层、28 轮），第 1 层就占 120 万，其中多数是缓存读取。10 万 token 的预算在第一波的 3 轮里就被超过（用了 22 万），语义空间立即取消协作，13 个对象全部留给以后。如果只在层与层之间检查，超出会大得多。', krRun2 + '；' + krTokensRun],
     ],
   },
+  58: {
+    space: 'Task Board 的后端（backend/entry/taskboard），转交给 Evaluation（backend/evaluation）；Evaluation 里回答的 Task Agents 由 testbed 组装，判分用 harbor',
+    prompts: [],
+    lessons: [
+      ['host 要自己组装 Evaluation，Knowledge Runtime 得先补齐两样：Task Agents 要 Knowledge Runner 的 Gate，Knowledge Runner 要从 Runtime 读一层组织完之后实际生效了什么、接着要组织什么（Outcome），还要把 Semantic Agents 的变更请求翻译成语义层操作。这两样到现在都只有 testbed 的替身，三个空间的提示词也还是临时的。所以 Task Board 把 Evaluation 定成接口，host 先只登记、展示；真的转交只在 testbed 里跑。', boardSurvey],
+      ['判分要判交来的回答本身：Harbor 的 verifier 读的是 agent 在环境里留下的 artifact，而 fuwalls 的 Worker 不进容器。所以写了一个只把回答原样放到 artifact 上的 Harbor agent，由它交付，再跑任务的 tests/。没有 reward（trial 出异常、verifier 没结果）算出错，不能算 0 分，否则判分本身坏了会被记成答错。', boardRun],
+      ['一个 dataset 里的题，现在只靠记忆传经验：testbed 每次 Evaluation 都新建一个语义层，第二题开始时语义层是空的，前一题挖出来的知识它用不上，只能看到记忆里的题目、回答和任务追踪（这次它正确地判断出与本题无关）。要测经验迁移，正式的 Answerer 得让同一个 dataset 的题共用 Knowledge Runtime。', boardRun],
+      ['记忆不知道分数：第 49 题答错了（A. NL，应为 B. BE），第 5 题继承的记忆里只写着这个回答，看不出它错了。要不要把判分结果写进记忆要由 owner 决定：写进去，答题方就从判分里学到了东西，测出来的不再是盲测成绩。', boardRun],
+    ],
+  },
   48: {
     space: '真的 Task Agents（agents/taskagents）运行 testbed 组装的群聊（task-lead 主持 asker、tracker、dispatcher）；asker 经 host knowledge-tools 按版本问语义层；Worker 是 testbed 的临时 Worker',
     prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified']],
     lessons: [
+      ['语义层里有了文档定义的口径，回答时仍会按自己的理解另选：第 49 题问「欺诈最多的国家」，语义层里两种口径都有节点和综合结论（按笔数 NL 最多，按手册定义的欺诈金额占比 BE 最高），Task Agents 在依据里把两者都写了，却按自己对 top country for fraud 的理解选了笔数，答错。光让 Worker 读手册不够，入口的提示词要讲明：题目里的术语有文档定义时，按文档的定义作答。', boardRun],
+      ['派发的 sources 只能写数据源，文档本来就都能用：第 5 题第一次派发把 context/manual.md 写进了 sources，被代码拒绝后才改掉。代码拦住了，但提示词应当直接说清 sources 和文档的分别，省掉这一次重来。', boardRun],
       ['回答必须以语义层为依据，不能靠局面里 Worker 的产出：第 2 次运行，第 2 轮局面里的任务追踪带着 Worker 的工作总结（NL 29,622 笔就写在里面），主持人没请 asker 问语义层就直接回答，答对了但绕过了语义层。已改为：局面里的任务追踪只写覆盖了什么、做到哪一步，不写查到了什么；语义层里有知识时，这次决定一次都没问过就回答，代码拒绝。第 3 次运行，asker 在语义版本 9 上问了 7 次（概况、查找、节点），回答的依据是语义层里的节点和综合节点。', taskAgentsRun2 + '；' + taskAgentsRun3],
       ['首次构建失败不等于做不成，等第 2 轮的一方要重试：第 1 次运行，首次构建的 Semantic Run 没有留下生效的概念和索引，被判失败，Task Agents 随即停止。已改为让 Gate 重试（每次是一个新的 Semantic Run），最多 3 次。', taskAgentsRun1],
       ['首轮的题要在派发时就登记给首次构建，不能等验收完：先做完的 Worker 写入 Work 时别的题还在做，这期间若有旁路整理在跑，它会把这份 Work 当成待整理的领走。已改为派发时就登记（Dispatched），放弃的题从中拿掉（Gate.Dropped，#9 为此允许等待中的构建少掉几个任务）。', '2026-12-24 #39 codex 评审第 1 轮'],

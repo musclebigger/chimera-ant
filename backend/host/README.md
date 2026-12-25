@@ -35,6 +35,7 @@ data/
 ├── test-runs/<id>/        每次测试运行一个目录，见下文"测试运行"
 ├── trace.db               人类行为事件，见下文"人类行为记录"
 ├── knowledge.db           知识库（不用 -knowledge 另指时），见下文"语义面板"
+├── taskboard/             Task Board：每份提交一个目录，加上下载缓存 .cache/，见下文"Task Board"
 └── kcp-assistant/<id>/    语义面板助理的每段对话：conversation.json、events.jsonl、agent 自己的会话（home/）和空的工作目录（work/）
 ```
 
@@ -126,7 +127,7 @@ data/
 
 ## 接口
 
-请求和响应都是 JSON。
+请求和响应都是 JSON，向 Task Board 提交任务除外（请求体是 zip）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -149,6 +150,9 @@ data/
 | POST | `/api/test-runs/{id}/cancel` | 取消测试运行 |
 | DELETE | `/api/test-runs/{id}` | 删除已结束的测试运行，连同它的目录 |
 | GET | `/api/test-runs/{id}/events` | 实时事件（SSE） |
+| GET | `/api/taskboard/submissions` | Task Board：`{"evaluation", "submissions"}`，`evaluation` 说明看板会不会把题交给 Evaluation，`submissions` 是交过的任务，按交来的顺序，每道题带状态和分数，见下文"Task Board" |
+| POST | `/api/taskboard/submissions?by=&name=` | 交一个 Harbor 任务或 dataset，请求体是 zip；`by` 是登记人，必填；登记成功返回 201 和这份提交 |
+| GET | `/api/taskboard/submissions/{id}` | 一份提交 |
 | POST | `/api/trace/events` | 记录一个人类行为事件，立即返回 202，见下文"人类行为记录" |
 | GET | `/api/trace/events` | 记下的事件，可按 `actor`、`run`、`plane`、`kind`、`target`、`result` 筛选 |
 | GET | `/api/trace/health` | 记录情况：已保存、重复、丢弃、失败的数目和最近的丢失 |
@@ -248,6 +252,17 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 
 `knowledge.db` 打不开时服务照常启动，只是语义面板不可用：`/api/kcp/...` 返回 503 并写明原因。
 
+### Task Board
+
+Task Board（#42）是人交外部测试任务、看每道题状态和分数的看板，代码在 [entry/taskboard](../entry/)，这里只是它的 HTTP 入口。
+
+- **提交**：请求体是一个 zip，里面是一个 Harbor 任务或一个 dataset，可以套在一个目录里（压缩一个目录得到的就是这样）。看板先下载任务列出的数据、逐题校验，全部通过才登记；有一题不过就整份拒绝（400），逐题写明原因。
+- **大小限制**：zip 最多 256 MiB，解压后最多 1 GiB。任务按 url 下载的数据不算在内。
+- **跨站防护**：提交只接受 `Content-Type: application/zip`（否则 415）。浏览器带了 `Origin` 时，必须是受信任的来源（否则 403），和纠正一样。别的网站不经浏览器询问发不出 zip，所以不能借人的浏览器替人交任务。
+- **字段名**：按 Task Board 的记录返回，是 snake_case。
+- **现在不转交**：服务还不给看板配 Evaluation，`evaluation` 为 false，交来的题一直是「已登记」。原因是 Task Agents 要的 Knowledge Runtime 还缺能在临时测试底座之外运行一次 Evaluation 的部分（见 [evaluation](../evaluation/)）。
+- **打不开时**：`taskboard/` 打不开（比如被同名文件占了、某份记录坏了）时，服务照常启动，只是看板不可用，`/api/taskboard/...` 返回 503 并写明原因。
+
 ### 语义面板助理
 
 助理是专门为面板前的人服务的 agent：人基于图谱问问题，就像问一个同事。它不属于任何组装，和 factory 隔离：服务自己用 Claude Code（经 API 接入 `-assistant-credential` 的端点和 `-assistant-model` 的模型，不用订阅）运行它。它能做的就是人在面板上能做的：只给它面板的工具（`oversight/kcp/tools`，由服务自己的可执行文件以 `kcp-tools -knowledge <知识库>` 启动的 MCP 服务），不给它执行命令、读写文件这些自带工具（harness 的 `ExclusiveTools`）。它读语义层、拟纠正；拟好的纠正作为提议交给人，人在纠正对话框里检查、提交才生效，经助理提议的纠正在人类行为记录里带上这段对话的 ID。
@@ -260,10 +275,11 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 
 | 状态码 | 含义 |
 |---|---|
-| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、人类行为事件不符合契约、workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例 |
+| 400 | 请求格式不对：JSON 有误、出现未知字段、缺少名字、片段名不合法、人类行为事件不符合契约、workspace 不是存在的目录的绝对路径、指定的 agent 实例不存在、协作没有入口又没有指定实例；向 Task Board 交的任务被拒绝（不是 zip、没有登记人、不是完整的 Harbor 任务、太大） |
 | 404 | 找不到 |
-| 403 | 纠正来自别的来源 |
-| 415 | 纠正不是 JSON |
+| 403 | 纠正或提交来自别的来源 |
+| 415 | 纠正不是 JSON，提交不是 zip |
+| 503 | 依赖的存储打不开：人类行为记录、语义面板、助理、Task Board 各自写明原因 |
 | 409 | 修改或重复发布已发布的组装；删除有测试运行正在进行的组装；取消已结束的测试运行；删除还在运行的测试运行；纠正用了另一个纠正的幂等键；助理还在答上一个问题 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |
 

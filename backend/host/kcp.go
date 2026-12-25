@@ -30,12 +30,13 @@ var errKCPUnavailable = errors.New("the knowledge control plane is unavailable")
 // record, such as a correction under the idempotency key of another.
 var errConflicting = errors.New("at odds with what is on record")
 
-// errNotJSON and errOtherOrigin are wrapped by the errors of a correction
-// another site could have made a browser send: not JSON, which a page may
-// send anywhere without asking, or from an origin not trusted.
+// errNotJSON and errOtherOrigin are wrapped by the errors of a change
+// another site could have made a browser send: a correction not sent as JSON,
+// which a page may send anywhere without asking, or a change from an origin
+// not trusted.
 var (
 	errNotJSON     = errors.New("a correction is sent as application/json")
-	errOtherOrigin = errors.New("a correction comes from a trusted origin")
+	errOtherOrigin = errors.New("a change is taken only from a trusted origin")
 )
 
 // fromPanel reports, as an error, whether r may be a correction another site

@@ -12,6 +12,7 @@ use (
 	./components/prompt
 	./components/workspace
 	./entry
+	./evaluation
 	./host
 	./knowledge
 	./oversight
@@ -22,6 +23,7 @@ use (
 replace (
 	collaboration v0.0.0 => ./components/collaboration
 	entry v0.0.0 => ./entry
+	evaluation v0.0.0 => ./evaluation
 	factory v0.0.0 => ./components/factory
 	harness v0.0.0 => ./components/harness
 	knowledge v0.0.0 => ./knowledge
