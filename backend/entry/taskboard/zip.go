@@ -27,9 +27,6 @@ func (b *Board) SubmitZip(ctx context.Context, r io.ReaderAt, size int64, name, 
 	}
 	var entries []entry
 	for _, f := range zr.File {
-		if f.Name == "__MACOSX/" || strings.HasPrefix(f.Name, "__MACOSX/") {
-			continue
-		}
 		// Cleaned and checked before anything else is made of it, as which
 		// directory they are all in: a clean local name stays local with its
 		// first element left out.
@@ -37,10 +34,16 @@ func (b *Board) SubmitZip(ctx context.Context, r io.ReaderAt, size int64, name, 
 		if strings.Contains(f.Name, `\`) || !filepath.IsLocal(clean) {
 			return Submission{}, fmt.Errorf("%w: %s: not a path inside the archive", ErrRefused, f.Name)
 		}
+		if clean == "__MACOSX" || strings.HasPrefix(clean, "__MACOSX/") {
+			continue
+		}
 		entries = append(entries, entry{f, clean})
 	}
 	if len(entries) > limits.Entries {
 		return Submission{}, fmt.Errorf("%w: the archive holds %d entries, more than the %d the board takes", ErrRefused, len(entries), limits.Entries)
+	}
+	if err := clashes(entries); err != nil {
+		return Submission{}, err
 	}
 	top := wrapper(entries)
 	return b.submit(ctx, name, top, by, func(tasks string) error {
@@ -61,19 +64,44 @@ type Limits struct {
 	Entries int
 }
 
+// clashes refuses an archive holding a name as both a file and a directory,
+// in either order: found from the names, before anything is written, so that
+// it is said alike on every system. A file held twice is refused as it is
+// written, alike everywhere.
+func clashes(entries []entry) error {
+	files, dirs := map[string]bool{}, map[string]bool{}
+	for _, e := range entries {
+		if e.f.Mode().IsDir() {
+			dirs[e.name] = true
+		} else {
+			files[e.name] = true
+		}
+		for d := path.Dir(e.name); d != "."; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	for _, e := range entries {
+		if files[e.name] && dirs[e.name] {
+			return fmt.Errorf("%w: %s: the archive holds it both as a file and as a directory", ErrRefused, e.name)
+		}
+	}
+	return nil
+}
+
 // wrapper returns the one directory every entry is in, if the archive's top
-// holds nothing else but that directory's own entry; "" otherwise.
+// holds nothing else but that directory's own entry, or ".", which names
+// none; "" otherwise.
 func wrapper(entries []entry) string {
 	top := ""
 	for _, e := range entries {
+		if e.name == "." {
+			continue
+		}
 		first, _, nested := strings.Cut(e.name, "/")
-		if !nested && !e.f.Mode().IsDir() || top != "" && first != top {
+		if (!nested && !e.f.Mode().IsDir()) || (top != "" && first != top) {
 			return ""
 		}
 		top = first
-	}
-	if top == "." {
-		return ""
 	}
 	return top
 }

@@ -341,7 +341,7 @@ func (b *Board) check(ctx context.Context, part, name, folder string) (*Submissi
 	}
 	if err := errors.Join(problems...); err != nil {
 		// Said without where the board keeps it.
-		return nil, fmt.Errorf("%w:\n%s", ErrRefused, strings.ReplaceAll(err.Error(), root+string(filepath.Separator), ""))
+		return nil, fmt.Errorf("%w:\n%s", ErrRefused, b.said(strings.ReplaceAll(err.Error(), root+string(filepath.Separator), "")))
 	}
 	switch {
 	case s.Name != "":
@@ -444,7 +444,7 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 		h.Memory, err = b.memory(s, i)
 	}
 	if err != nil {
-		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, b.said(err) })
+		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, b.said(err.Error()) })
 		return
 	}
 	if !b.update(s, i, func(t *Task) { t.State, t.Evaluation = HandedOver, h.ID }) {
@@ -456,11 +456,12 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	}
 	out, err := e.Evaluate(ctx, h, progress{b, s, i})
 	if err != nil {
-		reason := b.said(err)
+		reason := b.said(err.Error())
 		if ctx.Err() != nil {
 			reason = stopped
-			if cause := context.Cause(ctx); err.Error() != cause.Error() {
-				reason += ": " + b.said(err) // what else went wrong, as leaving containers running
+			// What else went wrong, as leaving containers running.
+			if more := besides(err, context.Cause(ctx)); len(more) > 0 {
+				reason += ": " + b.said(strings.Join(more, "; "))
 			}
 		}
 		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, reason })
@@ -472,7 +473,7 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	if out.Memory != nil {
 		if err := b.keepMemory(s, i, out.Memory); err != nil {
 			b.update(s, i, func(t *Task) {
-				t.State, t.Answer, t.Reason = Failed, out.Answer, "what its Evaluation left to remember could not be kept: "+b.said(err)
+				t.State, t.Answer, t.Reason = Failed, out.Answer, "what its Evaluation left to remember could not be kept: "+b.said(err.Error())
 			})
 			return
 		}
@@ -511,9 +512,30 @@ func (b *Board) memoryPath(s *Submission, i int) string {
 	return filepath.Join(b.dir, s.ID, memoryDir, fmt.Sprintf("%d.json", i+1))
 }
 
-// said is err as a task's reason says it: without where the board keeps it.
-func (b *Board) said(err error) string {
-	return strings.ReplaceAll(err.Error(), b.dir+string(filepath.Separator), "")
+// besides returns what err says beyond cause: err itself if it does not hold
+// cause, and otherwise what the errors it wraps or joins say beyond it, so
+// that cause wrapped on the way, as "evaluation: scoring: context canceled",
+// says nothing more.
+func besides(err, cause error) []string {
+	if !errors.Is(err, cause) {
+		return []string{err.Error()}
+	}
+	var more []string
+	switch u := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			more = append(more, besides(e, cause)...)
+		}
+	case interface{ Unwrap() error }:
+		more = besides(u.Unwrap(), cause)
+	}
+	return more
+}
+
+// said is what an error says, as the board tells it: without where the
+// board keeps it.
+func (b *Board) said(text string) string {
+	return strings.ReplaceAll(text, b.dir+string(filepath.Separator), "")
 }
 
 // update changes task i of s and keeps the record, reporting whether it

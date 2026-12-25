@@ -126,6 +126,9 @@ func harbor(mode string, args []string) error {
 func docker(_ string, args []string) error {
 	switch {
 	case len(args) > 0 && args[0] == "ps":
+		if os.Getenv(dockerProjects) == "fail" {
+			return errors.New("cannot list containers")
+		}
 		fmt.Print(strings.ReplaceAll(os.Getenv(dockerProjects), ",", "\n"))
 		return nil
 	case len(args) > 1 && args[0] == "network" && args[1] == "ls":
@@ -220,24 +223,29 @@ func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// TestWhatOneListFindsIsRemovedWhenTheOtherFails: networks cannot be
-// listed, yet the trial's projects found by their containers are removed,
-// and Verify says what could not be listed.
+// TestWhatOneListFindsIsRemovedWhenTheOtherFails: either list of docker's
+// failing, the trial's projects the other finds are removed, and Verify says
+// what could not be listed.
 func TestWhatOneListFindsIsRemovedWhenTheOtherFails(t *testing.T) {
-	h := fake(t, "hang")
-	h.Docker = os.Args[0]
-	log := filepath.Join(t.TempDir(), "down.log")
-	t.Setenv(dockerLog, log)
-	t.Setenv(dockerProjects, "task-5__abc__env")
-	t.Setenv(dockerNetworks, "fail")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, err := h.Verify(ctx, task(t), "/app/answer.txt", "NL")
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "docker network ls") {
-		t.Errorf("Verify: %v, want the context's end and what could not be listed", err)
-	}
-	if down, _ := os.ReadFile(log); strings.TrimSpace(string(down)) != "task-5__abc__env" {
-		t.Errorf("took down %q, want the project found by its container", down)
+	for _, c := range []struct{ containers, networks, says string }{
+		{"task-5__abc__env", "fail", "docker network ls"},
+		{"fail", "task-5__abc__env", "docker ps -a"},
+	} {
+		h := fake(t, "hang")
+		h.Docker = os.Args[0]
+		log := filepath.Join(t.TempDir(), "down.log")
+		t.Setenv(dockerLog, log)
+		t.Setenv(dockerProjects, c.containers)
+		t.Setenv(dockerNetworks, c.networks)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := h.Verify(ctx, task(t), "/app/answer.txt", "NL")
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s failing: Verify: %v, want the context's end and what could not be listed", c.says, err)
+		}
+		if down, _ := os.ReadFile(log); strings.TrimSpace(string(down)) != "task-5__abc__env" {
+			t.Errorf("%s failing: took down %q, want the project the other list found", c.says, down)
+		}
 	}
 }
 

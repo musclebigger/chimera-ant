@@ -461,11 +461,11 @@ func TestWhatToRememberComesOnlyFromATaskThatEndedWell(t *testing.T) {
 			write(t, filepath.Join(dir, s.ID), "memory/3.json", `"c"`)
 			return taskboard.Outcome{}, errors.New("broke")
 		case "fixture/d":
-			// Where its memory goes is taken: it fails, keeping its answer.
-			if err := os.RemoveAll(filepath.Join(dir, s.ID, "memory")); err != nil {
+			// Where its memory goes is taken by a directory: it fails,
+			// keeping its answer.
+			if err := os.MkdirAll(filepath.Join(dir, s.ID, "memory", "4.json", "taken"), 0o755); err != nil {
 				t.Error(err)
 			}
-			write(t, filepath.Join(dir, s.ID), "memory", "not a directory")
 			return taskboard.Outcome{Answer: "NL", Memory: json.RawMessage(`"d"`)}, nil
 		}
 		return taskboard.Outcome{Answer: "NL"}, nil
@@ -659,6 +659,37 @@ func TestTheBoardIsKeptAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestAStoppedTaskSaysOnlyWhatElseWentWrong(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  func(cause error) error
+		want string
+	}{
+		// As evaluation.Evaluation wraps it, and the verifier joins it with nothing.
+		"wrapped": {func(cause error) error { return fmt.Errorf("evaluation: scoring: %w", errors.Join(cause, nil)) }, ""},
+		"more": {func(cause error) error {
+			return fmt.Errorf("evaluation: scoring: %w", errors.Join(cause, errors.New("removing task-5__abc__env, which harbor left running: docker gone")))
+		}, ": removing task-5__abc__env, which harbor left running: docker gone"},
+	} {
+		b := open(t, t.TempDir())
+		s, err := b.Submit(context.Background(), dataset(t, "a"), "", "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		e := &evaluation{answer: func(h taskboard.Handover, p taskboard.Progress) (taskboard.Outcome, error) {
+			cancel()
+			return taskboard.Outcome{}, c.err(context.Cause(ctx))
+		}}
+		if err := b.Run(ctx, e); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: Run: %v", name, err)
+		}
+		got, _ := b.Submission(s.ID)
+		if r := got.Tasks[0].Reason; !strings.HasPrefix(r, "the Task Board stopped") || strings.TrimPrefix(r, "the Task Board stopped, ending the task's Evaluation unfinished") != c.want {
+			t.Errorf("%s: reason %q, want the stop and %q", name, r, c.want)
+		}
+	}
+}
+
 func TestATaskLeftAtItsEvaluationFailsWhenTheBoardReopens(t *testing.T) {
 	dir := t.TempDir()
 	b := open(t, dir)
@@ -800,7 +831,9 @@ func TestAZippedSubmissionIsRegistered(t *testing.T) {
 	b := open(t, t.TempDir())
 
 	wrapped := filesOf(t, ds, "countries/")
+	wrapped["./"] = ""         // the archive's own top, as some zipping tools write it
 	wrapped["countries/"] = "" // the directory's own entry, as zipping tools write it
+	wrapped["./__MACOSX/countries/._b"] = "resource fork"
 	wrapped["countries/a/"] = ""
 	wrapped["__MACOSX/countries/._a"] = "resource fork"
 	s, err := submitZip(b, zipOf(t, wrapped), "")
@@ -824,6 +857,27 @@ func TestAZippedSubmissionIsRegistered(t *testing.T) {
 		alone, err := submitZip(b, zipOf(t, filesOf(t, task, prefix)), "")
 		if err != nil || alone.Name != "fixture/a" || len(alone.Tasks) != 1 || alone.Tasks[0].Dir != "." {
 			t.Errorf("a task alone at %q: %+v, %v", prefix, alone, err)
+		}
+	}
+}
+
+func TestNamesOneOnlyByCaseAreRefusedWhereTheyAreOne(t *testing.T) {
+	probe := t.TempDir()
+	write(t, probe, "Case", "")
+	if _, err := os.Stat(filepath.Join(probe, "case")); err != nil {
+		t.Skip("names differing only in case are two names here")
+	}
+	task := t.TempDir()
+	writeTask(t, task, "a")
+	files := filesOf(t, task, "")
+	b := open(t, t.TempDir())
+	for name, more := range map[string][]string{
+		"a file twice":               {"Instruction.md"},
+		"a file, then its directory": {"Environment/Dockerfile/x"},
+		"a directory, then its file": {"environment/data/", "Environment/Data"},
+	} {
+		if _, err := submitZip(b, zipOfOrdered(t, files, more...), ""); !errors.Is(err, taskboard.ErrRefused) {
+			t.Errorf("%s by case: %v", name, err)
 		}
 	}
 }
@@ -869,10 +923,10 @@ func TestAZipReachingOutsideIsRefused(t *testing.T) {
 	fileThenDir := maps.Clone(files)
 	fileThenDir["environment/data"] = "a file"
 	fileThenDir["environment/data/inside.csv"] = "x\n"
-	if _, err := submitZip(b, zipOf(t, fileThenDir), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "a file where") {
+	if _, err := submitZip(b, zipOf(t, fileThenDir), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "both as a file and as a directory") {
 		t.Errorf("a file where the archive puts a directory: %v", err)
 	}
-	if _, err := submitZip(b, zipOfOrdered(t, files, "environment/data/", "environment/data"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "a directory where") {
+	if _, err := submitZip(b, zipOfOrdered(t, files, "environment/data/", "environment/data"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "both as a file and as a directory") {
 		t.Errorf("a directory where the archive puts a file: %v", err)
 	}
 	if _, err := submitZip(b, zipOf(t, files, "environment/link"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "neither a directory nor a regular file") {
