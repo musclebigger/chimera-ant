@@ -39,9 +39,8 @@ func ParseSubmissions(text string) ([]Submission, error) {
 }
 
 // Request returns the change request s is, of run, with no key yet: its
-// submitter keys it. A request
-// with no operation is refused: what it proposes comes with the changes it
-// follows from.
+// submitter keys it. A request with no operation is refused: what it
+// proposes comes with the changes it follows from.
 func (s Submission) Request(run string) (ChangeRequest, error) {
 	base, err := ParseVersion(s.Base)
 	if err != nil {

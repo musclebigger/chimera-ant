@@ -78,11 +78,11 @@ func (in intake) Run(ctx context.Context, req harness.Request) (harness.Response
 }
 
 // take submits the change requests member wrote in texts, in order, as one
-// batch, numbered across them, and returns why each rejected was. A request is taken as made on the last of
-// the versions its batch committed one after another from the version it
-// names, so that what its own requests changed before is no conflict; what
-// another committed in between still is. It fails only when Knowledge
-// Runtime cannot carry a request out.
+// batch numbered across them, and returns why each was rejected. A request
+// is taken as made on the last of the versions its batch committed one after
+// another from the version it names, so that what its own requests changed
+// before is no conflict; what another committed in between still is. It
+// fails only when Knowledge Runtime cannot carry a request out.
 func (in intake) take(ctx context.Context, member string, texts []string) ([]string, error) {
 	caller := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: member}
 	committed := map[runtime.Version]bool{} // by the batch
