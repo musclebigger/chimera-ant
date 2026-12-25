@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // SubmitZip registers the Harbor task, or dataset of tasks, in the zip
@@ -33,6 +34,12 @@ func (b *Board) SubmitZip(ctx context.Context, r io.ReaderAt, size int64, name, 
 	if len(files) > limits.Entries {
 		return Submission{}, fmt.Errorf("%w: the archive holds %d entries, more than the %d the board takes", ErrRefused, len(files), limits.Entries)
 	}
+	for _, f := range files {
+		// Checked as named, before a directory they are all in is left out.
+		if strings.Contains(f.Name, `\`) || !filepath.IsLocal(path.Clean(f.Name)) {
+			return Submission{}, fmt.Errorf("%w: %s: not a path inside the archive", ErrRefused, f.Name)
+		}
+	}
 	top := wrapper(files)
 	return b.submit(ctx, name, top, by, func(tasks string) error {
 		return unzip(files, top, tasks, limits.Bytes)
@@ -47,12 +54,13 @@ type Limits struct {
 }
 
 // wrapper returns the one directory every entry is in, if the archive's top
-// holds nothing else; "" otherwise.
+// holds nothing else; "" otherwise, and for "." too, which names no
+// directory.
 func wrapper(files []*zip.File) string {
 	top := ""
 	for _, f := range files {
 		first, _, nested := strings.Cut(f.Name, "/")
-		if !nested || (top != "" && first != top) {
+		if !nested || first == "." || (top != "" && first != top) {
 			return ""
 		}
 		top = first
@@ -81,17 +89,14 @@ func unzip(files []*zip.File, top, dir string, limit int64) error {
 			continue
 		}
 		clean := path.Clean(name)
-		if strings.Contains(name, `\`) || !filepath.IsLocal(clean) {
-			return fmt.Errorf("%w: %s: not a path inside the archive", ErrRefused, f.Name)
-		}
 		switch mode := f.Mode(); {
 		case mode.IsDir():
-			if err := root.MkdirAll(clean, 0o755); err != nil {
+			if err := mkdirAll(root, clean, f.Name); err != nil {
 				return err
 			}
 		case mode.IsRegular():
 			if dir := path.Dir(clean); dir != "." {
-				if err := root.MkdirAll(dir, 0o755); err != nil {
+				if err := mkdirAll(root, dir, f.Name); err != nil {
 					return err
 				}
 			}
@@ -105,6 +110,16 @@ func unzip(files []*zip.File, top, dir string, limit int64) error {
 		}
 	}
 	return nil
+}
+
+// mkdirAll makes the directory dir in root for the entry named name. A file
+// of the archive where it holds a directory is refused.
+func mkdirAll(root *os.Root, dir, name string) error {
+	err := root.MkdirAll(dir, 0o755)
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("%w: %s: the archive holds a file where it puts a directory", ErrRefused, name)
+	}
+	return err
 }
 
 var errTooLarge = fmt.Errorf("%w: the archive holds more than the board takes", ErrRefused)

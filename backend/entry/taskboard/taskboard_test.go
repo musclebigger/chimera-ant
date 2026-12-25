@@ -411,14 +411,15 @@ func TestTasksAreHandedOverInOrderWithWhatToRemember(t *testing.T) {
 }
 
 func TestOneFailingDoesNotStopTheTasksAfterIt(t *testing.T) {
-	b := open(t, t.TempDir())
+	boardDir := t.TempDir()
+	b := open(t, boardDir)
 	if _, err := b.Submit(context.Background(), dataset(t, "a", "b", "c", "d"), "", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	e := &evaluation{answer: func(h taskboard.Handover, p taskboard.Progress) (taskboard.Outcome, error) {
 		switch h.Package.Name {
 		case "fixture/b":
-			return taskboard.Outcome{}, errors.New("the space gave no answer")
+			return taskboard.Outcome{}, fmt.Errorf("the space gave no answer in %s", h.Dir)
 		case "fixture/c":
 			p.Answered("NL")
 			return taskboard.Outcome{}, errors.New("the verifier broke")
@@ -427,8 +428,8 @@ func TestOneFailingDoesNotStopTheTasksAfterIt(t *testing.T) {
 	}}
 	tasks := run(t, b, e)[0].Tasks
 
-	if tasks[1].State != taskboard.Failed || tasks[1].Reason != "the space gave no answer" {
-		t.Errorf("task b %+v: want it failed, saying why", tasks[1])
+	if tasks[1].State != taskboard.Failed || !strings.HasPrefix(tasks[1].Reason, "the space gave no answer in ") || strings.Contains(tasks[1].Reason, boardDir) {
+		t.Errorf("task b %+v: want it failed, saying why, without where the board keeps it", tasks[1])
 	}
 	if tasks[2].State != taskboard.Failed || tasks[2].Answer != "NL" || tasks[2].Reason != "the verifier broke" {
 		t.Errorf("task c %+v: want it failed with the answer it had", tasks[2])
@@ -687,6 +688,9 @@ func TestRunStopsWhenItCannotKeepWhereTheTasksAre(t *testing.T) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		t.Fatalf("Run: %v, want it to stop on the record it could not keep", err)
 	}
+	if got, _ := b.Submission(s.ID); got.Tasks[0].State != taskboard.HandedOver {
+		t.Errorf("task a shows %s: what the board shows is what it kept, handed over", got.Tasks[0].State)
+	}
 	if len(e.handed) != 1 {
 		t.Errorf("handed over %d tasks after a record could not be kept", len(e.handed))
 	}
@@ -818,6 +822,18 @@ func TestAZipReachingOutsideIsRefused(t *testing.T) {
 		if _, err := submitZip(b, zipOf(t, all), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "not a path inside") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Every entry in one directory reaching outside: refused, not taken for a wrapper.
+	for _, prefix := range []string{"../", `a\b/`} {
+		if _, err := submitZip(b, zipOf(t, filesOf(t, task, prefix)), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "not a path inside") {
+			t.Errorf("every entry under %q: %v", prefix, err)
+		}
+	}
+	fileThenDir := maps.Clone(files)
+	fileThenDir["environment/data"] = "a file"
+	fileThenDir["environment/data/inside.csv"] = "x\n"
+	if _, err := submitZip(b, zipOf(t, fileThenDir), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "a file where") {
+		t.Errorf("a file where the archive puts a directory: %v", err)
 	}
 	if _, err := submitZip(b, zipOf(t, files, "environment/link"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "neither a directory nor a regular file") {
 		t.Errorf("a link: %v", err)

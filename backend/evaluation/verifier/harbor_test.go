@@ -24,6 +24,7 @@ const fakeHarbor = "FUWALLS_FAKE_HARBOR"
 // notes each project it is told to take down in the file dockerLog names.
 const (
 	dockerProjects = "FUWALLS_FAKE_DOCKER_PROJECTS"
+	dockerNetworks = "FUWALLS_FAKE_DOCKER_NETWORKS" // the projects of networks, likewise
 	dockerLog      = "FUWALLS_FAKE_DOCKER_LOG"
 )
 
@@ -127,6 +128,9 @@ func docker(_ string, args []string) error {
 	case len(args) > 0 && args[0] == "ps":
 		fmt.Print(strings.ReplaceAll(os.Getenv(dockerProjects), ",", "\n"))
 		return nil
+	case len(args) > 1 && args[0] == "network" && args[1] == "ls":
+		fmt.Print(strings.ReplaceAll(os.Getenv(dockerNetworks), ",", "\n"))
+		return nil
 	case len(args) == 6 && args[0] == "compose" && args[1] == "-p" && args[3] == "down":
 		f, err := os.OpenFile(os.Getenv(dockerLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -193,6 +197,8 @@ func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	t.Setenv(dockerLog, log)
 	// Harbor's projects for the trial, one of them listed for each of its containers, and another's.
 	t.Setenv(dockerProjects, "task-5__abc__env,task-5__abc__env,task-5__abc-verifier,task-50__xyz__env")
+	// And a project of the trial with a network made, but no container yet.
+	t.Setenv(dockerNetworks, "task-5__abc__env,task-5__abc__verifier__1,other_default")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -206,7 +212,7 @@ func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Fields(string(down)), []string{"task-5__abc__env", "task-5__abc-verifier"}; !slices.Equal(got, want) {
+	if got, want := strings.Fields(string(down)), []string{"task-5__abc__env", "task-5__abc-verifier", "task-5__abc__verifier__1"}; !slices.Equal(got, want) {
 		t.Errorf("took down %q, want the trial's projects once each, %q", got, want)
 	}
 }

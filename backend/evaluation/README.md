@@ -30,7 +30,7 @@ go board.Run(ctx, e)
 - **交付回答的 agent**：[fuwalls_deliver.py](verifier/fuwalls_deliver.py) 是一个 Harbor agent，只把给它的回答原样放到 artifact 上，什么别的都不做，所以判的就是交来的回答。它编译进 Go 程序（`go:embed`），每次判分写进临时目录，经 `PYTHONPATH` 交给 harbor；
 - **每次判分一个 Harbor job**，留在 `Jobs` 目录下，里面有 verifier 的输出，供人查判分的经过；
 - **没有 reward 就是出错，不算 0 分**：trial 出了异常、verifier 没有结果、结果里没有 `reward` 都算出错，连同 harbor 最后说的话一起返回；
-- **context 结束就结束 harbor 命令，并清掉它留下的容器**：harbor 被直接结束时来不及停自己的容器（任务容器跑的是 `sleep infinity`），所以 Verify 随后按这次 job 的 trial 名找出 Harbor 的 Docker Compose 项目（Harbor 用 trial 名开头给项目起名），`docker compose -p <项目> down`，容器、网络、卷一并删掉；别的项目不动。
+- **context 结束就结束 harbor 命令，并清掉它留下的容器**：harbor 被直接结束时来不及停自己的容器（任务容器跑的是 `sleep infinity`），所以 Verify 随后按这次 job 的 trial 名，从容器和网络里找出 Harbor 的 Docker Compose 项目（Harbor 用 trial 名开头给项目起名；还没有容器、只建了网络的项目也找得到），`docker compose -p <项目> down`，容器、网络、卷一并删掉；别的项目不动。
 
 ## 测试
 

@@ -2,7 +2,8 @@
 // test tasks come in. People submit a Harbor task, or a dataset of them; the
 // board fetches and checks every task before it registers the submission,
 // hands the tasks over to an Evaluation one at a time, in order, each with
-// what the one before it left to remember, and keeps the state and the score
+// what the last of them before it to end well left to remember, and keeps
+// the state and the score
 // of every task for people to see. How a task is answered and scored is the
 // Evaluation's; the board only shows it.
 package taskboard
@@ -22,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"entry/taskpack"
@@ -49,9 +51,10 @@ type Handover struct {
 	Dir     string           // the task's directory, a Harbor task
 	Package taskpack.Package // what the task says of itself
 	Sources []string         // the data sources it may read: all of its package's
-	// Memory is what the Evaluation of the task before it in its submission
-	// left to remember, as it gave it; nil for the first. The board keeps it
-	// and hands it on, and never reads it.
+	// Memory is what the Evaluation of the last task before it in its
+	// submission to end well left to remember, as it gave it; nil if none
+	// did, or it left nothing. The board keeps it and hands it on, and never
+	// reads it.
 	Memory json.RawMessage
 }
 
@@ -106,7 +109,8 @@ type Task struct {
 // what it is: one not said who submits it, not a Harbor task or dataset, an
 // archive or directory holding what the board does not take, or a task not
 // whole, whose files cannot be downloaded or do not match. The board failing
-// to keep it is another error.
+// to keep it, or to write what it downloads for it (out of space, or not
+// let), is another error.
 var ErrRefused = errors.New("taskboard: the submission is refused")
 
 // A submission's directory in the board's: the tasks as submitted, with what
@@ -318,6 +322,9 @@ func (b *Board) check(ctx context.Context, part, name, folder string) (*Submissi
 	var problems []error
 	for _, d := range dirs {
 		p, err := b.fetch(ctx, filepath.Join(root, d))
+		if ownFault(err) {
+			return nil, fmt.Errorf("taskboard: %s: %w", d, err)
+		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", d, err))
 			continue
@@ -350,6 +357,12 @@ func (b *Board) fetch(ctx context.Context, dir string) (taskpack.Package, error)
 		return taskpack.Package{}, err
 	}
 	return taskpack.Load(dir)
+}
+
+// ownFault reports whether err is the board's own failing, writing what it
+// fetches, not something wrong with the submission.
+func ownFault(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOSPC)
 }
 
 // taskDirs returns the tasks in root: "." if root is a task, or else the
@@ -432,7 +445,7 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 		h.Memory, err = b.memory(s, i)
 	}
 	if err != nil {
-		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, err.Error() })
+		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, b.said(err) })
 		return
 	}
 	if !b.update(s, i, func(t *Task) { t.State, t.Evaluation = HandedOver, h.ID }) {
@@ -444,9 +457,9 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	}
 	out, err := e.Evaluate(ctx, h, progress{b, s, i})
 	if err != nil {
-		reason := err.Error()
+		reason := b.said(err)
 		if ctx.Err() != nil {
-			reason = interrupted
+			reason = interrupted + ": " + reason // what else went wrong, as leaving containers running
 		}
 		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, reason })
 		return
@@ -457,7 +470,7 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	if out.Memory != nil {
 		if err := b.keepMemory(s, i, out.Memory); err != nil {
 			b.update(s, i, func(t *Task) {
-				t.State, t.Answer, t.Reason = Failed, out.Answer, "what its Evaluation left to remember could not be kept: "+err.Error()
+				t.State, t.Answer, t.Reason = Failed, out.Answer, "what its Evaluation left to remember could not be kept: "+b.said(err)
 			})
 			return
 		}
@@ -496,16 +509,26 @@ func (b *Board) memoryPath(s *Submission, i int) string {
 	return filepath.Join(b.dir, s.ID, memoryDir, fmt.Sprintf("%d.json", i+1))
 }
 
+// said is err as a task's reason says it: without where the board keeps it.
+func (b *Board) said(err error) string {
+	return strings.ReplaceAll(err.Error(), b.dir+string(filepath.Separator), "")
+}
+
 // update changes task i of s and keeps the record, reporting whether it
-// could; if it could not, Run stops.
+// could; if it could not, the task stays as the record has it, and Run
+// stops.
 func (b *Board) update(s *Submission, i int, change func(*Task)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	was := s.Tasks[i]
 	change(&s.Tasks[i])
 	s.Tasks[i].Updated = time.Now()
 	err := b.save(s)
-	if err != nil && b.kept == nil {
-		b.kept = err
+	if err != nil {
+		s.Tasks[i] = was
+		if b.kept == nil {
+			b.kept = err
+		}
 	}
 	return err == nil
 }
