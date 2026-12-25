@@ -30,12 +30,13 @@ var errKCPUnavailable = errors.New("the knowledge control plane is unavailable")
 // record, such as a correction under the idempotency key of another.
 var errConflicting = errors.New("at odds with what is on record")
 
-// errNotJSON and errOtherOrigin are wrapped by the errors of a correction
-// another site could have made a browser send: not JSON, which a page may
-// send anywhere without asking, or from an origin not trusted.
+// errNotJSON and errOtherOrigin are wrapped by the errors of a change
+// another site could have made a browser send: a correction not sent as JSON,
+// which a page may send anywhere without asking, or a change from an origin
+// not trusted.
 var (
 	errNotJSON     = errors.New("a correction is sent as application/json")
-	errOtherOrigin = errors.New("a correction comes from a trusted origin")
+	errOtherOrigin = errors.New("a change is taken only from a trusted origin")
 )
 
 // fromPanel reports, as an error, whether r may be a correction another site
@@ -45,8 +46,17 @@ var (
 // the origin with the request's Host would not do: a site pointing a name of
 // its own at this service (DNS rebinding) makes the two agree.
 func (s *server) fromPanel(r *http.Request) error {
-	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
-		return errNotJSON
+	return s.fromTrusted(r, "application/json", errNotJSON)
+}
+
+// fromTrusted reports, as an error, whether r may be a change another site
+// made a browser send in a person's name: it is taken only as media, a type
+// a page elsewhere cannot send without the browser asking first (notMedia
+// otherwise), and, when the browser says where it comes from, only from an
+// origin trusted.
+func (s *server) fromTrusted(r *http.Request, media string, notMedia error) error {
+	if got, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || got != media {
+		return notMedia
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && !s.trusted(origin) {
 		return fmt.Errorf("%w, not %s", errOtherOrigin, origin)

@@ -133,7 +133,8 @@ func download(ctx context.Context, client *http.Client, root *os.Root, f File) e
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, resp.Body)
+	// One byte more than listed is enough to know it is not the file.
+	_, copyErr := io.Copy(out, io.LimitReader(resp.Body, f.Size+1))
 	if err := errors.Join(copyErr, out.Close()); err != nil {
 		root.Remove(filepath.FromSlash(part))
 		return err
