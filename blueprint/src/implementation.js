@@ -61,7 +61,7 @@ const objectProgress = {
     ]],
     ['追踪', [
       ['建立追踪看板', 'partial', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读（#42）；前端路由还没有；运行过程归人类监控域（#50）'],
-      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：Knowledge Runtime 的 Outcome 和变更请求的翻译只有临时替身，所以真的转交只在临时测试底座里跑'],
+      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：三个空间的组装和提示词还在临时测试底座里（#53 的 PR 3），所以真的转交只在临时测试底座里跑'],
     ]],
   ],
   22: [

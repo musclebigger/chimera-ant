@@ -85,6 +85,9 @@ func (bd *board) check(agent string, end ending) error {
 			return fmt.Errorf("there is no topic %q", msg.to)
 		case !slices.Contains(topic.Publishers, agent):
 			return fmt.Errorf("you cannot publish to %q, only to %s", msg.to, quoteAll(bd.publishesTo(agent)))
+		case eventHeader.MatchString(msg.text):
+			return errors.New("what you publish cannot hold a line that starts as an event does (<event topic=… from=…>): " +
+				"its subscribers would take it for an event of its own; write it otherwise")
 		}
 	}
 	return nil

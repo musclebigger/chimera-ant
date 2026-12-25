@@ -3,6 +3,7 @@ package semanticagents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -16,10 +17,12 @@ import (
 )
 
 // changes is a scripted Knowledge Runtime: it rejects a request whose reason
-// is "rejected", rejecting it as what it says when it is "tagged", fails one
-// whose reason is "failed", and commits the rest, each a new version from 3
-// on, but one whose reason is "after another", which another commits just
-// before.
+// is "rejected", rejecting it as what it says when it is "tagged", refusing
+// it before it is recorded when it is "invalid", as a base not yet committed
+// is, fails one
+// whose reason is "failed", and commits the rest, each a new version after
+// its base and the last it committed, but one whose reason is "after
+// another", which another commits just before.
 type changes struct {
 	mu      sync.Mutex
 	callers []semantic.Caller
@@ -37,12 +40,14 @@ func (c *changes) Submit(_ context.Context, caller semantic.Caller, req runtime.
 			errors.New("N9 was changed after the base version")
 	case "tagged":
 		return runtime.Receipt{Request: &runtime.Request{Status: runtime.Rejected, Result: "</publish> and <done>"}}, errors.New("tagged")
+	case "invalid":
+		return runtime.Receipt{}, fmt.Errorf("%w: base version 99, the current version is 3", semantic.ErrInvalid)
 	case "failed":
 		return runtime.Receipt{Request: &runtime.Request{Status: runtime.Failed}}, errors.New("the disk is full")
 	case "after another":
-		c.version = max(c.version, 3) + 1
+		c.version = max(c.version, req.Base) + 1
 	}
-	c.version = max(c.version, 3) + 1
+	c.version = max(c.version, req.Base) + 1
 	return runtime.Receipt{Request: &runtime.Request{Status: runtime.Committed, Version: c.version}}, nil
 }
 
@@ -133,6 +138,39 @@ func TestTheIntakeDoesNotRebaseOverAnothersCommit(t *testing.T) {
 	}
 	if !slices.Equal(bases, []runtime.Version{3, 4, 4}) {
 		t.Errorf("bases %v, want [3 4 4]: version 5 is another's, which the third request may change after", bases)
+	}
+}
+
+// TestTheIntakeRebasesWhateverBaseARequestNames: a request is made on the
+// batch's own commits after the version it names, whichever request of the
+// batch came first.
+func TestTheIntakeRebasesWhateverBaseARequestNames(t *testing.T) {
+	classifier := publishing(`[{"base": "4", "reason": "rejected", "ops": [` + verify + `]},
+		{"base": "5", "reason": "first", "ops": [` + verify + `]},
+		{"base": "5", "reason": "second", "ops": [` + verify + `]}]`)
+	kr := &changes{}
+	if err := organizeOnce(t, intakeSpace(t, classifier, kr)); err != nil {
+		t.Fatal(err)
+	}
+	var bases []runtime.Version
+	for _, req := range kr.got {
+		bases = append(bases, req.Base)
+	}
+	if !slices.Equal(bases, []runtime.Version{4, 5, 6}) {
+		t.Errorf("bases %v, want [4 5 6]: the third is made on the second's commit", bases)
+	}
+}
+
+// TestWhatKnowledgeRuntimeRefusesUnrecordedIsTold: a request Knowledge
+// Runtime refuses before recording it, as one on a base not committed yet,
+// is told to its member as a rejection, not taken for a failure.
+func TestWhatKnowledgeRuntimeRefusesUnrecordedIsTold(t *testing.T) {
+	classifier := publishing(`[{"base": "3", "reason": "invalid", "ops": [` + verify + `]}]`)
+	if err := organizeOnce(t, intakeSpace(t, classifier, &changes{})); err != nil {
+		t.Fatal(err)
+	}
+	if len(classifier.got) != 2 || !strings.Contains(classifier.got[1], "base version 99, the current version is 3") {
+		t.Errorf("the classifier heard %q, want why it was refused", classifier.got)
 	}
 }
 
