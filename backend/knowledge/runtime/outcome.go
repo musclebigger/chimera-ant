@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -347,8 +348,8 @@ type window struct {
 	s       Snapshot
 	touched map[semantic.ObjectKind]map[string]bool // by the layer
 	ranOver map[semantic.ObjectKind]map[string]bool // by the run so far
-	// unseated are the nodes an index the layer changed organized before:
-	// taken out of it, or left by it falling, they may be in none now.
+	// unseated are the nodes the layer took out of an index, or whose index
+	// it made fall: they may be in none now.
 	unseated map[string]bool
 	last     map[string]int64 // the ID of the last change to each object, by <kind>:<ID>
 	// Read once asked for: every node, the domains with a concept in use,
@@ -397,17 +398,20 @@ func markTouched(set map[semantic.ObjectKind]map[string]bool, c Change) error {
 	return nil
 }
 
-// unseat notes the nodes the index change c is of organized before it.
+// unseat notes the nodes the index change c took out of its index: all it
+// organized, if c made it fall.
 func (w *window) unseat(c Change) error {
 	if c.Kind != semantic.KindIndex || c.Before == nil {
 		return nil
 	}
-	var before struct{ Nodes []string }
-	if err := json.Unmarshal(c.Before, &before); err != nil {
+	var before, after semantic.Index
+	if err := errors.Join(json.Unmarshal(c.Before, &before), json.Unmarshal(c.After, &after)); err != nil {
 		return fmt.Errorf("runtime: change %d: %w", c.ID, err)
 	}
 	for _, id := range before.Nodes {
-		w.unseated[id] = true
+		if !after.Live() || !slices.Contains(after.Nodes, id) {
+			w.unseated[id] = true
+		}
 	}
 	return nil
 }

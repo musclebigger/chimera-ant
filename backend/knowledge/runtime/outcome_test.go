@@ -555,6 +555,17 @@ func TestNodesTakenOutOfEveryIndexAreSignalled(t *testing.T) {
 				t.Errorf("unresolved %+v", out.Unresolved)
 			}
 		})
+		// The run only put N2 in X1; what another run takes out after is not
+		// the run's.
+		t.Run(name+" by another", func(t *testing.T) {
+			rt := layered(t)
+			since := version(t, rt)
+			inRun(t, rt, "run-1", semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N2"}})
+			inRun(t, rt, "bypass/1", tc.op)
+			if out := outcome(t, rt, "run-1", since); len(out.Signals) != 0 {
+				t.Errorf("signals %+v: bypass/1 took the nodes out of X1, not run-1", out.Signals)
+			}
+		})
 	}
 }
 
