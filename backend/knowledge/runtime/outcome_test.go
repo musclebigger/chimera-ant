@@ -477,6 +477,81 @@ func TestWhatOthersDidIsNotTheRuns(t *testing.T) {
 	}
 }
 
+// TestWhatIsNotTheRunsStaysSoUnderItsName: a correction filed under the
+// run's ID, and an item about an index the run only put a node in, are not
+// the run's.
+func TestWhatIsNotTheRunsStaysSoUnderItsName(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.DefineConcept{ID: "C-fact", Domain: "D-pay", Name: "count", Definition: "a counted fact"},
+		semantic.RaiseUnresolved{ID: "U0", Index: "X1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N5"}}, Note: "about N5"},
+		semantic.RaiseUnresolved{ID: "U1", Index: "X1", Kind: semantic.OtherUnresolved,
+			Subjects: []semantic.Subject{{Kind: semantic.KindIndex, ID: "X1"}}, Note: "about X1 itself"})
+	since := version(t, rt)
+	_, err := rt.Correct(ctx, person, runtime.Corrected{Type: runtime.CorrectsClassification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N5"}},
+		runtime.ChangeRequest{Run: "run-1", Key: "C-under-the-run", Base: current(t, rt), Reason: "N5 is a count", Ops: []semantic.Op{semantic.ClassifyNode{Node: "N5", Concept: "C-fact"}}})
+	must(t, err)
+	inRun(t, rt, "run-1",
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "a count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N8"}})
+	out := outcome(t, rt, "run-1", since)
+	if len(out.Unresolved) != 0 {
+		t.Errorf("unresolved %+v: neither the correction filed under the run nor putting N8 in X1 makes U0 or U1 the run's", out.Unresolved)
+	}
+	if causes(out.Signals, "X1", "abstract") != nil {
+		t.Errorf("signals %+v: putting a node in X1 raises what is open about X1", out.Signals)
+	}
+	if !has(out.Signals, "N5", "verify", "unresolved:U0") {
+		t.Errorf("signals %+v: what the correction of N5 calls for is still the run's to do", out.Signals)
+	}
+	// What the run changes of X1 itself makes what is open about X1 the
+	// run's, not what is open about N5 there.
+	inRun(t, rt, "run-1", semantic.ScopeIndex{Index: "X1", Scope: "merchants and their counts"})
+	out = outcome(t, rt, "run-1", since)
+	var ids []string
+	for _, u := range out.Unresolved {
+		ids = append(ids, u.ID)
+	}
+	if !slices.Equal(ids, []string{"U1"}) {
+		t.Errorf("unresolved %v, want [U1]: rescoping X1 makes U1 the run's, not U0 about N5", ids)
+	}
+}
+
+// TestAMergeUndoneCallsForNothing: nodes merged and unmerged in one layer
+// are no merge.
+func TestAMergeUndoneCallsForNothing(t *testing.T) {
+	rt := layered(t)
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
+	inRun(t, rt, "run-1", semantic.UnmergeNode{Node: "N3"})
+	if out := outcome(t, rt, "run-1", since); slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "relate" }) {
+		t.Errorf("a merge undone calls for %+v", out.Impacts)
+	}
+}
+
+// TestAResumedRunIsGivenWhatItLeftUnmade: a run forced to stop leaves its
+// candidates, with what they were given again for; the run resuming it is
+// given them, and, having seen why, not again.
+func TestAResumedRunIsGivenWhatItLeftUnmade(t *testing.T) {
+	rt := fixture(t)
+	space := &scripted{rt: rt, t: t}
+	first := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 1, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	run, err := first.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}}})
+	must(t, err)
+	if run.State() != runner.Forced || !slices.ContainsFunc(run.Exit().Remaining.Items, func(i runner.Item) bool { return i.Object == "W1/c1" }) {
+		t.Fatalf("state %s, exit %+v: want forced, leaving W1/c1", run.State(), run.Exit())
+	}
+	space.given = nil
+	again := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	if _, err := again.Resume(ctx, "run-2", "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(space.given) != 1 || !has(space.given[0].Items, "W1/c1", "", "signal:unorganized:W1/c1") {
+		t.Errorf("the resumed run was given %+v: want W1/c1, as run-1 left it, once", space.given)
+	}
+}
+
 // TestACandidateWhoseNodeFellIsGivenAgain: a candidate made a node that was
 // invalidated since is made no node that stands, and is given again.
 func TestACandidateWhoseNodeFellIsGivenAgain(t *testing.T) {

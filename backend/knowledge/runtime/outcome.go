@@ -49,11 +49,10 @@ func formatVersion(v Version) string { return strconv.FormatInt(int64(v), 10) }
 //     version: an object the last change to a recheck left it open of (#14),
 //     the recheck open at the version still, as another run may have
 //     resolved it, and retired once its object falls, is to be verified
-//     again; the
-//     nodes of a concept's domain left unclassified are to be classified
-//     once it took effect, if it can still be used; the relations of the
-//     node a node was merged into, followed to the node in effect, are to
-//     be looked at again.
+//     again; the nodes of a concept's domain left unclassified are to be
+//     classified once it took effect, if it can still be used; the
+//     relations of the node the last change to a node merged it into,
+//     followed to the node in effect, are to be looked at again.
 //   - The signals the state of what the changes touched raises (blueprint
 //     relation 70), each named by the object and the state, so that the
 //     same state does not raise it again: a node left unclassified where
@@ -109,7 +108,7 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 				return err
 			}
 		}
-		if own, err = r.Changes(ChangeFilter{Since: min(began, from), Run: run}); err != nil {
+		if own, err = ownChanges(r, run, min(began, from)); err != nil {
 			return err
 		}
 		changes, err = runChanges(r, run, from)
@@ -122,7 +121,9 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 	err = rt.store.Snapshot(ctx, at, func(s Snapshot) error {
 		w := &window{s: s, touched: map[semantic.ObjectKind]map[string]bool{}, ranOver: map[semantic.ObjectKind]map[string]bool{}, last: map[string]int64{}}
 		for _, c := range own {
-			mark(w.ranOver, c.Kind, c.Object)
+			if err := markTouched(w.ranOver, c); err != nil {
+				return err
+			}
 		}
 		for _, c := range changes {
 			kind := string(c.Kind) + "." + string(c.Type)
@@ -130,7 +131,9 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 				kind = "corrected:" + kind
 			}
 			out.Changes = append(out.Changes, runner.Change{ID: changeID(c.Change), Object: runner.ObjectID(c.Object), Kind: kind, Digest: c.Digest()})
-			mark(w.touched, c.Kind, c.Object)
+			if err := markTouched(w.touched, c.Change); err != nil {
+				return err
+			}
 			w.last[string(c.Kind)+":"+c.Object] = c.ID
 		}
 		for _, c := range changes {
@@ -287,6 +290,34 @@ func (w *window) unmade(candidates []semantic.Source) ([]semantic.Source, error)
 	return out, nil
 }
 
+// ownChanges returns the changes after version from that the run's own
+// requests made: not people's corrections, even those filed under the run.
+func ownChanges(r Reader, run string, from Version) ([]Change, error) {
+	all, err := r.Changes(ChangeFilter{Since: from, Run: run})
+	if err != nil {
+		return nil, err
+	}
+	corrected := map[string]bool{}
+	read := map[string]bool{}
+	var out []Change
+	for _, c := range all {
+		if !read[c.Request] {
+			reqs, err := r.Requests(RequestFilter{ID: c.Request})
+			if err != nil {
+				return nil, err
+			}
+			if len(reqs) != 1 {
+				return nil, fmt.Errorf("runtime: change %d names request %s, which is not on record", c.ID, c.Request)
+			}
+			read[c.Request], corrected[c.Request] = true, reqs[0].Kind == Correction
+		}
+		if !corrected[c.Request] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 func changeID(c Change) string { return "change:" + strconv.FormatInt(c.ID, 10) }
 
 // unresolvedTasks are the tasks the kinds of items an index leaves open call
@@ -333,12 +364,41 @@ func (w *window) allNodes() ([]*semantic.Node, error) {
 	return w.nodes, nil
 }
 
-// mark notes the object in set.
-func mark(set map[semantic.ObjectKind]map[string]bool, kind semantic.ObjectKind, id string) {
-	if set[kind] == nil {
-		set[kind] = map[string]bool{}
+// markTouched notes in set the object change c touched; not an index whose
+// nodes alone it changed: a node put in an index is no word on the index
+// itself, or on what was left open about it.
+func markTouched(set map[semantic.ObjectKind]map[string]bool, c Change) error {
+	if c.Kind == semantic.KindIndex && c.Before != nil {
+		same, err := sameBut(c.Before, c.After, "Nodes", "Updated")
+		if err != nil {
+			return fmt.Errorf("runtime: change %d: %w", c.ID, err)
+		}
+		if same {
+			return nil
+		}
 	}
-	set[kind][id] = true
+	if set[c.Kind] == nil {
+		set[c.Kind] = map[string]bool{}
+	}
+	set[c.Kind][c.Object] = true
+	return nil
+}
+
+// sameBut reports whether the objects logged as a and b are the same but for
+// the fields named.
+func sameBut(a, b json.RawMessage, fields ...string) (bool, error) {
+	var x, y map[string]json.RawMessage
+	if err := json.Unmarshal(a, &x); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, &y); err != nil {
+		return false, err
+	}
+	for _, f := range fields {
+		delete(x, f)
+		delete(y, f)
+	}
+	return maps.EqualFunc(x, y, func(p, q json.RawMessage) bool { return string(p) == string(q) }), nil
 }
 
 // current returns the node in effect the node with id stands as: itself, or
@@ -440,8 +500,13 @@ func (w *window) impacts(c Change) ([]runner.Item, error) {
 		}
 		return out, nil
 	case c.Kind == semantic.KindNode:
-		// Merged by the change, whatever its type: a node made and merged by
-		// one request is logged as made, merged already.
+		// Only the last change to the node in the layer stands for it, as it
+		// is at the version: a merge undone is no merge. Merged by that
+		// change, whatever its type: a node made and merged by one request
+		// is logged as made, merged already.
+		if w.last[string(c.Kind)+":"+c.Object] != c.ID {
+			return nil, nil
+		}
 		into, err := mergedInto(c.After)
 		if err != nil {
 			return nil, fmt.Errorf("runtime: change %d: %w", c.ID, err)
