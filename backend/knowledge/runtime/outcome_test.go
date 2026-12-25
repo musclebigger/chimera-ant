@@ -304,6 +304,13 @@ func TestImpactsAreWhatIsStillToDo(t *testing.T) {
 	if causes(out.Impacts, "N1", "relate") != nil || len(causes(out.Impacts, "N2", "relate")) == 0 {
 		t.Errorf("N3 was merged into N1, then N1 into N2: N2's relations are to be looked at, not N1's: %+v", out.Impacts)
 	}
+	// Merged into a node invalidated since: no relations to look at.
+	fell := version(t, rt)
+	inRun(t, rt, "run-1", semantic.MergeNodes{Into: "N7", Nodes: []string{"N5"}})
+	inRun(t, rt, "run-1", semantic.Invalidate{Kind: semantic.KindNode, ID: "N7", Reason: "not so"})
+	if out := outcome(t, rt, "run-1", fell); slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "relate" }) {
+		t.Errorf("N5 was merged into N7, invalidated since: %+v", out.Impacts)
+	}
 	if !slices.ContainsFunc(place, func(c string) bool { return has(out.Impacts, "N7", "classify", c) }) {
 		t.Errorf("N7, of D-geo, is not to be classified once C-place took effect: %+v", out.Impacts)
 	}
@@ -359,10 +366,14 @@ func TestCandidatesLeftUnmadeAreGivenAgain(t *testing.T) {
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
 	}}}
 	rn := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
-	_, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}, {Object: "W1/c2", Causes: []string{"new"}}}})
+	_, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}, {Object: "W1/c2", Causes: []string{"new"}},
+		{Object: "W1/c9", Causes: []string{"new"}}}}) // W1 has no c9: no candidate
 	must(t, err)
 	if len(space.given) < 2 {
 		t.Fatalf("given %d layers: the candidates left are not given again", len(space.given))
+	}
+	if slices.ContainsFunc(space.given[1].Items, func(i runner.Item) bool { return i.Object == "W1/c9" }) {
+		t.Errorf("W1/c9, no candidate of W1, is given again: %+v", space.given[1].Items)
 	}
 	for _, c := range []string{"W1/c1", "W1/c2"} {
 		if !has(space.given[1].Items, c, "", "signal:unorganized:"+c) {
@@ -410,6 +421,89 @@ func TestAnItemTheRunLeftOpenKeepsItWaiting(t *testing.T) {
 	}
 	if run.State() != runner.Waiting || !slices.ContainsFunc(run.Exit().Unresolved, func(u runner.Unresolved) bool { return u.ID == "U1" }) {
 		t.Errorf("state %s, exit %+v: want waiting on U1, which the run raised and left", run.State(), run.Exit())
+	}
+}
+
+// TestWhatOthersDidIsNotTheRuns: an item left open on an index before the
+// run is not the run's for its putting a node in that index; a recheck it
+// opened that another run resolved is not to be verified; and what people
+// corrected meanwhile is given to the run, but leaves it waiting on nothing.
+func TestWhatOthersDidIsNotTheRuns(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents,
+		semantic.DefineConcept{ID: "C-fact", Domain: "D-pay", Name: "count", Definition: "a counted fact"},
+		semantic.RaiseUnresolved{ID: "U0", Index: "X1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N5"}}, Note: "left open before the run"})
+	since := version(t, rt)
+	inRun(t, rt, "run-1",
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "a count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N8"}},
+		semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	var resolve []semantic.Op
+	for _, r := range rechecks(t, rt) {
+		resolve = append(resolve, semantic.ResolveRecheck{Kind: r.Kind, Object: r.Object, Outcome: semantic.StillHolds})
+	}
+	inRun(t, rt, "bypass/1", resolve...)
+	out := outcome(t, rt, "run-1", since)
+	if len(out.Unresolved) != 0 || causes(out.Signals, "N5", "verify") != nil {
+		t.Errorf("unresolved %+v, signals %+v: U0 was open on X1 before the run put N8 in it", out.Unresolved, out.Signals)
+	}
+	if slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "verify" }) {
+		t.Errorf("rechecks bypass/1 resolved are to be verified: %+v", out.Impacts)
+	}
+	// Resolved by the run, opened again by another: not the run's to verify.
+	before := version(t, rt)
+	inRun(t, rt, "run-1", semantic.UpdateSource{Source: "payments", Version: "sha256:ef56", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	var resolveMine []semantic.Op
+	for _, r := range rechecks(t, rt) {
+		resolveMine = append(resolveMine, semantic.ResolveRecheck{Kind: r.Kind, Object: r.Object, Outcome: semantic.StillHolds})
+	}
+	inRun(t, rt, "run-1", resolveMine...)
+	inRun(t, rt, "bypass/2", semantic.UpdateSource{Source: "payments", Version: "sha256:ab90", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if out := outcome(t, rt, "run-1", before); slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "verify" }) {
+		t.Errorf("rechecks the run resolved and bypass/2 opened again are the run's to verify: %+v", out.Impacts)
+	}
+
+	since = version(t, rt)
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsClassification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N5"}},
+		"N5 is a count", semantic.ClassifyNode{Node: "N5", Concept: "C-fact"})
+	must(t, err)
+	out = outcome(t, rt, "run-1", since)
+	if !has(out.Signals, "N5", "verify", "unresolved:U0") {
+		t.Errorf("signals %+v: what the correction of N5 calls for is the run's to do", out.Signals)
+	}
+	if len(out.Unresolved) != 0 {
+		t.Errorf("unresolved %+v: a correction does not make U0 the run's", out.Unresolved)
+	}
+}
+
+// TestACandidateWhoseNodeFellIsGivenAgain: a candidate made a node that was
+// invalidated since is made no node that stands, and is given again.
+func TestACandidateWhoseNodeFellIsGivenAgain(t *testing.T) {
+	rt := fixture(t)
+	space := &scripted{rt: rt, t: t, steps: [][]semantic.Op{{
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.Invalidate{Kind: semantic.KindNode, ID: "N1", Reason: "not so"},
+	}}}
+	rn := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	_, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}}})
+	must(t, err)
+	if len(space.given) < 2 || !has(space.given[1].Items, "W1/c1", "", "signal:unorganized:W1/c1") {
+		t.Errorf("given %+v: W1/c1, whose node fell, is not given again", space.given)
+	}
+}
+
+// TestARunRecordNotOfThisRuntimeIsRefused: a run whose record says it began
+// at what is no semantic version of this runtime has no outcome.
+func TestARunRecordNotOfThisRuntimeIsRefused(t *testing.T) {
+	rt := fixture(t)
+	g, err := rt.Begin(ctx, "run-x")
+	must(t, err)
+	must(t, rt.SaveRun(ctx, runner.RunRecord{ID: "run-x", Generation: g, Revision: 1, State: runner.Running,
+		Layers: []runner.Layer{{Number: 1, Since: "v0"}}}))
+	if _, err := rt.Outcome(ctx, "run-x", version(t, rt)); err == nil || !strings.Contains(err.Error(), "began at") {
+		t.Errorf("outcome of a run begun at v0: %v", err)
 	}
 }
 

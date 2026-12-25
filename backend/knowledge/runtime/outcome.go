@@ -38,15 +38,18 @@ func formatVersion(v Version) string { return strconv.FormatInt(int64(v), 10) }
 // Outcome returns what took effect after the semantic version since, by the
 // change requests of the run and by people's corrections, which reach the
 // run whatever it is, and what that calls for, as the layer is at the
-// version Outcome gives. It is all of what those changes did: a run that
-// changed nothing is given nothing more to do, whatever the rest of the
-// layer leaves open.
+// version Outcome gives. It is all of what those changes did, and what the
+// run was given and has not organized yet: a run that changed nothing is
+// given nothing more to do, whatever the rest of the layer leaves open, but
+// what it was given and left.
 //
 //   - The changes, each named change:<its ID>, of kind <object kind>.<change
 //     type>, corrected:<object kind>.<change type> for a person's.
 //   - Their impacts, each caused by its change, and each still to do at the
 //     version: an object the last change to a recheck left it open of (#14),
-//     which is retired once its object falls, is to be verified again; the
+//     the recheck open at the version still, as another run may have
+//     resolved it, and retired once its object falls, is to be verified
+//     again; the
 //     nodes of a concept's domain left unclassified are to be classified
 //     once it took effect, if it can still be used; the relations of the
 //     node a node was merged into, followed to the node in effect, are to
@@ -61,14 +64,15 @@ func formatVersion(v Version) string { return strconv.FormatInt(int64(v), 10) }
 //     open item is about, to the task its kind calls for, a merged node
 //     followed to the node in effect, but not a rule, which is people's to
 //     judge.
-//     And a candidate an earlier layer of the run was given that is made no
+//     And a candidate a layer of the run so far was given that is made no
 //     node of that stands yet, its task left to the space, as it was given:
 //     what the run was to organize is not dropped for the space having left
 //     it.
-//   - The items left open of what the run touched so far, since its first
-//     layer began, as its record says: raised or changed by it, on an index
-//     it touched, or about an object it touched. An item it raised in one
-//     layer and left in the next is left open by the run.
+//   - The items left open of what the run's own requests touched since its
+//     first layer began, as its record says: raised or changed by them, or
+//     about an object they touched. An item it raised in one layer and left
+//     in the next is left open by the run; one people's corrections touched
+//     is not, though what they call for is given to it.
 //
 // What the Semantic Agents propose to organize next comes with their change
 // requests, which have no way in yet: there are no proposals. Nothing in the
@@ -82,7 +86,8 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 		return runner.Outcome{}, err
 	}
 	var at Version
-	var ran, changes []runChange // since the run began, and since the layer did
+	var changes []runChange // since the layer began
+	var own []Change        // of the run's own requests, since it began
 	var given []semantic.Source
 	err = rt.store.View(ctx, func(r Reader) error {
 		if at, err = r.Version(); err != nil {
@@ -104,15 +109,11 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 				return err
 			}
 		}
-		if ran, err = runChanges(r, run, min(began, from)); err != nil {
+		if own, err = r.Changes(ChangeFilter{Since: min(began, from), Run: run}); err != nil {
 			return err
 		}
-		for _, c := range ran {
-			if c.Version > from {
-				changes = append(changes, c)
-			}
-		}
-		return nil
+		changes, err = runChanges(r, run, from)
+		return err
 	})
 	if err != nil {
 		return runner.Outcome{}, err
@@ -120,7 +121,7 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 	out := runner.Outcome{Version: formatVersion(at)}
 	err = rt.store.Snapshot(ctx, at, func(s Snapshot) error {
 		w := &window{s: s, touched: map[semantic.ObjectKind]map[string]bool{}, ranOver: map[semantic.ObjectKind]map[string]bool{}, last: map[string]int64{}}
-		for _, c := range ran {
+		for _, c := range own {
 			mark(w.ranOver, c.Kind, c.Object)
 		}
 		for _, c := range changes {
@@ -143,11 +144,14 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 		if out.Signals, out.Unresolved, err = w.signals(); err != nil {
 			return err
 		}
-		left, err := unmade(s, given)
+		left, err := w.unmade(given)
+		if err != nil {
+			return err
+		}
 		for _, c := range left {
 			out.Signals = append(out.Signals, runner.Item{Object: CandidateObject(c), Causes: []string{"signal:unorganized:" + string(CandidateObject(c))}})
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return runner.Outcome{}, err
@@ -207,10 +211,11 @@ func runChanges(r Reader, run string, from Version) ([]runChange, error) {
 // of were given so far, each once, in order.
 func candidatesGiven(r Reader, rec *runner.RunRecord) ([]semantic.Source, error) {
 	seen := map[semantic.Source]bool{}
+	works := map[string]*production.Work{} // read once each; nil for none kept
 	var out []semantic.Source
 	for _, l := range rec.Layers {
 		for _, it := range l.Scope.Items {
-			c, ok, err := candidateNamed(r, it.Object)
+			c, ok, err := candidateNamed(r, works, it.Object)
 			if err != nil {
 				return nil, err
 			}
@@ -224,8 +229,9 @@ func candidatesGiven(r Reader, rec *runner.RunRecord) ([]semantic.Source, error)
 }
 
 // candidateNamed returns the candidate of the work kept the object names, as
-// CandidateObject names it, and whether it names one.
-func candidateNamed(r Reader, object runner.ObjectID) (semantic.Source, bool, error) {
+// CandidateObject names it, and whether it names one, keeping in works each
+// work it reads.
+func candidateNamed(r Reader, works map[string]*production.Work, object runner.ObjectID) (semantic.Source, bool, error) {
 	work, cand, ok := strings.Cut(string(object), "/")
 	if !ok {
 		return semantic.Source{}, false, nil
@@ -237,36 +243,32 @@ func candidateNamed(r Reader, object runner.ObjectID) (semantic.Source, bool, er
 	if cand, err = url.PathUnescape(cand); err != nil {
 		return semantic.Source{}, false, nil
 	}
-	w, err := r.Work(work)
-	if IsNotFound(err) {
-		return semantic.Source{}, false, nil
+	w, read := works[work]
+	if !read {
+		if w, err = r.Work(work); err != nil && !IsNotFound(err) {
+			return semantic.Source{}, false, err
+		}
+		works[work] = w // nil for none kept
 	}
-	if err != nil {
-		return semantic.Source{}, false, err
-	}
-	if !slices.ContainsFunc(w.Candidates, func(c production.Candidate) bool { return c.ID == cand }) {
+	if w == nil || !slices.ContainsFunc(w.Candidates, func(c production.Candidate) bool { return c.ID == cand }) {
 		return semantic.Source{}, false, nil
 	}
 	return semantic.Source{Work: work, Candidate: cand}, true, nil
 }
 
 // unmade returns those of the candidates no node that stands at the
-// snapshot was made of.
-func unmade(s Snapshot, candidates []semantic.Source) ([]semantic.Source, error) {
+// version was made of.
+func (w *window) unmade(candidates []semantic.Source) ([]semantic.Source, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	made := map[semantic.Source]bool{}
-	ids, err := s.IDs(semantic.KindNode)
+	nodes, err := w.allNodes()
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range ids {
-		n, err := s.Node(id)
-		if err != nil {
-			return nil, err
-		}
-		ok, err := stands(s, n)
+	made := map[semantic.Source]bool{}
+	for _, n := range nodes {
+		ok, err := stands(w.s, n)
 		if err != nil {
 			return nil, err
 		}
@@ -305,10 +307,30 @@ type window struct {
 	touched map[semantic.ObjectKind]map[string]bool // by the layer
 	ranOver map[semantic.ObjectKind]map[string]bool // by the run so far
 	last    map[string]int64                        // the ID of the last change to each object, by <kind>:<ID>
-	// Read once asked for: the domains with a concept in use, and the live
-	// indexes organizing each node, in order.
+	// Read once asked for: every node, the domains with a concept in use,
+	// and the live indexes organizing each node, in order.
+	nodes    []*semantic.Node
 	concepts map[string]bool
 	indexes  map[string][]string
+}
+
+// allNodes returns every node at the version, in order.
+func (w *window) allNodes() ([]*semantic.Node, error) {
+	if w.nodes == nil {
+		ids, err := w.s.IDs(semantic.KindNode)
+		if err != nil {
+			return nil, err
+		}
+		w.nodes = make([]*semantic.Node, 0, len(ids))
+		for _, id := range ids {
+			n, err := w.s.Node(id)
+			if err != nil {
+				return nil, err
+			}
+			w.nodes = append(w.nodes, n)
+		}
+	}
+	return w.nodes, nil
 }
 
 // mark notes the object in set.
@@ -320,23 +342,18 @@ func mark(set map[semantic.ObjectKind]map[string]bool, kind semantic.ObjectKind,
 }
 
 // current returns the node in effect the node with id stands as: itself, or
-// the node it was merged into, followed; "" if that is invalidated.
+// the node it was merged into, followed, as stands follows it; "" if that is
+// invalidated.
 func (w *window) current(id string) (string, error) {
-	for range 1000 { // a merge chain never goes round; this only keeps a broken store from hanging
-		n, err := w.s.Node(id)
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case n.MergedInto != "":
-			id = n.MergedInto
-		case n.State == semantic.Unclassified || n.State == semantic.Classified:
-			return id, nil
-		default:
-			return "", nil
-		}
+	n, err := w.s.Node(id)
+	for seen := map[string]bool{}; err == nil && n.State == semantic.Merged && !seen[n.ID]; {
+		seen[n.ID] = true
+		n, err = w.s.Node(n.MergedInto)
 	}
-	return "", fmt.Errorf("runtime: node %s is merged round in a circle", id)
+	if err != nil || !n.Live() {
+		return "", err
+	}
+	return n.ID, nil
 }
 
 // classifiable reports whether the domain has a concept in use to classify
@@ -402,24 +419,23 @@ func (w *window) impacts(c Change) ([]runner.Item, error) {
 		if r.State != semantic.Open {
 			return nil, nil // resolved, or retired: its object fell, merged or invalidated
 		}
+		if now, err := w.s.Recheck(c.Object); err != nil || now.State != semantic.Open {
+			return nil, err // resolved since, as by another run
+		}
 		return []runner.Item{{Object: runner.ObjectID(r.Object), Task: "verify", Causes: cause}}, nil
 	case c.Kind == semantic.KindConcept && c.Type == Created:
 		concept, err := w.s.Concept(c.Object)
 		if err != nil || concept.Usable() != nil {
 			return nil, err
 		}
-		ids, err := w.s.IDs(semantic.KindNode)
+		nodes, err := w.allNodes()
 		if err != nil {
 			return nil, err
 		}
 		var out []runner.Item
-		for _, id := range ids {
-			n, err := w.s.Node(id)
-			if err != nil {
-				return nil, err
-			}
+		for _, n := range nodes {
 			if n.State == semantic.Unclassified && n.Domain == concept.Domain {
-				out = append(out, runner.Item{Object: runner.ObjectID(id), Task: "classify", Causes: cause})
+				out = append(out, runner.Item{Object: runner.ObjectID(n.ID), Task: "classify", Causes: cause})
 			}
 		}
 		return out, nil
@@ -459,9 +475,10 @@ func mergedInto(raw json.RawMessage) (string, error) {
 }
 
 // about reports whether the open item is about what set holds: the item
-// itself, its index, or an object it is about.
+// itself, or an object it is about. Its index is not enough: a node put in
+// an index is no word on what was left open there before.
 func about(set map[semantic.ObjectKind]map[string]bool, u *semantic.Unresolved) bool {
-	if set[semantic.KindUnresolved][u.ID] || set[semantic.KindIndex][u.Index] {
+	if set[semantic.KindUnresolved][u.ID] {
 		return true
 	}
 	return slices.ContainsFunc(u.Subjects, func(sub semantic.Subject) bool { return set[sub.Kind][sub.ID] })
