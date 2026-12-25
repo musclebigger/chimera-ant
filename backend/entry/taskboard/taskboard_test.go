@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -214,6 +216,9 @@ func TestASubmissionIsRefusedSayingWhyForEachTask(t *testing.T) {
 	if strings.Contains(err.Error(), "good: ") {
 		t.Errorf("%v: blames the task that is whole", err)
 	}
+	if strings.Contains(err.Error(), boardDir) {
+		t.Errorf("%v: says where the board keeps it", err)
+	}
 	if got := b.Submissions(); len(got) != 0 {
 		t.Errorf("submissions %+v after a refusal", got)
 	}
@@ -247,8 +252,37 @@ func TestWhatIsNotASubmissionIsRefused(t *testing.T) {
 	if _, err := b.Submit(context.Background(), task, "", " "); !errors.Is(err, taskboard.ErrRefused) {
 		t.Error("a submission by no one was registered")
 	}
-	if _, err := b.Submit(context.Background(), filepath.Join(t.TempDir(), "missing"), "", "alice"); !errors.Is(err, taskboard.ErrRefused) {
+	if _, err := b.Submit(context.Background(), filepath.Join(t.TempDir(), "missing"), "", "alice"); err == nil {
 		t.Error("a directory that does not exist was registered")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	url, _ := serve(t)
+	fetched := t.TempDir()
+	writeTask(t, fetched, "fetched", downloaded(url))
+	if _, err := b.Submit(ctx, fetched, "", "alice"); !errors.Is(err, context.Canceled) || errors.Is(err, taskboard.ErrRefused) {
+		t.Errorf("a submission whose context ended: %v, want the context's end, not a refusal", err)
+	}
+	linked := t.TempDir()
+	writeTask(t, linked, "linked")
+	link(t, t.TempDir(), filepath.Join(linked, "environment", "outside"))
+	if _, err := b.Submit(context.Background(), linked, "", "alice"); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "environment/outside") {
+		t.Errorf("a directory holding a link: %v", err)
+	}
+}
+
+// link makes name a link to the directory target: a junction on Windows,
+// which needs no privilege, as a symbolic link may.
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", name, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink: %v: %s", err, out)
+		}
+		return
+	}
+	if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -404,6 +438,95 @@ func TestOneFailingDoesNotStopTheTasksAfterIt(t *testing.T) {
 	}
 	if got := string(e.handed[3].Memory); got != `"fixture/a"` {
 		t.Errorf("task d remembers %s: what the last Evaluation to end well left", got)
+	}
+}
+
+func TestWhatToRememberComesOnlyFromATaskThatEndedWell(t *testing.T) {
+	dir := t.TempDir()
+	b := open(t, dir)
+	s, err := b.Submit(context.Background(), dataset(t, "a", "b", "c", "d", "e"), "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &evaluation{answer: func(h taskboard.Handover, p taskboard.Progress) (taskboard.Outcome, error) {
+		switch h.Package.Name {
+		case "fixture/a":
+			return taskboard.Outcome{Answer: "NL", Memory: json.RawMessage(`"a"`)}, nil
+		case "fixture/b":
+			// It leaves nothing to remember: the next task gets nothing, not a's.
+			return taskboard.Outcome{Answer: "NL"}, nil
+		case "fixture/c":
+			// Its memory is somehow kept, but it fails: never handed on.
+			write(t, filepath.Join(dir, s.ID), "memory/3.json", `"c"`)
+			return taskboard.Outcome{}, errors.New("broke")
+		case "fixture/d":
+			// Where its memory goes is taken: it fails, keeping its answer.
+			if err := os.RemoveAll(filepath.Join(dir, s.ID, "memory")); err != nil {
+				t.Error(err)
+			}
+			write(t, filepath.Join(dir, s.ID), "memory", "not a directory")
+			return taskboard.Outcome{Answer: "NL", Memory: json.RawMessage(`"d"`)}, nil
+		}
+		return taskboard.Outcome{Answer: "NL"}, nil
+	}}
+	tasks := run(t, b, e)[0].Tasks
+
+	var memories []string
+	for _, h := range e.handed {
+		memories = append(memories, string(h.Memory))
+	}
+	if want := []string{"", `"a"`, "", "", ""}; !slices.Equal(memories, want) {
+		t.Errorf("memories handed over %q, want %q", memories, want)
+	}
+	if tasks[3].State != taskboard.Failed || tasks[3].Answer != "NL" || !strings.Contains(tasks[3].Reason, "could not be kept") {
+		t.Errorf("task d %+v: want it failed for its memory, keeping its answer", tasks[3])
+	}
+	if tasks[4].State != taskboard.Unscored {
+		t.Errorf("task e %+v: the board goes on after a memory it could not keep", tasks[4])
+	}
+}
+
+func TestSubmissionsKeepTheirOrderWhateverTheClock(t *testing.T) {
+	dir := t.TempDir()
+	b := open(t, dir)
+	first, err := b.Submit(context.Background(), dataset(t, "a"), "first", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.Submit(context.Background(), dataset(t, "b"), "second", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The clock was set back between the two.
+	record := filepath.Join(dir, second.ID, "submission.json")
+	raw, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept taskboard.Submission
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	kept.At = first.At.Add(-time.Hour)
+	raw, _ = json.Marshal(kept)
+	if err := os.WriteFile(record, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	again := open(t, dir)
+	e := &evaluation{answer: func(h taskboard.Handover, p taskboard.Progress) (taskboard.Outcome, error) {
+		return taskboard.Outcome{Answer: "NL"}, nil
+	}}
+	run(t, again, e)
+	if len(e.handed) != 2 || e.handed[0].Package.Name != "fixture/a" {
+		t.Errorf("handed over %+v: the first submitted goes first", e.handed)
+	}
+	third, err := again.Submit(context.Background(), dataset(t, "c"), "third", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subs := again.Submissions(); subs[len(subs)-1].ID != third.ID || third.Seq <= second.Seq {
+		t.Errorf("a submission after reopening comes %d, after %d", third.Seq, second.Seq)
 	}
 }
 
@@ -601,6 +724,26 @@ func zipOf(t *testing.T, files map[string]string, links ...string) *bytes.Reader
 	return bytes.NewReader(buf.Bytes())
 }
 
+// zipOfDuplicate zips files, and name a second time.
+func zipOfDuplicate(t *testing.T, files map[string]string, name string) *bytes.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, n := range append(slices.Sorted(maps.Keys(files)), name) {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(files[n])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return bytes.NewReader(buf.Bytes())
+}
+
 // filesOf reads every file in dir, by its slash-separated path under prefix.
 func filesOf(t *testing.T, dir, prefix string) map[string]string {
 	t.Helper()
@@ -620,8 +763,10 @@ func filesOf(t *testing.T, dir, prefix string) map[string]string {
 	return out
 }
 
+var enough = taskboard.Limits{Bytes: 1 << 20, Entries: 100}
+
 func submitZip(b *taskboard.Board, r *bytes.Reader, name string) (taskboard.Submission, error) {
-	return b.SubmitZip(context.Background(), r, r.Size(), name, "alice", 1<<20)
+	return b.SubmitZip(context.Background(), r, r.Size(), name, "alice", enough)
 }
 
 func TestAZippedSubmissionIsRegistered(t *testing.T) {
@@ -678,10 +823,16 @@ func TestAZipReachingOutsideIsRefused(t *testing.T) {
 		t.Errorf("a link: %v", err)
 	}
 	r := zipOf(t, files)
-	if _, err := b.SubmitZip(context.Background(), r, r.Size(), "", "alice", int64(len(data))); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "more than the board takes") {
+	if _, err := b.SubmitZip(context.Background(), r, r.Size(), "", "alice", taskboard.Limits{Bytes: int64(len(data)), Entries: 100}); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "more than the board takes") {
 		t.Errorf("an archive larger than the limit: %v", err)
 	}
-	if _, err := b.SubmitZip(context.Background(), bytes.NewReader([]byte("not a zip")), 9, "", "alice", 1<<20); !errors.Is(err, taskboard.ErrRefused) {
+	if _, err := b.SubmitZip(context.Background(), r, r.Size(), "", "alice", taskboard.Limits{Bytes: 1 << 20, Entries: len(files) - 1}); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "entries") {
+		t.Errorf("an archive of more entries than the limit: %v", err)
+	}
+	if _, err := submitZip(b, zipOfDuplicate(t, files, "instruction.md"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("an archive holding a file twice: %v", err)
+	}
+	if _, err := b.SubmitZip(context.Background(), bytes.NewReader([]byte("not a zip")), 9, "", "alice", enough); !errors.Is(err, taskboard.ErrRefused) {
 		t.Error("what is not a zip was registered")
 	}
 	if got := b.Submissions(); len(got) != 0 {

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"entry/taskpack"
@@ -173,6 +174,40 @@ func TestAFileIsDownloadedOnce(t *testing.T) {
 	b, errB := os.Stat(filepath.Join(dirs[1], "environment", "context", "payments.csv"))
 	if errA != nil || errB != nil || !os.SameFile(a, b) {
 		t.Errorf("the packages' payments are not one file: %v, %v", errA, errB)
+	}
+}
+
+// TestADownloadLongerThanListedStops: a server that sends more than the file
+// listed is read one byte past its size, not to its end, and the file is
+// refused, leaving nothing in the cache.
+func TestADownloadLongerThanListedStops(t *testing.T) {
+	contents := files(3)
+	var sent atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := []byte(strings.Repeat("x", 1<<16))
+		for range 1 << 14 { // 1 GiB, unless the client stops reading
+			n, err := w.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	dir, cache := t.TempDir(), t.TempDir()
+	writeTask(t, dir, metadata(contents, func(m map[string]any) {
+		for _, f := range m["files"].([]any) {
+			f.(map[string]any)["url"] = srv.URL + "/endless"
+		}
+	}))
+	if err := taskpack.Fetch(context.Background(), http.DefaultClient, dir, cache, nil); err == nil {
+		t.Fatal("a file longer than listed was taken")
+	}
+	if n := sent.Load(); n > 64<<20 {
+		t.Errorf("the server got %d bytes out: the download read on past the size listed", n)
+	}
+	if entries, _ := os.ReadDir(cache); len(entries) != 0 {
+		t.Errorf("the cache holds %d entries after the refusal", len(entries))
 	}
 }
 

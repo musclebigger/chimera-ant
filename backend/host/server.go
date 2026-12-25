@@ -52,8 +52,9 @@ type server struct {
 	assistantConfig assistantConfig
 	// board is the Task Board, nil if it could not be opened, boardDown
 	// saying why: the service runs on.
-	board     *taskboard.Board
-	boardDown error
+	board       *taskboard.Board
+	boardDown   error
+	boardLimits boardLimits
 }
 
 // newServer returns the service keeping its data in data and serving
@@ -61,10 +62,11 @@ type server struct {
 // data if that is empty.
 func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 	s := &server{
-		data:       data,
-		kinds:      kinds,
-		assemblies: &assemblies{dir: filepath.Join(data, "assemblies")},
-		fragments:  &fragments{dir: filepath.Join(data, "prompts")},
+		data:        data,
+		kinds:       kinds,
+		assemblies:  &assemblies{dir: filepath.Join(data, "assemblies")},
+		fragments:   &fragments{dir: filepath.Join(data, "prompts")},
+		boardLimits: defaultBoardLimits,
 	}
 	for _, dir := range []string{s.assemblies.dir, s.fragments.dir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -440,6 +442,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, errNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, errTooLarge):
+		status = http.StatusRequestEntityTooLarge
 	case errors.Is(err, errNotJSON), errors.Is(err, errNotZip):
 		status = http.StatusUnsupportedMediaType
 	case errors.Is(err, errOtherOrigin):

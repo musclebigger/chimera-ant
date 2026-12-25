@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,29 @@ func TestTasksAreSubmittedToTheBoard(t *testing.T) {
 	f.expect(http.StatusOK, "GET", "/api/taskboard/submissions", nil, &board)
 	if len(board.Submissions) != 1 {
 		t.Errorf("refused submissions were registered: %+v", board.Submissions)
+	}
+}
+
+// TestASubmissionLargerThanTheBoardTakesIsRefused: a zip larger than the
+// board takes is refused as too large; one holding more than it takes,
+// unzipped, as not taken.
+func TestASubmissionLargerThanTheBoardTakesIsRefused(t *testing.T) {
+	s, err := newServer(t.TempDir(), "", testKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.shutdown(t.Context()) })
+	task := zipped(t, taskPack(t), "sums")
+	s.boardLimits = boardLimits{upload: int64(len(task)) - 1, unzipped: defaultBoardLimits.unzipped}
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(srv.Close)
+	f := &fixture{t: t, url: srv.URL}
+	if status, out := f.upload("?by=alice", "application/zip", "", task); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("a zip larger than the board takes: %d %v", status, out)
+	}
+	s.boardLimits = boardLimits{upload: defaultBoardLimits.upload, unzipped: taskboard.Limits{Bytes: 3, Entries: 100}}
+	if status, out := f.upload("?by=alice", "application/zip", "", task); status != http.StatusBadRequest || !strings.Contains(out["error"].(string), "more than the board takes") {
+		t.Errorf("a zip holding more than the board takes: %d %v", status, out)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"os"
 
@@ -26,13 +25,19 @@ var errBoardUnavailable = errors.New("the task board is unavailable")
 // asking first.
 var errNotZip = errors.New("a submission is sent as application/zip")
 
-// What the board takes: a zip of at most uploadLimit bytes, holding at most
-// unzippedLimit. The data a task lists with a url is downloaded, and counts
-// toward neither.
-const (
-	uploadLimit   = 256 << 20
-	unzippedLimit = 1 << 30
-)
+// errTooLarge is wrapped by the error of a submission larger than the board
+// takes.
+var errTooLarge = errors.New("a submission is too large")
+
+// boardLimits are what the board takes: a zip of at most upload bytes,
+// holding at most unzipped. The data a task lists with a url is downloaded,
+// and counts toward neither.
+type boardLimits struct {
+	upload   int64
+	unzipped taskboard.Limits
+}
+
+var defaultBoardLimits = boardLimits{upload: 256 << 20, unzipped: taskboard.Limits{Bytes: 1 << 30, Entries: 100_000}}
 
 func (s *server) taskBoard() (*taskboard.Board, error) {
 	if s.board == nil {
@@ -75,11 +80,8 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/zip" {
-		return errNotZip
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && !s.trusted(origin) {
-		return fmt.Errorf("%w, not %s", errOtherOrigin, origin)
+	if err := s.fromTrusted(r, "application/zip", errNotZip); err != nil {
+		return err
 	}
 	upload, err := os.CreateTemp("", "fuwalls-submission-*.zip")
 	if err != nil {
@@ -87,16 +89,16 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer os.Remove(upload.Name())
 	defer upload.Close()
-	size, err := io.Copy(upload, http.MaxBytesReader(w, r.Body, uploadLimit))
+	size, err := io.Copy(upload, http.MaxBytesReader(w, r.Body, s.boardLimits.upload))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return fmt.Errorf("%w: a submission is at most %d bytes", errInvalid, uploadLimit)
+			return fmt.Errorf("%w: at most %d bytes", errTooLarge, s.boardLimits.upload)
 		}
 		return err
 	}
 	q := r.URL.Query()
-	sub, err := b.SubmitZip(r.Context(), upload, size, q.Get("name"), q.Get("by"), unzippedLimit)
+	sub, err := b.SubmitZip(r.Context(), upload, size, q.Get("name"), q.Get("by"), s.boardLimits.unzipped)
 	if errors.Is(err, taskboard.ErrRefused) {
 		return fmt.Errorf("%w: %w", errInvalid, err)
 	}

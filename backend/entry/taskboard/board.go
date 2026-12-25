@@ -8,12 +8,14 @@
 package taskboard
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,6 +79,7 @@ type Evaluation interface {
 // them, in the order they are handed over.
 type Submission struct {
 	ID    string    `json:"id"`
+	Seq   int64     `json:"seq"` // its place in the order submissions came in, as the board counts them
 	Name  string    `json:"name"`
 	By    string    `json:"by"` // who submitted it
 	At    time.Time `json:"at"`
@@ -99,17 +102,21 @@ type Task struct {
 	Updated    time.Time `json:"updated"`
 }
 
-// ErrRefused is wrapped by the error of a submission the board refuses: one
-// that cannot be put in the board as given, or is not whole.
+// ErrRefused is wrapped by the error of a submission the board refuses for
+// what it is: one not said who submits it, not a Harbor task or dataset, an
+// archive or directory holding what the board does not take, or a task not
+// whole, whose files cannot be downloaded or do not match. The board failing
+// to keep it is another error.
 var ErrRefused = errors.New("taskboard: the submission is refused")
 
 // A submission's directory in the board's: the tasks as submitted, with what
-// was fetched for them, its record, and what its Evaluations left to
-// remember. A submission still being checked is in its ID with partSuffix.
+// was fetched for them, its record, and what each Evaluation of its tasks
+// left to remember, by the task's number. A submission still being checked
+// is in its ID with partSuffix.
 const (
 	tasksDir   = "tasks"
 	recordFile = "submission.json"
-	memoryFile = "memory.json"
+	memoryDir  = "memory"
 	cacheDir   = ".cache" // the files downloaded for every submission, by checksum
 	partSuffix = ".part"
 )
@@ -124,10 +131,11 @@ type Board struct {
 	client *http.Client
 
 	mu   sync.Mutex
-	subs []*Submission // by when they were submitted
+	subs []*Submission // in the order they came in
+	seq  int64         // the Seq of the last submission
 	wake chan struct{} // a new submission came in
-	// kept is the first record, or memory, that could not be kept since Run
-	// last looked; Run stops on it.
+	// kept is why the first record that could not be kept since Run last
+	// looked could not be; Run stops on it.
 	kept error
 }
 
@@ -155,9 +163,10 @@ func Open(dir string, client *http.Client) (*Board, error) {
 				return nil, err
 			}
 			b.subs = append(b.subs, s)
+			b.seq = max(b.seq, s.Seq)
 		}
 	}
-	slices.SortStableFunc(b.subs, func(x, y *Submission) int { return x.At.Compare(y.At) })
+	slices.SortFunc(b.subs, func(x, y *Submission) int { return cmp.Compare(x.Seq, y.Seq) })
 	return b, nil
 }
 
@@ -232,13 +241,32 @@ func (b *Board) Submit(ctx context.Context, dir, name, by string) (Submission, e
 		return Submission{}, err
 	}
 	return b.submit(ctx, name, filepath.Base(abs), by, func(tasks string) error {
+		if err := plain(abs); err != nil {
+			return err
+		}
 		return os.CopyFS(tasks, os.DirFS(abs))
 	})
 }
 
+// plain refuses dir unless it holds only directories and regular files: a
+// link would keep pointing outside the board once copied in.
+func plain(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			rel, _ := filepath.Rel(dir, path)
+			return fmt.Errorf("%w: %s is neither a directory nor a regular file", ErrRefused, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+}
+
 // submit registers what put puts in the directory it is given, which does
-// not exist yet. A dataset is named folder, the name of the directory it was
-// submitted in, if name is empty.
+// not exist yet; put wraps ErrRefused around what it refuses. A dataset is
+// named folder, the name of the directory it was submitted in, if name is
+// empty.
 func (b *Board) submit(ctx context.Context, name, folder, by string, put func(tasks string) error) (Submission, error) {
 	if strings.TrimSpace(by) == "" {
 		return Submission{}, fmt.Errorf("%w: it must say who submits it", ErrRefused)
@@ -250,13 +278,15 @@ func (b *Board) submit(ctx context.Context, name, folder, by string, put func(ta
 	}
 	defer os.RemoveAll(part) // a no-op once registered
 	if err := put(filepath.Join(part, tasksDir)); err != nil {
-		return Submission{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		return Submission{}, fmt.Errorf("taskboard: %w", err)
 	}
 	s, err := b.check(ctx, part, name, folder)
 	if err != nil {
 		return Submission{}, err
 	}
-	s.ID, s.By, s.At = id, by, time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.ID, s.Seq, s.By, s.At = id, b.seq+1, by, time.Now()
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return Submission{}, err
@@ -264,11 +294,10 @@ func (b *Board) submit(ctx context.Context, name, folder, by string, put func(ta
 	if err := os.WriteFile(filepath.Join(part, recordFile), data, 0o644); err != nil {
 		return Submission{}, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if err := os.Rename(part, filepath.Join(b.dir, id)); err != nil {
 		return Submission{}, err
 	}
+	b.seq = s.Seq
 	b.subs = append(b.subs, s)
 	select {
 	case b.wake <- struct{}{}:
@@ -295,8 +324,12 @@ func (b *Board) check(ctx context.Context, part, name, folder string) (*Submissi
 		}
 		s.Tasks = append(s.Tasks, Task{Dir: d, Name: p.Name, TaskType: p.TaskType, Level: p.Level, Scored: p.Scored, State: Registered, Updated: time.Now()})
 	}
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
 	if err := errors.Join(problems...); err != nil {
-		return nil, fmt.Errorf("%w:\n%w", ErrRefused, err)
+		// Said without where the board keeps it.
+		return nil, fmt.Errorf("%w:\n%s", ErrRefused, strings.ReplaceAll(err.Error(), root+string(filepath.Separator), ""))
 	}
 	switch {
 	case s.Name != "":
@@ -396,12 +429,14 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	h := Handover{ID: fmt.Sprintf("%s-%d", s.ID, i+1), Dir: dir}
 	p, err := taskpack.Load(dir)
 	if err == nil {
-		h.Memory, err = b.memory(s)
+		h.Memory, err = b.memory(s, i)
 	}
-	b.update(s, i, func(t *Task) { t.State, t.Evaluation = HandedOver, h.ID })
 	if err != nil {
 		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, err.Error() })
 		return
+	}
+	if !b.update(s, i, func(t *Task) { t.State, t.Evaluation = HandedOver, h.ID }) {
+		return // the board could not say it is handed over; Run stops
 	}
 	h.Package = p
 	for _, src := range p.DataSources {
@@ -416,9 +451,15 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, reason })
 		return
 	}
+	// The memory is kept before the record says the task ended well, which
+	// is what makes the memory count: a memory kept for a task the record
+	// does not say so of is never handed on.
 	if out.Memory != nil {
-		if err := writeFileAtomic(filepath.Join(b.dir, s.ID, memoryFile), out.Memory); err != nil {
-			b.failedToKeep(err)
+		if err := b.keepMemory(s, i, out.Memory); err != nil {
+			b.update(s, i, func(t *Task) {
+				t.State, t.Answer, t.Reason = Failed, out.Answer, "what its Evaluation left to remember could not be kept: "+err.Error()
+			})
+			return
 		}
 	}
 	b.update(s, i, func(t *Task) {
@@ -429,35 +470,44 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	})
 }
 
-// memory returns what the last Evaluation of s to end well left to remember;
-// nil if none did, or none left anything.
-func (b *Board) memory(s *Submission) (json.RawMessage, error) {
-	data, err := os.ReadFile(filepath.Join(b.dir, s.ID, memoryFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// memory returns what the last Evaluation of the tasks of s before task i to
+// end well left to remember; nil if none did, or it left nothing.
+func (b *Board) memory(s *Submission, i int) (json.RawMessage, error) {
+	for j := i - 1; j >= 0; j-- {
+		if t := s.Tasks[j]; t.State == Scored || t.State == Unscored {
+			data, err := os.ReadFile(b.memoryPath(s, j))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return data, err
+		}
 	}
-	return data, err
+	return nil, nil
 }
 
-// update changes task i of s and keeps the record.
-func (b *Board) update(s *Submission, i int, change func(*Task)) {
+func (b *Board) keepMemory(s *Submission, i int, memory json.RawMessage) error {
+	if err := os.MkdirAll(filepath.Join(b.dir, s.ID, memoryDir), 0o755); err != nil {
+		return err
+	}
+	return writeFileAtomic(b.memoryPath(s, i), memory)
+}
+
+func (b *Board) memoryPath(s *Submission, i int) string {
+	return filepath.Join(b.dir, s.ID, memoryDir, fmt.Sprintf("%d.json", i+1))
+}
+
+// update changes task i of s and keeps the record, reporting whether it
+// could; if it could not, Run stops.
+func (b *Board) update(s *Submission, i int, change func(*Task)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	change(&s.Tasks[i])
 	s.Tasks[i].Updated = time.Now()
-	if err := b.save(s); err != nil && b.kept == nil {
+	err := b.save(s)
+	if err != nil && b.kept == nil {
 		b.kept = err
 	}
-}
-
-// failedToKeep notes that what err was about could not be kept, unless
-// something before it could not be either.
-func (b *Board) failedToKeep(err error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.kept == nil {
-		b.kept = err
-	}
+	return err == nil
 }
 
 func (b *Board) save(s *Submission) error {

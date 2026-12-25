@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // deliver is the Harbor agent that delivers the answer, the module
@@ -28,6 +30,9 @@ var deliver []byte
 // it runs on has Docker, and the harbor command can import Harbor's agents.
 type Harbor struct {
 	Command string // the harbor executable
+	// Docker is the docker executable, "docker" if empty: Verify removes
+	// with it what a harbor command it ended left running.
+	Docker string
 	// Jobs is where Harbor keeps a job for every answer scored, with the
 	// verifier's output, for whoever wants to see how it scored.
 	Jobs string
@@ -36,7 +41,9 @@ type Harbor struct {
 // Verify delivers answer at artifact in the environment of the Harbor task in
 // dir, runs the task's verifier on it, and returns its reward. A verifier
 // that does not end, or ends without a reward, is an error, not a reward of
-// zero. Verify ends the harbor command when ctx ends.
+// zero. Verify ends the harbor command when ctx ends, and then removes the
+// containers and networks it left: ended at once, harbor cannot stop them
+// itself.
 func (h Harbor) Verify(ctx context.Context, dir, artifact, answer string) (float64, error) {
 	if h.Command == "" || h.Jobs == "" {
 		return 0, errors.New("verifier: Harbor needs its command and where to keep its jobs")
@@ -88,7 +95,7 @@ func (h Harbor) Verify(ctx context.Context, dir, artifact, answer string) (float
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
-		return 0, context.Cause(ctx)
+		return 0, errors.Join(context.Cause(ctx), h.clean(filepath.Join(jobs, name)))
 	}
 	reward, err := readReward(filepath.Join(jobs, name))
 	if err != nil {
@@ -99,6 +106,67 @@ func (h Harbor) Verify(ctx context.Context, dir, artifact, answer string) (float
 	}
 	return reward, nil
 }
+
+// clean removes the Docker Compose projects of the trials of the job in dir:
+// Harbor names each project of a trial after it, beginning with its name.
+func (h Harbor) clean(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // ended before its trial began
+	}
+	if err != nil {
+		return err
+	}
+	var trials []string
+	for _, e := range entries {
+		if e.IsDir() {
+			trials = append(trials, composeName(e.Name()))
+		}
+	}
+	if len(trials) == 0 {
+		return nil
+	}
+	docker := h.Docker
+	if docker == "" {
+		docker = "docker"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, docker, "ps", "-a", "--filter", "label=com.docker.compose.project",
+		"--format", `{{.Label "com.docker.compose.project"}}`).Output()
+	if err != nil {
+		return fmt.Errorf("verifier: listing what harbor left running: %w", err)
+	}
+	var problems []error
+	done := map[string]bool{}
+	for _, project := range strings.Fields(string(out)) {
+		if done[project] || !slices.ContainsFunc(trials, func(t string) bool { return strings.HasPrefix(project, t) }) {
+			continue
+		}
+		done[project] = true
+		if out, err := exec.CommandContext(ctx, docker, "compose", "-p", project, "down", "--volumes", "--remove-orphans").CombinedOutput(); err != nil {
+			problems = append(problems, fmt.Errorf("verifier: removing %s, which harbor left running: %w: %s", project, err, tail(string(out))))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// composeName is name as Harbor makes a Docker Compose project's name of it.
+func composeName(name string) string {
+	name = strings.ToLower(name)
+	if name == "" || !isAlnum(name[0]) {
+		name = "0" + name
+	}
+	b := []byte(name)
+	for i, c := range b {
+		if !isAlnum(c) && c != '-' && c != '_' {
+			b[i] = '-'
+		}
+	}
+	return string(b)
+}
+
+func isAlnum(c byte) bool { return 'a' <= c && c <= 'z' || '0' <= c && c <= '9' }
 
 // readReward reads the reward of the one trial of the job in dir.
 func readReward(dir string) (float64, error) {

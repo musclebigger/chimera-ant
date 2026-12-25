@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,20 @@ import (
 // keeps the trial's result the way Harbor does.
 const fakeHarbor = "FUWALLS_FAKE_HARBOR"
 
+// As docker, it lists containers of the projects dockerProjects names, and
+// notes each project it is told to take down in the file dockerLog names.
+const (
+	dockerProjects = "FUWALLS_FAKE_DOCKER_PROJECTS"
+	dockerLog      = "FUWALLS_FAKE_DOCKER_LOG"
+)
+
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(fakeHarbor); mode != "" {
-		if err := harbor(mode, os.Args[1:]); err != nil {
+		run := harbor
+		if len(os.Args) > 1 && os.Args[1] != "run" {
+			run = docker
+		}
+		if err := run(mode, os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "fake harbor:", err)
 			os.Exit(1)
 		}
@@ -78,6 +90,10 @@ func harbor(mode string, args []string) error {
 		return err
 	}
 	if mode == "hang" {
+		// Its trial has begun, its containers up, when it is ended.
+		if err := os.MkdirAll(filepath.Join(job.Jobs, job.Name, "Task-5__AbC"), 0o755); err != nil {
+			return err
+		}
 		time.Sleep(time.Minute)
 	}
 	if mode == "crash" {
@@ -103,6 +119,24 @@ func harbor(mode string, args []string) error {
 	}
 	data, _ = json.Marshal(result)
 	return os.WriteFile(filepath.Join(trial, "result.json"), data, 0o644)
+}
+
+// docker is the fake docker command.
+func docker(_ string, args []string) error {
+	switch {
+	case len(args) > 0 && args[0] == "ps":
+		fmt.Print(strings.ReplaceAll(os.Getenv(dockerProjects), ",", "\n"))
+		return nil
+	case len(args) == 6 && args[0] == "compose" && args[1] == "-p" && args[3] == "down":
+		f, err := os.OpenFile(os.Getenv(dockerLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = fmt.Fprintln(f, args[2])
+		return err
+	}
+	return fmt.Errorf("docker arguments %q", args)
 }
 
 func task(t *testing.T) string {
@@ -154,6 +188,11 @@ func TestAVerifierWithoutARewardIsAnError(t *testing.T) {
 
 func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	h := fake(t, "hang")
+	h.Docker = os.Args[0]
+	log := filepath.Join(t.TempDir(), "down.log")
+	t.Setenv(dockerLog, log)
+	// Harbor's projects for the trial, one of them listed for each of its containers, and another's.
+	t.Setenv(dockerProjects, "task-5__abc__env,task-5__abc__env,task-5__abc-verifier,task-50__xyz__env")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -162,6 +201,13 @@ func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	}
 	if d := time.Since(started); d > 30*time.Second {
 		t.Errorf("Verify took %s after its context ended", d)
+	}
+	down, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Fields(string(down)), []string{"task-5__abc__env", "task-5__abc-verifier"}; !slices.Equal(got, want) {
+		t.Errorf("took down %q, want the trial's projects once each, %q", got, want)
 	}
 }
 

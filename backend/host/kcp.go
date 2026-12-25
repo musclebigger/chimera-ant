@@ -46,8 +46,17 @@ var (
 // the origin with the request's Host would not do: a site pointing a name of
 // its own at this service (DNS rebinding) makes the two agree.
 func (s *server) fromPanel(r *http.Request) error {
-	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
-		return errNotJSON
+	return s.fromTrusted(r, "application/json", errNotJSON)
+}
+
+// fromTrusted reports, as an error, whether r may be a change another site
+// made a browser send in a person's name: it is taken only as media, a type
+// a page elsewhere cannot send without the browser asking first (notMedia
+// otherwise), and, when the browser says where it comes from, only from an
+// origin trusted.
+func (s *server) fromTrusted(r *http.Request, media string, notMedia error) error {
+	if got, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || got != media {
+		return notMedia
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && !s.trusted(origin) {
 		return fmt.Errorf("%w, not %s", errOtherOrigin, origin)

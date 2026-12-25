@@ -84,6 +84,10 @@ func TestAnEvaluationThatDoesNotEndWellSaysWhere(t *testing.T) {
 	if want := []string{"running"}; !slices.Equal(p.said, want) {
 		t.Errorf("progress %q, want %q: it never answered", p.said, want)
 	}
+	_, err = evaluation.Evaluation{Answerer: &answerer{answer: "NL"}}.Evaluate(context.Background(), handover(true), &progress{})
+	if err == nil || !strings.Contains(err.Error(), "no verifier") {
+		t.Errorf("scoring without a verifier: %v", err)
+	}
 	_, err = evaluation.Evaluation{Answerer: &answerer{answer: "NL"}, Verifier: &verifier{err: errors.New("docker is down")}}.Evaluate(context.Background(), handover(true), &progress{})
 	if err == nil || !strings.Contains(err.Error(), "scoring: docker is down") {
 		t.Errorf("scoring failed: %v", err)

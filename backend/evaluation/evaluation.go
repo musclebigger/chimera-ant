@@ -7,6 +7,7 @@ package evaluation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"entry/taskboard"
@@ -47,6 +48,9 @@ func (e Evaluation) Evaluate(ctx context.Context, h taskboard.Handover, p taskbo
 	out := taskboard.Outcome{Answer: answer, Memory: memory}
 	if !h.Package.Scored {
 		return out, nil
+	}
+	if e.Verifier == nil {
+		return taskboard.Outcome{}, errors.New("evaluation: scoring: no verifier to score with")
 	}
 	if out.Reward, err = e.Verifier.Verify(ctx, h.Dir, h.Package.Artifact, answer); err != nil {
 		return taskboard.Outcome{}, fmt.Errorf("evaluation: scoring: %w", err)
