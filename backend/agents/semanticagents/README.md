@@ -26,6 +26,7 @@ runner := &krunner.Runner{Knowledge: runtime, Space: space, Budget: budget}
 - **用量**：已开始的轮次（入口的也算）和成员的 harness 上报的 token（`harness.EventUsage`）累计起来，每次安静时交给 Knowledge Runner，结束时一并返回。超过 token 预算时立即取消协作，返回包着 `knowledge/runner.ErrTokensExhausted` 的错误。
 - **登记**：入口登记在 Space 自己的注册表里，和 `Assembly.Harnesses` 里的实例放在一起；传进来的注册表不变。
 - **Knowledge Runner 出错**：入口这一轮以永久失败结束，协作随之失败，Knowledge Runner 把运行记为失败退出。
+- **发不出去的层**：`Render` 不能写 `</publish>`，也不能写出一行会被总线读成事件的文字（`collaboration.ReadsAsEvent`）：Space 发布前检查，写了就让运行失败。入口写的东西被总线拒绝时（比如入口不是那个话题的发布者），入口也以永久失败结束，不会把这一层当成做完了。
 
 ## 变更请求的入口（#53）
 
@@ -46,4 +47,4 @@ Knowledge Runtime 执行不了请求（不是拒绝，而是出错）时，那�
 cd backend/agents/semanticagents && go test ./...
 ```
 
-单元测试用脚本化的成员：每层按任务发到对应话题、总线安静时才问下一步并报告用量、轮数用完时报告、token 超过预算时立即停下、Knowledge Runner 出错时协作失败。入口用脚本化的 Knowledge Runtime 测：请求记在运行和成员名下、同一批内的基准版本（中间夹着别人的提交时不越过它）、幂等键按成员写下的请求算、只把被拒的和原因回给提交者、回执里的标签当文字、全部生效时不回、格式不对和契约不允许的不交给 Knowledge Runtime、Knowledge Runtime 出错时运行失败、回执话题或任务没配齐时拒绝运行。真模型的功能测试在临时测试底座里，和 Knowledge Runner 一起跑。
+单元测试用脚本化的成员：每层按任务发到对应话题、总线安静时才问下一步并报告用量、轮数用完时报告、token 超过预算时立即停下、Knowledge Runner 出错时协作失败、Render 写出标签或像事件的行时拒绝运行、层被总线拒绝时运行失败。入口用脚本化的 Knowledge Runtime 测：请求记在运行和成员名下、同一批内的基准版本（中间夹着别人的提交时不越过它）、幂等键按成员写下的请求算、只把被拒的和原因回给提交者、回执里的标签当文字、全部生效时不回、格式不对和契约不允许的不交给 Knowledge Runtime、Knowledge Runtime 出错时运行失败、回执话题或任务没配齐时拒绝运行。真模型的功能测试在临时测试底座里，和 Knowledge Runner 一起跑。

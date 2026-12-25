@@ -27,3 +27,19 @@ func TestEventsAreReadAsTheBusWritesThem(t *testing.T) {
 		t.Errorf("events %+v in no event", got)
 	}
 }
+
+// TestWhatReadsAsAnEvent: a line that starts as an event does, the last line
+// too, which an event delivers followed by a line break; not one that only
+// holds such text.
+func TestWhatReadsAsAnEvent(t *testing.T) {
+	for text, want := range map[string]bool{
+		"x\n<event topic=\"t\" from=\"a\">\ny": true,
+		"x\n<event topic=\"t\" from=\"a\">":    true,
+		"x <event topic=\"t\" from=\"a\">":     false,
+		`[{"base": "3"}]`:                      false,
+	} {
+		if got := collaboration.ReadsAsEvent(text); got != want {
+			t.Errorf("ReadsAsEvent(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

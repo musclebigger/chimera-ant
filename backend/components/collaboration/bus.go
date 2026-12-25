@@ -181,8 +181,9 @@ var eventHeader = regexp.MustCompile(`(?m)^<event topic=("(?:[^"\\]|\\.)*") from
 
 // ReadsAsEvent reports whether text has a line that starts as an event does,
 // which a bus refuses to publish: its subscribers would take it for an event
-// of its own.
-func ReadsAsEvent(text string) bool { return eventHeader.MatchString(text) }
+// of its own. Its last line counts too, as an event delivers it: followed by
+// a line break.
+func ReadsAsEvent(text string) bool { return eventHeader.MatchString(text + "\n") }
 
 // Events returns the events in what a bus gave a subscriber, in the order
 // they came: an event ends where the next begins.
