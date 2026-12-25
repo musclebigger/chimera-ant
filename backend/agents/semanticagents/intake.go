@@ -47,7 +47,11 @@ func (in intake) Run(ctx context.Context, req harness.Request) (harness.Response
 			return harness.Response{}, fmt.Errorf("%w: %w", err, harness.ErrPermanent)
 		}
 		if len(rejected) > 0 {
-			replies = append(replies, fmt.Sprintf("<publish topic=%q>\n%s\n</publish>", in.space.Receipts[ev.From], strings.Join(rejected, "\n")))
+			// What members and Knowledge Runtime wrote is told as text: no
+			// tag of it may end the receipt, or make the reply one the bus
+			// refuses.
+			body := strings.ReplaceAll(strings.Join(rejected, "\n"), "<", "＜")
+			replies = append(replies, fmt.Sprintf("<publish topic=%q>\n%s\n</publish>", in.space.Receipts[ev.From], body))
 		}
 	}
 	if len(replies) == 0 {
@@ -58,22 +62,27 @@ func (in intake) Run(ctx context.Context, req harness.Request) (harness.Response
 
 // take submits the change requests member wrote in text, in order, and
 // returns why each rejected was. A request made on the version the member's
-// batch began on is taken as made on the last its batch committed, so that
-// what its own requests changed before is no conflict. It fails only when
-// Knowledge Runtime cannot carry a request out.
+// batch began on is taken as made on the last of the versions its batch
+// committed one after another from there, so that what its own requests
+// changed before is no conflict; what another committed in between still
+// is. It fails only when Knowledge Runtime cannot carry a request out.
 func (in intake) take(ctx context.Context, member, text string) ([]string, error) {
 	subs, err := runtime.ParseSubmissions(text)
 	if err != nil {
 		return []string{receiptHead(1, 0), "- " + err.Error()}, nil
 	}
 	caller := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: member}
-	var began, last runtime.Version
+	var began runtime.Version
 	if len(subs) > 0 {
 		began, _ = runtime.ParseVersion(subs[0].Base) // one that is no version is rejected as it is submitted
 	}
+	committed := map[runtime.Version]bool{} // by the batch
 	rebase := func(base runtime.Version) runtime.Version {
-		if base == began && last > base {
-			return last
+		if base != began {
+			return base
+		}
+		for committed[base+1] {
+			base++
 		}
 		return base
 	}
@@ -85,8 +94,8 @@ func (in intake) take(ctx context.Context, member, text string) ([]string, error
 			return nil, err
 		case why != "":
 			rejected = append(rejected, fmt.Sprintf("- 第 %d 个（%s）：%s", i+1, brief(sub.Reason), why))
-		default:
-			last = max(last, version)
+		case version > 0:
+			committed[version] = true
 		}
 	}
 	if len(rejected) == 0 {
@@ -98,16 +107,17 @@ func (in intake) take(ctx context.Context, member, text string) ([]string, error
 // submit submits sub as caller, its base as rebase says, and returns why it
 // was rejected, or the version it committed, if it changed anything.
 func (in intake) submit(ctx context.Context, caller semantic.Caller, sub runtime.Submission, rebase func(runtime.Version) runtime.Version) (string, runtime.Version, error) {
-	req, err := sub.Request(in.run, in.key(caller.Name, sub))
+	req, err := sub.Request(in.run, "")
 	if err != nil {
 		return err.Error(), 0, nil
 	}
-	if task, ok := in.space.Tasks[caller.Name]; ok && in.space.Contracts != nil {
+	req.Key = in.key(caller.Name, req)
+	if in.space.Contracts != nil {
 		verbs := make([]string, len(req.Ops))
 		for i, op := range req.Ops {
 			verbs[i] = op.Verb()
 		}
-		if err := in.space.Contracts.Check(task, verbs); err != nil {
+		if err := in.space.Contracts.Check(in.space.Tasks[caller.Name], verbs); err != nil {
 			return err.Error(), 0, nil
 		}
 	}
@@ -126,11 +136,26 @@ func (in intake) submit(ctx context.Context, caller semantic.Caller, sub runtime
 	return "", rc.Request.Version, nil
 }
 
-// key is the idempotency key of what member submits in the run: the same
-// request submitted again, on whatever base, is the same.
-func (in intake) key(member string, sub runtime.Submission) string {
-	sub.Base = ""
-	data, _ := json.Marshal(sub) // a submission is of plain fields: it marshals
+// key is the idempotency key of the request member submits in the run, as it
+// wrote it, before any rebase: the same request delivered again is the same,
+// however its fields were ordered; made again on another base, it is
+// another, which a rejection does not stand in for.
+func (in intake) key(member string, req runtime.ChangeRequest) string {
+	type op struct {
+		Verb string
+		Op   semantic.Op
+	}
+	ops := make([]op, len(req.Ops))
+	for i, o := range req.Ops {
+		ops[i] = op{o.Verb(), o}
+	}
+	data, _ := json.Marshal(struct { // the operations are of plain fields: they marshal
+		Base      runtime.Version
+		Reason    string
+		Evidence  []string
+		Ops       []op
+		Proposals []runtime.Proposal
+	}{req.Base, req.Reason, req.Evidence, ops, req.Proposals})
 	sum := sha256.Sum256(data)
 	return in.run + "/" + member + "/" + hex.EncodeToString(sum[:8])
 }

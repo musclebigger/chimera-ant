@@ -137,8 +137,9 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 var errOutOfTokens = errors.New("semanticagents: out of tokens")
 
 // receipts reports why the intake, if the space has one, could not tell a
-// member what of its change requests was rejected: each who publishes to it
-// must subscribe to a topic of receipts the intake publishes to.
+// member what of its change requests was rejected, or check them: each who
+// publishes to it must subscribe to a topic of receipts the intake publishes
+// to, and, with contracts, be given a task that has one.
 func (s *Space) receipts() error {
 	if s.Intake == "" {
 		return nil
@@ -154,6 +155,9 @@ func (s *Space) receipts() error {
 			r, ok := s.Assembly.Topics[s.Receipts[member]]
 			if !ok || !slices.Contains(r.Publishers, s.Intake) || !slices.Contains(r.Subscribers, member) {
 				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but subscribes to no topic of receipts the intake publishes to (Receipts)", member, name)
+			}
+			if _, ok := s.Contracts[s.Tasks[member]]; s.Contracts != nil && !ok {
+				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but is given no task with a contract (Tasks) to check them against", member, name)
 			}
 		}
 	}
