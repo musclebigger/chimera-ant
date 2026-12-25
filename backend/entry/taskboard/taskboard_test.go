@@ -225,6 +225,19 @@ func TestASubmissionIsRefusedSayingWhyForEachTask(t *testing.T) {
 	assertOnlyCache(t, boardDir)
 }
 
+func TestARefusalFromFetchingKeepsTheBoardsPathToItself(t *testing.T) {
+	url, _ := serve(t)
+	boardDir := t.TempDir()
+	b := open(t, boardDir)
+	write(t, boardDir, ".cache", "not a directory") // the cache cannot be made
+	task := t.TempDir()
+	writeTask(t, task, "fetched", downloaded(url))
+	_, err := b.Submit(context.Background(), task, "", "alice")
+	if !errors.Is(err, taskboard.ErrRefused) || strings.Contains(err.Error(), boardDir) {
+		t.Errorf("a submission whose files cannot be fetched: %v; want it refused, without where the board is (%s)", err, boardDir)
+	}
+}
+
 // assertOnlyCache fails unless the board in dir holds nothing but its cache
 // of downloads.
 func assertOnlyCache(t *testing.T, dir string) {

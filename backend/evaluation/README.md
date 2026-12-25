@@ -42,6 +42,6 @@ FUWALLS_HARBOR=/path/to/harbor go test -run TestHarborScoresDABstep -v -timeout 
 
 - **单元测试**：
   - Evaluation 用脚本化的 Task Agents 和 verifier：有 verifier 的判分，盲测题不判分，看板依次收到「进行中」「已回答」，回答失败、判分失败、没有 verifier 各自说明；
-  - verifier 用测试程序自己扮演 harbor 命令：它会检查 job 的写法（只有一个任务和交付回答的 agent、绝对路径、agent 能从 `PYTHONPATH` 导入、artifact 路径、回答原样）。覆盖了回答原样判分（多一个换行也不算对），每次判分留一个 job，trial 异常、没有结果、没有 `reward`、harbor 命令失败都算出错，context 结束就结束 harbor 命令，并只拆掉这次 trial 的 Compose 项目，每个一次（测试程序也扮演 docker 命令）。
+  - verifier 用测试程序自己扮演 harbor 命令：它会检查 job 的写法（只有一个任务和交付回答的 agent、绝对路径、agent 能从 `PYTHONPATH` 导入、artifact 路径、回答原样）。覆盖了回答原样判分（多一个换行也不算对），每次判分留一个 job，trial 异常、没有结果、没有 `reward`、harbor 命令失败都算出错，context 结束就结束 harbor 命令，并只拆掉这次 trial 的 Compose 项目，每个一次，从容器和网络里都找；docker 任一份列表失败时，另一份找到的照样拆掉，并报出哪份没列出来（测试程序也扮演 docker 命令）。
 - **真的 harbor**：DABstep 第 5 题（数据先用 `go run ./cmd/fetch` 下载），回答 `NL` 得 1 分，回答 `BE` 得 0 分。PR #51 评审后另外手工验证过：任务容器起来之后取消，trial 的容器和网络都被删掉。
 - **真模型的功能测试**在临时测试底座里（`TestE2ETaskBoard`）：把两道 DABstep 题作为一个 dataset 交给 Task Board；Task Agents 在真模型上经临时的 Worker 运行组和语义空间作答，第二题继承第一题的记忆；harbor 在 Docker 里判分；最后在看板上看每道题的状态和分数。
