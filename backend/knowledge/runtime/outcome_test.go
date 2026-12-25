@@ -567,6 +567,17 @@ func TestNodesTakenOutOfEveryIndexAreSignalled(t *testing.T) {
 			}
 		})
 	}
+	// The run took N1 out of X1 while X2 still had it; another took it out
+	// of X2 after. The run took it out, and it is in none: it is the run's to
+	// place.
+	rt := layered(t)
+	apply(t, rt, agents, semantic.CreateIndex{ID: "X2", Domain: "D-pay", Scope: "gyms"}, semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N1"}})
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N2"}})
+	inRun(t, rt, "bypass/1", semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N2"}})
+	if out := outcome(t, rt, "run-1", since); !slices.Equal(causes(out.Signals, "D-pay", "abstract"), []string{"signal:unindexed:N1"}) {
+		t.Errorf("signals %+v: N1, which run-1 took out of X1, is in no index", out.Signals)
+	}
 }
 
 // TestAMergeUndoneCallsForNothing: nodes merged and unmerged in one layer
