@@ -57,7 +57,9 @@ type Space struct {
 	Receipts map[string]string
 	// Render writes the items published to a topic as the event its
 	// subscribers get; whole says the layer is to cover all of the semantic
-	// layer. It must not write the closing tag </publish>.
+	// layer. It must not write the closing tag </publish>, nor a line the
+	// bus would read as an event (collaboration.ReadsAsEvent): a layer that
+	// could not be published fails the run.
 	Render func(topic string, items []krunner.Item, whole bool) string
 	// Concurrency caps how many rounds run at once (see runner.Options).
 	Concurrency int
@@ -238,14 +240,21 @@ func (s *Space) publications(scope krunner.Scope) (string, error) {
 		if strings.Contains(body, "</publish>") {
 			return "", errors.New("semanticagents: Render wrote </publish>")
 		}
+		if collaboration.ReadsAsEvent(body) {
+			return "", errors.New("semanticagents: Render wrote a line that reads as an event")
+		}
 		fmt.Fprintf(&b, "<publish topic=%q>\n%s\n</publish>\n", topic, body)
 	}
 	return b.String(), nil
 }
 
-// idlePrefix starts what the bus gives its entry when a wave published
-// nothing (see collaboration's bus).
-const idlePrefix = "<idle>"
+// What the bus gives its entry starts with idlePrefix when a wave published
+// nothing, and with errorPrefix when what it replied could not be delivered
+// (see collaboration).
+const (
+	idlePrefix  = "<idle>"
+	errorPrefix = "<error>"
+)
 
 // Concluded is the entry's answer when a run is over.
 const Concluded = "语义组织结束。"
@@ -261,7 +270,12 @@ type entry struct {
 
 func (e entry) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
 	input := string(req.Input)
-	if !strings.HasPrefix(input, idlePrefix) {
+	switch {
+	case strings.HasPrefix(input, errorPrefix):
+		// What the entry wrote was refused: it is code, and would write it
+		// again; going on would end the run as if the layer were done.
+		return harness.Response{}, fmt.Errorf("semanticagents: the bus refused what the entry wrote: %s: %w", input, harness.ErrPermanent)
+	case !strings.HasPrefix(input, idlePrefix):
 		return harness.Response{Output: req.Input}, nil
 	}
 	next, err := e.idle(ctx, e.meter.used())

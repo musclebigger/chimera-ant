@@ -16,13 +16,12 @@ import (
 	"knowledge/semantic"
 )
 
-// changes is a scripted Knowledge Runtime: it rejects a request whose reason
-// is "rejected", rejecting it as what it says when it is "tagged", refusing
-// it before it is recorded when it is "invalid", as a base not yet committed
-// is, fails one
-// whose reason is "failed", and commits the rest, each a new version after
-// its base and the last it committed, but one whose reason is "after
-// another", which another commits just before.
+// changes is a scripted Knowledge Runtime. By a request's reason, it rejects
+// one that is "rejected", and one that is "tagged" as what it says; refuses
+// one that is "invalid" before recording it, as it does a base not committed
+// yet; fails one that is "failed"; and commits the rest, each a new version
+// after its base and the last it committed, but one "after another", which
+// another commits just before.
 type changes struct {
 	mu      sync.Mutex
 	callers []semantic.Caller
@@ -88,9 +87,9 @@ const verify = `{"verb": "verify node", "op": {"Node": "N1", "Verification": "ve
 
 // TestTheIntakeSubmitsTheRunsRequestsAndTellsTheMemberWhatWasRejected: each
 // request is submitted as the run's, by the member, under a key of the run
-// and the member; one made on the version its batch began on is made on the
-// last its batch committed since; what was rejected, and why, comes back to
-// the member, and nothing else does.
+// and the member; each is made on the batch's own commits one after another
+// from the version it names; what was rejected, and why, comes back to the
+// member, and nothing else does.
 func TestTheIntakeSubmitsTheRunsRequestsAndTellsTheMemberWhatWasRejected(t *testing.T) {
 	classifier := publishing(`[{"base": "3", "reason": "first", "ops": [` + verify + `]},
 		{"base": "3", "reason": "rejected", "ops": [` + verify + `]},
@@ -121,9 +120,9 @@ func TestTheIntakeSubmitsTheRunsRequestsAndTellsTheMemberWhatWasRejected(t *test
 	}
 }
 
-// TestTheIntakeDoesNotRebaseOverAnothersCommit: a request on the version
-// the batch began on is made on the batch's own commits only as far as
-// another's commit does not come between, which stays a conflict to find.
+// TestTheIntakeDoesNotRebaseOverAnothersCommit: a request is made on the
+// batch's own commits only as far as another's commit does not come between,
+// which stays a conflict to find.
 func TestTheIntakeDoesNotRebaseOverAnothersCommit(t *testing.T) {
 	classifier := publishing(`[{"base": "3", "reason": "first", "ops": [` + verify + `]},
 		{"base": "3", "reason": "after another", "ops": [` + verify + `]},

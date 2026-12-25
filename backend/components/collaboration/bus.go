@@ -85,7 +85,7 @@ func (bd *board) check(agent string, end ending) error {
 			return fmt.Errorf("there is no topic %q", msg.to)
 		case !slices.Contains(topic.Publishers, agent):
 			return fmt.Errorf("you cannot publish to %q, only to %s", msg.to, quoteAll(bd.publishesTo(agent)))
-		case eventHeader.MatchString(msg.text):
+		case ReadsAsEvent(msg.text):
 			return errors.New("what you publish cannot hold a line that starts as an event does (<event topic=… from=…>): " +
 				"its subscribers would take it for an event of its own; write it otherwise")
 		}
@@ -178,6 +178,11 @@ func (e Event) String() string {
 }
 
 var eventHeader = regexp.MustCompile(`(?m)^<event topic=("(?:[^"\\]|\\.)*") from=("(?:[^"\\]|\\.)*")>\n`)
+
+// ReadsAsEvent reports whether text has a line that starts as an event does,
+// which a bus refuses to publish: its subscribers would take it for an event
+// of its own.
+func ReadsAsEvent(text string) bool { return eventHeader.MatchString(text) }
 
 // Events returns the events in what a bus gave a subscriber, in the order
 // they came: an event ends where the next begins.
