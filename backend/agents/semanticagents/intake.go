@@ -32,26 +32,43 @@ type intake struct {
 	stop  context.CancelCauseFunc // of the collaboration
 }
 
-// errIntake is wrapped by the error of a run Knowledge Runtime could not
-// carry out a change request of: that is no member's to mend, and stops the
-// run.
-var errIntake = errors.New("semanticagents: Knowledge Runtime could not carry out a change request")
+// errIntake is wrapped by the error of a run whose intake could not go on:
+// Knowledge Runtime could not carry out a change request, or the bus refused
+// a receipt. That is no member's to mend, and stops the run.
+var errIntake = errors.New("semanticagents: the intake could not go on")
 
 func (in intake) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
+	fail := func(err error) (harness.Response, error) {
+		err = fmt.Errorf("%w: %w", errIntake, err)
+		in.stop(err)
+		return harness.Response{}, fmt.Errorf("%w: %w", err, harness.ErrPermanent)
+	}
+	input := string(req.Input)
+	if strings.HasPrefix(input, errorPrefix) {
+		return fail(fmt.Errorf("the bus refused its receipts: %s", input))
+	}
+	// What a member published in the wave is one batch, however many times
+	// it published.
+	var members []string
+	texts := map[string][]string{}
+	for _, ev := range collaboration.Events(input) {
+		if texts[ev.From] == nil {
+			members = append(members, ev.From)
+		}
+		texts[ev.From] = append(texts[ev.From], ev.Text)
+	}
 	var replies []string
-	for _, ev := range collaboration.Events(string(req.Input)) {
-		rejected, err := in.take(ctx, ev.From, ev.Text)
+	for _, member := range members {
+		rejected, err := in.take(ctx, member, texts[member])
 		if err != nil {
-			err = fmt.Errorf("%w: %s's: %w", errIntake, ev.From, err)
-			in.stop(err)
-			return harness.Response{}, fmt.Errorf("%w: %w", err, harness.ErrPermanent)
+			return fail(fmt.Errorf("%s's change requests: %w", member, err))
 		}
 		if len(rejected) > 0 {
 			// What members and Knowledge Runtime wrote is told as text: no
 			// tag of it may end the receipt, or make the reply one the bus
 			// refuses.
 			body := strings.ReplaceAll(strings.Join(rejected, "\n"), "<", "＜")
-			replies = append(replies, fmt.Sprintf("<publish topic=%q>\n%s\n</publish>", in.space.Receipts[ev.From], body))
+			replies = append(replies, fmt.Sprintf("<publish topic=%q>\n%s\n</publish>", in.space.Receipts[member], body))
 		}
 	}
 	if len(replies) == 0 {
@@ -60,17 +77,13 @@ func (in intake) Run(ctx context.Context, req harness.Request) (harness.Response
 	return harness.Response{Output: []byte(strings.Join(replies, "\n"))}, nil
 }
 
-// take submits the change requests member wrote in text, in order, and
-// returns why each rejected was. A request is taken as made on the last of
+// take submits the change requests member wrote in texts, in order, as one
+// batch, numbered across them, and returns why each rejected was. A request is taken as made on the last of
 // the versions its batch committed one after another from the version it
 // names, so that what its own requests changed before is no conflict; what
 // another committed in between still is. It fails only when Knowledge
 // Runtime cannot carry a request out.
-func (in intake) take(ctx context.Context, member, text string) ([]string, error) {
-	subs, err := runtime.ParseSubmissions(text)
-	if err != nil {
-		return []string{receiptHead(1, 0), "- " + err.Error()}, nil
-	}
+func (in intake) take(ctx context.Context, member string, texts []string) ([]string, error) {
 	caller := semantic.Caller{Role: semantic.RoleSemanticAgents, Name: member}
 	committed := map[runtime.Version]bool{} // by the batch
 	rebase := func(base runtime.Version) runtime.Version {
@@ -80,27 +93,38 @@ func (in intake) take(ctx context.Context, member, text string) ([]string, error
 		return base
 	}
 	var rejected []string
-	for i, sub := range subs {
-		why, version, err := in.submit(ctx, caller, sub, rebase)
-		switch {
-		case err != nil:
-			return nil, err
-		case why != "":
-			rejected = append(rejected, fmt.Sprintf("- 第 %d 个（%s）：%s", i+1, brief(sub.Reason), why))
-		case version > 0:
-			committed[version] = true
+	n, accepted := 0, 0 // requests read, and taken
+	for i, text := range texts {
+		subs, err := runtime.ParseSubmissions(text)
+		if err != nil {
+			rejected = append(rejected, fmt.Sprintf("- 第 %d 次发布：%s", i+1, err))
+			continue
+		}
+		for _, sub := range subs {
+			n++
+			why, version, err := in.submit(ctx, caller, sub, rebase)
+			switch {
+			case err != nil:
+				return nil, err
+			case why != "":
+				rejected = append(rejected, fmt.Sprintf("- 第 %d 个（%s）：%s", n, brief(sub.Reason), why))
+				continue
+			case version > 0:
+				committed[version] = true
+			}
+			accepted++
 		}
 	}
 	if len(rejected) == 0 {
 		return nil, nil
 	}
-	return append([]string{receiptHead(len(rejected), len(subs)-len(rejected))}, rejected...), nil
+	return append([]string{receiptHead(accepted)}, rejected...), nil
 }
 
 // submit submits sub as caller, its base as rebase says, and returns why it
 // was rejected, or the version it committed, if it changed anything.
 func (in intake) submit(ctx context.Context, caller semantic.Caller, sub runtime.Submission, rebase func(runtime.Version) runtime.Version) (string, runtime.Version, error) {
-	req, err := sub.Request(in.run, "")
+	req, err := sub.Request(in.run)
 	if err != nil {
 		return err.Error(), 0, nil
 	}
@@ -163,7 +187,7 @@ func brief(reason string) string {
 	return reason
 }
 
-func receiptHead(rejected, accepted int) string {
-	return fmt.Sprintf("你发布的变更请求有 %d 个被 Knowledge Runtime 拒绝，没有生效，它们带的提议也不会带到下一层；其余 %d 个已生效。"+
-		"改好后重新发布被拒的请求，base 写你重新读到的语义版本：", rejected, accepted)
+func receiptHead(accepted int) string {
+	return fmt.Sprintf("你发布的变更请求有下面这些被 Knowledge Runtime 拒绝，没有生效，它们带的提议也不会带到下一层；其余 %d 个已生效。"+
+		"改好后重新发布被拒的请求，base 写你重新读到的语义版本：", accepted)
 }

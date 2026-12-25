@@ -431,6 +431,7 @@ const entryRun = '2026-12-26 #53 PR 2 功能测试：Semantic Agents 按 Runtime
 const entryStallRun = '2026-12-26 #53 PR 2 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-004952'
 const entryEvidenceRun = '2026-12-26 #53 PR 2 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261226-015848，补上记证据的要求后重跑 backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-023246'
 const entryLoopRun = '2026-12-26 #53 PR 2 第 3 轮评审后的功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-034149'
+const entryDownRun = '2026-12-26 #53 PR 2 第 5 轮评审后的功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-041252'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
@@ -443,6 +444,7 @@ export const sediment = {
       ['只带提议、没有操作的请求原先被拒成「需要幂等键和操作」，成员看不懂：提议跟着引出它的变更走，没做成节点的候选下一层本来就会再交，所以不支持只提议，但拒绝原因要直接说清。回执也不能把请求的整段理由抄回去（模型的理由动辄几百字），只引开头认出是哪个请求即可。', entryRun],
       ['去掉一步到位的便利操作后，成员就不做那件事了：旧词汇里有一个 evidence 操作替成员记证据并关联，换成 Runtime 的 record evidence 加 link evidence 两步之后，三层里一条证据都没记，来源变化时也就找不出要复核的对象。提示词改为做成节点时在同一个请求里记下并关联证据后，主测试记了 18 条，来源变化影响到的 19 个对象全部复核完。', entryEvidenceRun],
       ['给成员看的标识不要自己拼接再让它拆：证据字段显示成「数据源.字段」，可数据源名本身带点（payments-readme.md、acquirer_countries.csv），成员从第一个点拆开，记证据被拒。改为原样给出 {Source, Name}。', entryEvidenceRun],
+      ['成员每一轮都失败时，运行照样以 Completed 结束：模型服务不认模型名（unrecognized_model），两层里分类、归并成员的四轮全部失败，总线因此安静下来，Knowledge Runner 当作这一层做完了，0 个变更、0 个请求，结束状态却是 completed。成员的失败要算进 Runner 的判断（比如一层里成员全都失败就按失败退出），不能和「没有可做的」混为一谈。', entryDownRun],
       ['一轮里同一个工具、同样的参数可以无限重复：抽象成员一轮里以完全相同的参数调了 175 次 semantic_rules，每次都是「没有适用的人工规则」，这一轮就用了 2758 万 token，靠运行的 token 预算才停下。它还按提示词里「发布前核对一遍」去用 PowerShell 校验 JSON，提示词已改为自己检查、不借工具。harness 要能发现一轮里的重复调用并结束这一轮（和空闲超时一起另起任务）。', entryLoopRun],
       ['一轮里模型不再输出时没有任何超时：抽象成员拿到三次查询结果后，模型 53 分钟没有再回任何东西，直到整次运行的时间预算用完被取消，这一层什么都没留下。harness 需要空闲超时，把停住的一轮按可重试的失败结束（另起任务）。', entryStallRun],
       ['引用对象要写 ID，被拒后要有人重提：#39 的首次构建里，classifier 定义概念时把关系类型写成名字 supports（ID 是 RT-supports），被拒后整个 Semantic Run 再没有人提出概念，结束时没有生效的概念和索引，首次构建失败；Task Agents 重试后的新一次运行才建成。拒绝结果要回到提交者，并说清该怎么改。', taskAgentsRun1],

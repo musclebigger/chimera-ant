@@ -38,10 +38,11 @@ func ParseSubmissions(text string) ([]Submission, error) {
 	return subs, nil
 }
 
-// Request returns the change request s is, of run, under key. A request
+// Request returns the change request s is, of run, with no key yet: its
+// submitter keys it. A request
 // with no operation is refused: what it proposes comes with the changes it
 // follows from.
-func (s Submission) Request(run, key string) (ChangeRequest, error) {
+func (s Submission) Request(run string) (ChangeRequest, error) {
 	base, err := ParseVersion(s.Base)
 	if err != nil {
 		return ChangeRequest{}, fmt.Errorf("base: %w", err)
@@ -59,5 +60,5 @@ func (s Submission) Request(run, key string) (ChangeRequest, error) {
 	if err := errors.Join(bad...); err != nil {
 		return ChangeRequest{}, err
 	}
-	return ChangeRequest{Run: run, Key: key, Base: base, Reason: s.Reason, Evidence: s.Evidence, Ops: ops, Proposals: s.Proposals}, nil
+	return ChangeRequest{Run: run, Base: base, Reason: s.Reason, Evidence: s.Evidence, Ops: ops, Proposals: s.Proposals}, nil
 }

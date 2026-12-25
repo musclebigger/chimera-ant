@@ -23,9 +23,9 @@ func TestSubmissionsAreReadAsSemanticAgentsWriteThem(t *testing.T) {
 	if len(subs) != 1 {
 		t.Fatalf("%d submissions", len(subs))
 	}
-	req, err := subs[0].Request("run-1", "classifier/k")
+	req, err := subs[0].Request("run-1")
 	must(t, err)
-	want := runtime.ChangeRequest{Run: "run-1", Key: "classifier/k", Base: 7, Reason: "N8 counts gyms", Evidence: []string{"W1/c2"},
+	want := runtime.ChangeRequest{Run: "run-1", Base: 7, Reason: "N8 counts gyms", Evidence: []string{"W1/c2"},
 		Ops: []semantic.Op{
 			semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "a count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
 			semantic.ClassifyNode{Node: "N8", Concept: "C-gym"}},
@@ -62,7 +62,7 @@ func TestASubmissionNotWrittenSoIsRefused(t *testing.T) {
 			{Verb: "verify node", Op: []byte(`{"Node": "N1", "Verification": "verified"}`)},
 			{Verb: "classify node", Op: []byte(`{"Node": "N1", "Domain": "D-pay"}`)}}}, "operation 2: "},
 	} {
-		_, err := tc.sub.Request("run-1", "k")
+		_, err := tc.sub.Request("run-1")
 		if !errors.Is(err, semantic.ErrInvalid) || !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s: %v, want it refused saying %q", name, err, tc.says)
 		}

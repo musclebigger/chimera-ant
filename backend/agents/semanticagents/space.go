@@ -50,7 +50,7 @@ type Space struct {
 	// published to the topics it subscribes to and submits them to Changes,
 	// each checked against the contract of the task Tasks says its member
 	// is given; what was rejected, and why, it publishes to the topic
-	// Receipts names for the member, which the member subscribes to.
+	// Receipts names for the member, which the member alone subscribes to.
 	Intake   string
 	Changes  Changes
 	Tasks    map[string]string
@@ -140,8 +140,9 @@ var errOutOfTokens = errors.New("semanticagents: out of tokens")
 
 // receipts reports why the intake, if the space has one, could not tell a
 // member what of its change requests was rejected, or check them: each who
-// publishes to it must subscribe to a topic of receipts the intake publishes
-// to, and, with contracts, be given a task that has one.
+// publishes to it must have a topic of receipts of its own, which the intake
+// publishes to and no one else subscribes to, and, with contracts, be given a
+// task that has one.
 func (s *Space) receipts() error {
 	if s.Intake == "" {
 		return nil
@@ -155,8 +156,8 @@ func (s *Space) receipts() error {
 		}
 		for _, member := range topic.Publishers {
 			r, ok := s.Assembly.Topics[s.Receipts[member]]
-			if !ok || !slices.Contains(r.Publishers, s.Intake) || !slices.Contains(r.Subscribers, member) {
-				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but subscribes to no topic of receipts the intake publishes to (Receipts)", member, name)
+			if !ok || !slices.Contains(r.Publishers, s.Intake) || !slices.Equal(r.Subscribers, []string{member}) {
+				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but has no topic of receipts of its own (Receipts): one the intake publishes to and it alone subscribes to", member, name)
 			}
 			if _, ok := s.Contracts[s.Tasks[member]]; s.Contracts != nil && !ok {
 				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but is given no task with a contract (Tasks) to check them against", member, name)

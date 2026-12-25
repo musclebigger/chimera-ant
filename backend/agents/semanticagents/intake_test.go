@@ -114,7 +114,7 @@ func TestTheIntakeSubmitsTheRunsRequestsAndTellsTheMemberWhatWasRejected(t *test
 		t.Errorf("proposals %+v, want N2's", kr.got[3].Proposals)
 	}
 	if len(classifier.got) != 2 || !strings.Contains(classifier.got[1], `topic="receipts.classifier"`) ||
-		!strings.Contains(classifier.got[1], "有 1 个被 Knowledge Runtime 拒绝") ||
+		!strings.Contains(classifier.got[1], "其余 3 个已生效") ||
 		!strings.Contains(classifier.got[1], "第 2 个（rejected）：N9 was changed after the base version") {
 		t.Errorf("the classifier heard %q, want what of its requests was rejected, and why", classifier.got)
 	}
@@ -173,6 +173,48 @@ func TestWhatKnowledgeRuntimeRefusesUnrecordedIsTold(t *testing.T) {
 	}
 }
 
+// TestWhatAMemberPublishesInAWaveIsOneBatch: requests a member published in
+// several publications of one reply are numbered, rebased and told of as one
+// batch.
+func TestWhatAMemberPublishesInAWaveIsOneBatch(t *testing.T) {
+	first := true
+	classifier := &member{reply: func(string) string {
+		if !first {
+			return "好的。"
+		}
+		first = false
+		return "<publish topic=\"changes\">\n[{\"base\": \"3\", \"reason\": \"first\", \"ops\": [" + verify + "]}]\n</publish>\n" +
+			"<publish topic=\"changes\">\n[{\"base\": \"3\", \"reason\": \"rejected\", \"ops\": [" + verify + "]}, {\"base\": \"3\", \"reason\": \"second\", \"ops\": [" + verify + "]}]\n</publish>"
+	}}
+	kr := &changes{}
+	if err := organizeOnce(t, intakeSpace(t, classifier, kr)); err != nil {
+		t.Fatal(err)
+	}
+	var bases []runtime.Version
+	for _, req := range kr.got {
+		bases = append(bases, req.Base)
+	}
+	if !slices.Equal(bases, []runtime.Version{3, 4, 4}) {
+		t.Errorf("bases %v, want [3 4 4]: the second publication is made on the first's commit", bases)
+	}
+	if len(classifier.got) != 2 || strings.Count(classifier.got[1], "<event") != 1 || !strings.Contains(classifier.got[1], "第 2 个（rejected）") ||
+		!strings.Contains(classifier.got[1], "其余 2 个已生效") {
+		t.Errorf("the classifier heard %q, want one receipt numbering its requests across its publications", classifier.got)
+	}
+}
+
+// TestAReceiptTheBusRefusesFailsTheRun: the intake, told by the bus that a
+// receipt of it was refused, stops the run rather than take it as told.
+func TestAReceiptTheBusRefusesFailsTheRun(t *testing.T) {
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	in := intake{space: &Space{}, run: "run-1", stop: stop}
+	_, err := in.Run(ctx, harness.Request{Input: []byte("<error>\nYour last reply was not delivered: there is no topic \"x\".\n</error>")})
+	if !errors.Is(err, harness.ErrPermanent) || !errors.Is(context.Cause(ctx), errIntake) {
+		t.Errorf("err %v, cause %v: want the round failed for good and the run stopped", err, context.Cause(ctx))
+	}
+}
+
 // TestARequestIsKeyedAsItsMemberWroteIt: the same request is the same key
 // however its fields were ordered; made on another base, it is another, so
 // that a rejection does not stand in for it.
@@ -184,7 +226,7 @@ func TestARequestIsKeyedAsItsMemberWroteIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, err := subs[0].Request("run-1", "")
+		req, err := subs[0].Request("run-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,6 +308,12 @@ func TestAMemberWithNoReceiptsIsRefused(t *testing.T) {
 	if err := organizeOnce(t, s); err == nil || !strings.Contains(err.Error(), "classifier publishes change requests") {
 		t.Errorf("organized with %v, want it refused", err)
 	}
+	s.Receipts = map[string]string{"classifier": "receipts.classifier"}
+	s.Assembly.Topics["receipts.classifier"] = collaboration.Topic{Publishers: []string{"intake"}, Subscribers: []string{"classifier", "relater"}}
+	if err := organizeOnce(t, s); err == nil || !strings.Contains(err.Error(), "of its own") {
+		t.Errorf("organized with %v, want receipts others hear refused", err)
+	}
+	s.Assembly.Topics["receipts.classifier"] = collaboration.Topic{Publishers: []string{"intake"}, Subscribers: []string{"classifier"}}
 	s.Receipts, s.Changes = map[string]string{"classifier": "receipts.classifier"}, nil
 	if err := organizeOnce(t, s); err == nil {
 		t.Error("organized with no Changes to submit to")
