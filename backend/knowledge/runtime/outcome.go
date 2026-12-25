@@ -38,40 +38,44 @@ func formatVersion(v Version) string { return strconv.FormatInt(int64(v), 10) }
 // Outcome returns what took effect after the semantic version since, by the
 // change requests of the run and by people's corrections, which reach the
 // run whatever it is, and what that calls for, as the layer is at the
-// version Outcome gives. It is all of what those changes did, and what the
-// run was given and has not organized yet: a run that changed nothing is
-// given nothing more to do, whatever the rest of the layer leaves open, but
-// what it was given and left.
+// version Outcome gives. A run that changed nothing is given nothing more to
+// do, whatever the rest of the layer leaves open, but what it was given and
+// left.
 //
-//   - The changes, each named change:<its ID>, of kind <object kind>.<change
-//     type>, corrected:<object kind>.<change type> for a person's.
-//   - Their impacts, each caused by its change, and each still to do at the
-//     version: an object the last change to a recheck left it open of (#14),
-//     the recheck open at the version still, as another run may have
-//     resolved it, and retired once its object falls, is to be verified
-//     again; the nodes of a concept's domain left unclassified are to be
-//     classified once it took effect, if it can still be used; the
-//     relations of the node the last change to a node merged it into,
-//     followed to the node in effect, are to be looked at again.
-//   - The signals the state of what the changes touched raises (blueprint
-//     relation 70), each named by the object and the state, so that the
-//     same state does not raise it again: a node left unclassified where
-//     its domain has a concept to classify it into, to classify; the nodes
-//     no index organizes, together by their domain, to abstract; the
-//     relations between nodes of two concepts, together by the index
-//     organizing the node they come from, to abstract; the objects an
-//     open item is about, to the task its kind calls for, a merged node
-//     followed to the node in effect, but not a rule, which is people's to
-//     judge.
-//     And a candidate a layer of the run so far was given that is made no
-//     node of that stands yet, its task left to the space, as it was given:
-//     what the run was to organize is not dropped for the space having left
-//     it.
-//   - The items left open of what the run's own requests touched since its
-//     first layer began, as its record says: raised or changed by them, or
-//     about an object they touched. An item it raised in one layer and left
-//     in the next is left open by the run; one people's corrections touched
-//     is not, though what they call for is given to it.
+// The changes are each named change:<its ID>, of kind <object kind>.<change
+// type>, or corrected:<object kind>.<change type> for a person's.
+//
+// Their impacts are what they call for, each caused by its change and still
+// to do at the version:
+//
+//   - a recheck the last change to it left open (#14), open still, as
+//     another run may have resolved it: its object, to verify;
+//   - a concept that took effect and can still be used: the nodes of its
+//     domain left unclassified, to classify;
+//   - a node the last change to it merged: the node it is merged into,
+//     followed to the node in effect, to relate.
+//
+// The signals are what the state of what the changes touched raises
+// (blueprint relation 70), each named by the object and the state, so that
+// the same state does not raise it again:
+//
+//   - a node left unclassified where its domain has a concept: to classify;
+//   - nodes no index organizes, a node taken out of an index included: their
+//     domain, to abstract;
+//   - relations between nodes of two concepts: the index organizing the node
+//     they come from, to abstract;
+//   - an open item about what was touched: its objects, a merged node
+//     followed to the node in effect, to the task its kind calls for; a rule
+//     is people's to judge.
+//
+// A candidate a layer of the run so far was given that is made no node
+// standing yet is given again, its task left to the space, so that what the
+// run was to organize is not dropped for the space having left it.
+//
+// The items left open are those of what the run's own requests touched since
+// its first layer began, as its record says: raised or changed by them, or
+// about an object they touched. One people's corrections touched is not the
+// run's, though what they call for is given to it.
 //
 // What the Semantic Agents propose to organize next comes with their change
 // requests, which have no way in yet: there are no proposals. Nothing in the
@@ -108,10 +112,11 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 				return err
 			}
 		}
-		if own, err = ownChanges(r, run, min(began, from)); err != nil {
+		q := &requests{r: r, read: map[string]*Request{}}
+		if own, err = ownChanges(r, q, run, min(began, from)); err != nil {
 			return err
 		}
-		changes, err = runChanges(r, run, from)
+		changes, err = runChanges(r, q, run, from)
 		return err
 	})
 	if err != nil {
@@ -119,7 +124,7 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 	}
 	out := runner.Outcome{Version: formatVersion(at)}
 	err = rt.store.Snapshot(ctx, at, func(s Snapshot) error {
-		w := &window{s: s, touched: map[semantic.ObjectKind]map[string]bool{}, ranOver: map[semantic.ObjectKind]map[string]bool{}, last: map[string]int64{}}
+		w := &window{s: s, touched: map[semantic.ObjectKind]map[string]bool{}, ranOver: map[semantic.ObjectKind]map[string]bool{}, unseated: map[string]bool{}, last: map[string]int64{}}
 		for _, c := range own {
 			if err := markTouched(w.ranOver, c); err != nil {
 				return err
@@ -132,6 +137,9 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 			}
 			out.Changes = append(out.Changes, runner.Change{ID: changeID(c.Change), Object: runner.ObjectID(c.Object), Kind: kind, Digest: c.Digest()})
 			if err := markTouched(w.touched, c.Change); err != nil {
+				return err
+			}
+			if err := w.unseat(c.Change); err != nil {
 				return err
 			}
 			w.last[string(c.Kind)+":"+c.Object] = c.ID
@@ -181,33 +189,43 @@ type runChange struct {
 // runChanges returns the changes after version from that the change
 // requests of run, which is named, or people's corrections made: a
 // baseline, of no run, is neither.
-func runChanges(r Reader, run string, from Version) ([]runChange, error) {
+func runChanges(r Reader, q *requests, run string, from Version) ([]runChange, error) {
 	all, err := r.Changes(ChangeFilter{Since: from})
 	if err != nil {
 		return nil, err
 	}
-	kinds := map[string]RequestKind{} // of each request, "" for one not kept
 	var out []runChange
 	for _, c := range all {
-		kind, seen := kinds[c.Request]
-		if !seen {
-			reqs, err := r.Requests(RequestFilter{ID: c.Request})
-			if err != nil {
-				return nil, err
-			}
-			if len(reqs) != 1 {
-				return nil, fmt.Errorf("runtime: change %d names request %s, which is not on record", c.ID, c.Request)
-			}
-			if req := reqs[0]; req.Kind == Correction || req.Run == run {
-				kind = req.Kind
-			}
-			kinds[c.Request] = kind
+		req, err := q.of(c)
+		if err != nil {
+			return nil, err
 		}
-		if kind != "" {
-			out = append(out, runChange{c, kind == Correction})
+		if req.Kind == Correction || req.Run == run {
+			out = append(out, runChange{c, req.Kind == Correction})
 		}
 	}
 	return out, nil
+}
+
+// requests reads the change request each change was made by, once.
+type requests struct {
+	r    Reader
+	read map[string]*Request
+}
+
+func (q *requests) of(c Change) (*Request, error) {
+	if req, ok := q.read[c.Request]; ok {
+		return req, nil
+	}
+	reqs, err := q.r.Requests(RequestFilter{ID: c.Request})
+	if err != nil {
+		return nil, err
+	}
+	if len(reqs) != 1 {
+		return nil, fmt.Errorf("runtime: change %d names request %s, which is not on record", c.ID, c.Request)
+	}
+	q.read[c.Request] = reqs[0]
+	return reqs[0], nil
 }
 
 // candidatesGiven returns the candidates the layers of the run its record is
@@ -292,26 +310,18 @@ func (w *window) unmade(candidates []semantic.Source) ([]semantic.Source, error)
 
 // ownChanges returns the changes after version from that the run's own
 // requests made: not people's corrections, even those filed under the run.
-func ownChanges(r Reader, run string, from Version) ([]Change, error) {
+func ownChanges(r Reader, q *requests, run string, from Version) ([]Change, error) {
 	all, err := r.Changes(ChangeFilter{Since: from, Run: run})
 	if err != nil {
 		return nil, err
 	}
-	corrected := map[string]bool{}
-	read := map[string]bool{}
 	var out []Change
 	for _, c := range all {
-		if !read[c.Request] {
-			reqs, err := r.Requests(RequestFilter{ID: c.Request})
-			if err != nil {
-				return nil, err
-			}
-			if len(reqs) != 1 {
-				return nil, fmt.Errorf("runtime: change %d names request %s, which is not on record", c.ID, c.Request)
-			}
-			read[c.Request], corrected[c.Request] = true, reqs[0].Kind == Correction
+		req, err := q.of(c)
+		if err != nil {
+			return nil, err
 		}
-		if !corrected[c.Request] {
+		if req.Kind != Correction {
 			out = append(out, c)
 		}
 	}
@@ -337,7 +347,10 @@ type window struct {
 	s       Snapshot
 	touched map[semantic.ObjectKind]map[string]bool // by the layer
 	ranOver map[semantic.ObjectKind]map[string]bool // by the run so far
-	last    map[string]int64                        // the ID of the last change to each object, by <kind>:<ID>
+	// unseated are the nodes an index the layer changed organized before:
+	// taken out of it, or left by it falling, they may be in none now.
+	unseated map[string]bool
+	last     map[string]int64 // the ID of the last change to each object, by <kind>:<ID>
 	// Read once asked for: every node, the domains with a concept in use,
 	// and the live indexes organizing each node, in order.
 	nodes    []*semantic.Node
@@ -381,6 +394,21 @@ func markTouched(set map[semantic.ObjectKind]map[string]bool, c Change) error {
 		set[c.Kind] = map[string]bool{}
 	}
 	set[c.Kind][c.Object] = true
+	return nil
+}
+
+// unseat notes the nodes the index change c is of organized before it.
+func (w *window) unseat(c Change) error {
+	if c.Kind != semantic.KindIndex || c.Before == nil {
+		return nil
+	}
+	var before struct{ Nodes []string }
+	if err := json.Unmarshal(c.Before, &before); err != nil {
+		return fmt.Errorf("runtime: change %d: %w", c.ID, err)
+	}
+	for _, id := range before.Nodes {
+		w.unseated[id] = true
+	}
 	return nil
 }
 
@@ -550,25 +578,31 @@ func about(set map[semantic.ObjectKind]map[string]bool, u *semantic.Unresolved) 
 }
 
 // signals returns what the state of what the layer's changes touched raises,
-// and the items left open of what the run touched so far.
+// and the items left open of what the run touched so far. The nodes the
+// layer took out of an index count as touched for being in none, and only
+// for that.
 func (w *window) signals() ([]runner.Item, []runner.Unresolved, error) {
 	var out []runner.Item
 	unindexed := map[string]*runner.Item{} // by domain
 	var domains []string
-	for _, id := range slices.Sorted(maps.Keys(w.touched[semantic.KindNode])) {
+	nodes := maps.Clone(w.unseated)
+	maps.Copy(nodes, w.touched[semantic.KindNode])
+	for _, id := range slices.Sorted(maps.Keys(nodes)) {
 		n, err := w.s.Node(id)
 		if err != nil {
 			return nil, nil, err
 		}
-		if n.State != semantic.Unclassified && n.State != semantic.Classified {
+		if !n.Live() {
 			continue
 		}
-		ok, err := w.classifiable(n.Domain)
-		if err != nil {
-			return nil, nil, err
-		}
-		if n.State == semantic.Unclassified && ok {
-			out = append(out, runner.Item{Object: runner.ObjectID(id), Task: "classify", Causes: []string{"signal:unclassified:" + id}})
+		if w.touched[semantic.KindNode][id] && n.State == semantic.Unclassified {
+			ok, err := w.classifiable(n.Domain)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
+				out = append(out, runner.Item{Object: runner.ObjectID(id), Task: "classify", Causes: []string{"signal:unclassified:" + id}})
+			}
 		}
 		in, err := w.organizing(id)
 		if err != nil {

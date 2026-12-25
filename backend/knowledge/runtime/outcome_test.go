@@ -463,6 +463,19 @@ func TestWhatOthersDidIsNotTheRuns(t *testing.T) {
 	if out := outcome(t, rt, "run-1", before); slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "verify" }) {
 		t.Errorf("rechecks the run resolved and bypass/2 opened again are the run's to verify: %+v", out.Impacts)
 	}
+	// Opened by the run, resolved and opened again by another: still open,
+	// as the run left it, so still the run's to verify.
+	before = version(t, rt)
+	inRun(t, rt, "run-1", semantic.UpdateSource{Source: "payments", Version: "sha256:cd78", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	var resolveTheirs []semantic.Op
+	for _, r := range rechecks(t, rt) {
+		resolveTheirs = append(resolveTheirs, semantic.ResolveRecheck{Kind: r.Kind, Object: r.Object, Outcome: semantic.StillHolds})
+	}
+	inRun(t, rt, "bypass/3", resolveTheirs...)
+	inRun(t, rt, "bypass/3", semantic.UpdateSource{Source: "payments", Version: "sha256:ef90", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if out := outcome(t, rt, "run-1", before); !slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "verify" }) {
+		t.Errorf("rechecks the run opened, open still, are not the run's to verify: %+v", out.Impacts)
+	}
 
 	since = version(t, rt)
 	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsClassification, Target: runtime.Ref{Kind: semantic.KindNode, ID: "N5"}},
@@ -515,6 +528,33 @@ func TestWhatIsNotTheRunsStaysSoUnderItsName(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"U1"}) {
 		t.Errorf("unresolved %v, want [U1]: rescoping X1 makes U1 the run's, not U0 about N5", ids)
+	}
+}
+
+// TestNodesTakenOutOfEveryIndexAreSignalled: a node the run takes out of an
+// index, or whose index it invalidates, and that no index organizes then, is
+// to be abstracted; one still organized is not.
+func TestNodesTakenOutOfEveryIndexAreSignalled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		op   semantic.Op
+		want []string
+	}{
+		"taken out":   {semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N2"}}, []string{"signal:unindexed:N1"}},
+		"invalidated": {semantic.Invalidate{Kind: semantic.KindIndex, ID: "X1", Reason: "not needed"}, []string{"signal:unindexed:N1", "signal:unindexed:N2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := layered(t)
+			apply(t, rt, agents, semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N2"}})
+			since := version(t, rt)
+			inRun(t, rt, "run-1", tc.op)
+			out := outcome(t, rt, "run-1", since)
+			if len(out.Signals) != 1 || !slices.Equal(causes(out.Signals, "D-pay", "abstract"), tc.want) {
+				t.Errorf("signals %+v, want D-pay to abstract for %v alone", out.Signals, tc.want)
+			}
+			if len(out.Unresolved) != 0 {
+				t.Errorf("unresolved %+v", out.Unresolved)
+			}
+		})
 	}
 }
 
