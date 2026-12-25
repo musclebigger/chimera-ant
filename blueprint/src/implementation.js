@@ -316,7 +316,7 @@ objectProgress[62] = [
   ]],
   ['内层递归', [
     ['按层运行：层内由 Semantic Agents 接力，总线安静时由 Runner 决定下一层', 'done', '#8，backend/knowledge/runner（Run、Runner），语义空间一侧 backend/agents/semanticagents'],
-    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断，Runtime 还没有，测试用临时替身'],
+    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断（#53：runtime.Runtime 的 Version、Outcome，从变更日志和同一版本的语义层推出）；Agent 提议要等变更请求的正式入口（#53 PR 2）'],
     ['运行中的人工纠正随最新版本被读到，影响到的对象进入下一层', 'done', '#8'],
     ['三类退出：正常完成、等待、强制退出（无进展、层数、轮数、时间、取消、失败、遗留），留下原因、未解决项和没做完的范围', 'done', '#8'],
     ['每层记录 Runner 的判断：是否继续、新旧变更、去重', 'done', '#8'],
@@ -341,7 +341,7 @@ objectProgress[63] = [
     ['记录人工纠正', 'done', '纠正走同一机制，变更请求带上纠正类型和对象，产生新版本、不覆盖历史（#18）；正式纠正记录由日志得出（#13，Runtime.Corrections）'],
   ]],
   ['被消费', [
-    ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；testbed 的替身已用它给 Knowledge Runner 提供每层的变更，Semantic Agents 正式消费还没有'],
+    ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；Knowledge Runtime 的 Outcome 用它给 Knowledge Runner 提供每层的变更和影响（#53）；Semantic Agents 正式消费还没有'],
     ['供 KCP 按运行、对象、变更类型观测', 'done', 'KCP 图谱旁的变更面板：按 Semantic Run、结果看提案，选中即在图上标出改过的对象（#12）'],
   ]],
 ]
@@ -423,6 +423,7 @@ const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据�
 const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
 const harborRun = '2026-12-25 #42 用 Harbor 0.25 实跑 DABstep dataset：oracle agent 与 nop agent 各跑 10 题'
 const harborTaskAgentsRun = '2026-12-25 #42 题面改为 Harbor 任务的 instruction.md 后重跑 Task Agents，backend/testbed/.runs/TestE2ETaskAgents/20261225-020359'
+const krOutcomeRun = '2026-12-25 #53 PR 1 功能测试：Knowledge Runner 在真模型的语义空间上，每层的结果改由正式的 runtime.Runtime.Outcome 给出，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-170222'
 const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一个 dataset 交给 Task Board，按顺序转交给 Evaluation（testbed 组装的 Task Agents 在真模型上作答），harbor 在 Docker 里用任务的 verifier 判分，backend/testbed/.runs/TestE2ETaskBoard/20261225-144137'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
@@ -539,6 +540,9 @@ export const sediment = {
     space: 'testbed 的 Knowledge Runtime 替身（knowledge.go）：内存里的语义层，校验成员的变更请求，一批生效为一个版本，告诉 Knowledge Runner 实际生效的变更、影响、Index 信号和提议，并把语义层写成快照供成员读取',
     prompts: [],
     lessons: [
+      ['每层的结果改由正式的 Knowledge Runtime 从变更日志和同一版本的语义层推出后，真实运行照样收敛：4 层；第 1 层 8 个新概念各自要求给每个未分类节点分类，按「一个对象加一种任务」合并后 50 项影响成了 27 项，每项带着 8 个原因；第 4 层要求组织的 19 项都组织过、输入没变，Runner 停下，留下 3 个要 Worker 补数据的未解决事项。', krOutcomeRun],
+      ['候选节点不是节点：替身把还没做成节点的候选也算作未分类节点，新概念生效时连它们一起要求分类；正式的 Runtime 里候选要先经 AddNode 做成节点，分类只对节点有意义。替身的单元测试按旧做法写，改成正式实现后要先把候选做成节点。', '2026-12-25 #53 PR 1 改 testbed 单元测试'],
+      ['按状态判断影响，不按变化类型：变更日志记的是一个请求前后对象的样子，同一个请求里做出又归并的节点记成「创建」，不是「归并」。只看变化类型，归并要求的「重新看关系」就漏掉了；要比较前后是否归并到了别的节点。', '2026-12-25 #53 PR 1 testbed 单元测试 TestKnowledgeChecksChangeRequests'],
       ['变更请求的去重要由 Runtime 做，不能靠 Agent 自觉：关联在别人已经提交过之后，又提交了同一条关系（N-01 supports N-04），被确定性校验拒绝。', krRun],
       ['一个新概念影响哪些节点，要等同一批变更全部生效后再算：替身第一版在概念生效那一刻就算，把同一批里紧接着就归了类的节点也算进去，下一层会白白再分类一遍。', '2026-12-20 #8 单元测试 TestKnowledgeChecksChangeRequests'],
       ['Index 状态信号要有阈值或聚合：替身对每条跨概念的关系都发一个抽象信号，15 条关系里有 11 条触发，第 2 层几乎全是抽象任务。真 Runtime 的信号（#4）要按 Index 汇总，或者设阈值。', krRun],
