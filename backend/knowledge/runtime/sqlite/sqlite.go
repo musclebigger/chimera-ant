@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS changes (
 	version INTEGER NOT NULL, kind TEXT NOT NULL, object TEXT NOT NULL, type TEXT NOT NULL, before TEXT, after TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS changes_by_object ON changes (kind, object);
 CREATE INDEX IF NOT EXISTS changes_by_request ON changes (request);
+CREATE INDEX IF NOT EXISTS changes_by_version ON changes (version);
 ` + guards
 
 // guards are the triggers by which the database refuses on its own what

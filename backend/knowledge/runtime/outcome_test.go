@@ -1,12 +1,14 @@
 package runtime_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"knowledge/runner"
 	"knowledge/runtime"
@@ -95,6 +97,9 @@ func TestAnOutcomeHoldsTheRunsChangesAndPeoplesCorrections(t *testing.T) {
 	if c := out.Changes[0]; c.Object != "D-x" || c.Kind != "domain.created" {
 		t.Errorf("first change %+v: want D-x created", c)
 	}
+	if !slices.ContainsFunc(out.Changes, func(c runner.Change) bool { return c.Object == "N2" && c.Kind == "corrected:node.modified" }) {
+		t.Errorf("changes %+v: want N2 modified, told as a correction", out.Changes)
+	}
 	if out.Version != version(t, rt) {
 		t.Errorf("outcome at %s, want the latest %s", out.Version, version(t, rt))
 	}
@@ -153,50 +158,100 @@ func TestAnOutcomeSaysWhatTheChangesCallFor(t *testing.T) {
 	}
 }
 
-// TestAnOutcomeSaysWhatTheStateOfTheLayerCallsFor: nodes left unclassified
-// while concepts exist, nodes no index organizes, relations between nodes of
-// two concepts, and the objects open items are about, but rules, each named
-// by the state raising it.
-func TestAnOutcomeSaysWhatTheStateOfTheLayerCallsFor(t *testing.T) {
+// causes returns the causes of the item for the task on the object; nil
+// for none.
+func causes(items []runner.Item, object, task string) []string {
+	for _, i := range items {
+		if string(i.Object) == object && i.Task == task {
+			return i.Causes
+		}
+	}
+	return nil
+}
+
+// TestAnOutcomeSaysWhatTheStateOfWhatTheRunTouchedCallsFor: of what the run
+// touched, a node left unclassified where its domain has a concept, the
+// nodes no index organizes, together by domain, the relations across two
+// concepts, together by the index organizing the node they come from, and
+// the objects open items are about, a merged one followed, but rules; and
+// the items left open of it. What it did not touch calls for nothing.
+func TestAnOutcomeSaysWhatTheStateOfWhatTheRunTouchedCallsFor(t *testing.T) {
 	rt := layered(t)
 	apply(t, rt, agents,
 		semantic.DefineConcept{ID: "C-fact", Domain: "D-pay", Name: "count", Definition: "a counted fact"},
 		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
 		semantic.ClassifyNode{Node: "N2", Concept: "C-fact"},
-		semantic.Relate{ID: "R3", Type: "RT-about", From: "N2", To: "N1"},
-		// No longer in effect, and so calling for nothing: a node merged, an
-		// index and a relation invalidated.
-		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments, again", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
-		semantic.MergeNodes{Into: "N2", Nodes: []string{"N9"}},
-		semantic.CreateIndex{ID: "X2", Domain: "D-pay", Scope: "counts"},
-		semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N2"}},
-		semantic.Relate{ID: "R4", Type: "RT-about", From: "N1", To: "N2"})
-	apply(t, rt, agents,
-		semantic.Invalidate{Kind: semantic.KindIndex, ID: "X2", Reason: "not needed"},
-		semantic.Invalidate{Kind: semantic.KindRelation, ID: "R4", Reason: "not so"})
-	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}, "two merchants",
+		semantic.RaiseUnresolved{ID: "U0", Index: "X1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N5"}}, Note: "left open before the run"})
+	_, err := correct(t, rt, runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "RULE-1"}}, "two things",
 		semantic.SetRule{ID: "RULE-1", Statement: "N1 and N2 are two things", Scope: semantic.RuleScope{Domain: "D-pay"}, Apart: []string{"N1", "N2"}})
 	must(t, err)
-	apply(t, rt, agents,
+	since := version(t, rt)
+	inRun(t, rt, "run-1",
+		semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact, Statement: "a count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.AddNode{ID: "N7", Domain: "D-geo", Kind: semantic.Fact, Statement: "a place", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N9", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments, again", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.MergeNodes{Into: "N2", Nodes: []string{"N9"}},
+		semantic.Relate{ID: "R3", Type: "RT-about", From: "N1", To: "N2"},
+		semantic.Relate{ID: "R4", Type: "RT-about", From: "N1", To: "N2"},
+		semantic.Relate{ID: "R5", Type: "RT-about", From: "N1", To: "N5"}, // to a node of no concept
+		semantic.Relate{ID: "R6", Type: "RT-about", From: "N2", To: "N1"}, // from a node no index organizes
+		semantic.CreateIndex{ID: "X2", Domain: "D-pay", Scope: "counts"},
+		semantic.SetIndexNodes{Index: "X2", Nodes: []string{"N8"}},
 		semantic.RaiseUnresolved{ID: "U1", Index: "X1", Kind: semantic.DuplicateCandidates,
-			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}, {Kind: semantic.KindRule, ID: "RULE-1"}}, Note: "N1 and N3 may be one"})
-	out := outcome(t, rt, "run-1", version(t, rt))
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N9"}, {Kind: semantic.KindRule, ID: "RULE-1"}}, Note: "N9 and N1 may be one"})
+	inRun(t, rt, "run-1", semantic.Invalidate{Kind: semantic.KindRelation, ID: "R4", Reason: "not so"},
+		semantic.Invalidate{Kind: semantic.KindIndex, ID: "X2", Reason: "not needed"})
+	out := outcome(t, rt, "run-1", since)
 
-	if !has(out.Signals, "index:unclassified", "classify", "signal:unclassified:N3,N5,S1") {
-		t.Errorf("unclassified N3, N5, S1: %+v", out.Signals)
+	if !has(out.Signals, "N8", "classify", "signal:unclassified:N8") || causes(out.Signals, "N7", "classify") != nil {
+		t.Errorf("N8 is to be classified, N7, of a domain with no concept, not: %+v", out.Signals)
 	}
-	if !has(out.Signals, "index:unindexed", "abstract", "signal:unindexed:N2,N3,N5,S1") {
-		t.Errorf("unindexed: %+v", out.Signals)
+	if got := causes(out.Signals, "D-pay", "abstract"); !slices.Equal(got, []string{"signal:unindexed:N8"}) {
+		t.Errorf("D-pay's unindexed nodes %v, want N8 (N9 is merged; X2, which organized N8, is invalidated)", got)
 	}
-	if !has(out.Signals, "R3", "abstract", "signal:cross-concept:R3") || has(out.Signals, "R1", "abstract", "signal:cross-concept:R1") ||
-		has(out.Signals, "R4", "abstract", "signal:cross-concept:R4") {
-		t.Errorf("R3 is across two concepts, R1 within one, R4 invalidated: %+v", out.Signals)
+	if got := causes(out.Signals, "D-geo", "abstract"); !slices.Equal(got, []string{"signal:unindexed:N7"}) {
+		t.Errorf("D-geo's unindexed nodes %v, want N7", got)
 	}
-	if !has(out.Signals, "N1", "consolidate", "unresolved:U1") || slices.ContainsFunc(out.Signals, func(i runner.Item) bool { return i.Object == "RULE-1" }) {
-		t.Errorf("U1 calls for N1 to be consolidated, and leaves its rule alone: %+v", out.Signals)
+	if got := causes(out.Signals, "X1", "abstract"); !slices.Equal(got, []string{"signal:cross-concept:R3"}) {
+		t.Errorf("relations across concepts under X1 %v, want R3 (R4 is invalidated, R5 goes to a node of no concept)", got)
 	}
-	if !slices.ContainsFunc(out.Unresolved, func(u runner.Unresolved) bool { return u.ID == "U1" && u.Note == "N1 and N3 may be one" }) {
-		t.Errorf("unresolved %+v: want U1", out.Unresolved)
+	if causes(out.Signals, "N2", "abstract") != nil {
+		t.Errorf("R6, from a node no index organizes, raises %+v: that node is told of as unindexed", out.Signals)
+	}
+	if !has(out.Signals, "N2", "consolidate", "unresolved:U1") || slices.ContainsFunc(out.Signals, func(i runner.Item) bool { return i.Object == "RULE-1" || i.Object == "N9" }) {
+		t.Errorf("U1 calls for N2, which N9 was merged into, and leaves its rule alone: %+v", out.Signals)
+	}
+	for _, untouched := range []string{"N3", "N5", "S1"} {
+		if slices.ContainsFunc(out.Signals, func(i runner.Item) bool { return string(i.Object) == untouched }) {
+			t.Errorf("%s, which the run did not touch, raises %+v", untouched, out.Signals)
+		}
+	}
+	var open []string
+	for _, u := range out.Unresolved {
+		open = append(open, u.ID)
+	}
+	if !slices.Equal(open, []string{"U1"}) {
+		t.Errorf("left open %v, want U1 alone: U0 is not of what the run touched", open)
+	}
+	// Touching what U0 is about makes it of what the run touched.
+	since = version(t, rt)
+	inRun(t, rt, "run-1", semantic.ClassifyNode{Node: "N5", Concept: "C-fact"})
+	if out := outcome(t, rt, "run-1", since); !slices.ContainsFunc(out.Unresolved, func(u runner.Unresolved) bool { return u.ID == "U0" }) ||
+		!has(out.Signals, "N5", "verify", "unresolved:U0") {
+		t.Errorf("once N5 was classified, unresolved %+v, signals %+v: want U0, and N5 verified", out.Unresolved, out.Signals)
+	}
+}
+
+// TestARunThatChangedNothingIsGivenNothing: whatever the layer leaves open,
+// a run that made no change is given nothing more, and leaves nothing open.
+func TestARunThatChangedNothingIsGivenNothing(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents, semantic.RaiseUnresolved{ID: "U0", Index: "X1", Kind: semantic.WeakEvidence,
+		Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N5"}}, Note: "left open"})
+	out := outcome(t, rt, "run-1", version(t, rt))
+	if len(out.Changes)+len(out.Impacts)+len(out.Signals)+len(out.Unresolved) != 0 {
+		t.Errorf("a run that changed nothing: %+v", out)
 	}
 }
 
@@ -204,14 +259,223 @@ func TestAnOutcomeSaysWhatTheStateOfTheLayerCallsFor(t *testing.T) {
 // classify into, unclassified nodes are no signal.
 func TestNodesLeftUnclassifiedCallForNothingWithoutConcepts(t *testing.T) {
 	rt := fixture(t)
-	apply(t, rt, agents, semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.CreateDomain{ID: "D-pay", Name: "payments"},
 		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}})
-	out := outcome(t, rt, "run-1", version(t, rt))
-	if slices.ContainsFunc(out.Signals, func(i runner.Item) bool { return i.Object == "index:unclassified" }) {
+	out := outcome(t, rt, "run-1", since)
+	if causes(out.Signals, "N1", "classify") != nil {
 		t.Errorf("signals %+v: nothing to classify into", out.Signals)
 	}
-	if !has(out.Signals, "index:unindexed", "abstract", "signal:unindexed:N1") {
+	if !has(out.Signals, "D-pay", "abstract", "signal:unindexed:N1") {
 		t.Errorf("signals %+v: N1 is organized by no index", out.Signals)
+	}
+}
+
+// TestImpactsAreWhatIsStillToDo: a recheck resolved later in the layer is
+// not to be verified; a node merged into one merged later is followed to the
+// node in effect; a concept calls for the nodes of its own domain.
+func TestImpactsAreWhatIsStillToDo(t *testing.T) {
+	rt := layered(t)
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=1"}})
+	var resolve []semantic.Op
+	for _, r := range rechecks(t, rt) {
+		resolve = append(resolve, semantic.ResolveRecheck{Kind: r.Kind, Object: r.Object, Outcome: semantic.StillHolds})
+	}
+	resolved := inRun(t, rt, "run-1", resolve...)
+	inRun(t, rt, "run-1", semantic.MergeNodes{Into: "N1", Nodes: []string{"N3"}})
+	inRun(t, rt, "run-1", semantic.MergeNodes{Into: "N2", Nodes: []string{"N1"}})
+	place := inRun(t, rt, "run-1",
+		semantic.AddNode{ID: "N7", Domain: "D-geo", Kind: semantic.Fact, Statement: "a place", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}},
+		semantic.DefineConcept{ID: "C-place", Domain: "D-geo", Name: "place", Definition: "where it is"})
+	out := outcome(t, rt, "run-1", since)
+
+	if slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return i.Task == "verify" }) {
+		t.Errorf("rechecks resolved in the layer are to be verified: %+v", out.Impacts)
+	}
+	// Opened again: to be verified, caused by what opened it, not by what resolved it.
+	reopened := inRun(t, rt, "run-1", semantic.UpdateSource{Source: "payments", Version: "sha256:ef56", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	again := outcome(t, rt, "run-1", since)
+	for _, i := range again.Impacts {
+		if i.Task == "verify" && (slices.ContainsFunc(i.Causes, func(c string) bool { return slices.Contains(resolved, c) }) || !slices.ContainsFunc(i.Causes, func(c string) bool { return slices.Contains(reopened, c) })) {
+			t.Errorf("verifying %s caused by %v: want what opened it again, %v, not what resolved it, %v", i.Object, i.Causes, reopened, resolved)
+		}
+	}
+	if causes(out.Impacts, "N1", "relate") != nil || len(causes(out.Impacts, "N2", "relate")) == 0 {
+		t.Errorf("N3 was merged into N1, then N1 into N2: N2's relations are to be looked at, not N1's: %+v", out.Impacts)
+	}
+	if !slices.ContainsFunc(place, func(c string) bool { return has(out.Impacts, "N7", "classify", c) }) {
+		t.Errorf("N7, of D-geo, is not to be classified once C-place took effect: %+v", out.Impacts)
+	}
+	for _, other := range []string{"N5", "S1"} { // of D-pay
+		if slices.ContainsFunc(place, func(c string) bool { return has(out.Impacts, other, "classify", c) }) {
+			t.Errorf("%s, of another domain, is to be classified into C-place: %+v", other, out.Impacts)
+		}
+	}
+}
+
+// TestWhatNoLongerHoldsCallsForNothing: a recheck of a node merged since,
+// and a concept deprecated since it took effect, call for nothing.
+func TestWhatNoLongerHoldsCallsForNothing(t *testing.T) {
+	rt := layered(t)
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.UpdateSource{Source: "payments", Version: "sha256:cd34", Change: semantic.Corrected, Locations: []string{"psp_reference=2"}})
+	if r := rechecks(t, rt)["node:N2"]; r == nil {
+		t.Fatalf("no recheck of N2: %v", sortedKeys(rechecks(t, rt)))
+	}
+	inRun(t, rt, "run-1", semantic.MergeNodes{Into: "N1", Nodes: []string{"N2"}})
+	gym := inRun(t, rt, "run-1", semantic.DefineConcept{ID: "C-gym", Domain: "D-pay", Name: "gym", Definition: "a fitness club"})
+	inRun(t, rt, "run-1", semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-gym", Reason: "not needed"})
+	out := outcome(t, rt, "run-1", since)
+	if causes(out.Impacts, "N2", "verify") != nil {
+		t.Errorf("N2, merged since, is to be verified: %+v", out.Impacts)
+	}
+	if slices.ContainsFunc(out.Impacts, func(i runner.Item) bool { return slices.Contains(i.Causes, gym[0]) }) {
+		t.Errorf("C-gym, deprecated, calls for %+v", out.Impacts)
+	}
+}
+
+// TestADomainWhoseConceptsAreDeprecatedHasNothingToClassifyInto: a node of a
+// domain with no concept in use is no signal to classify.
+func TestADomainWhoseConceptsAreDeprecatedHasNothingToClassifyInto(t *testing.T) {
+	rt := layered(t)
+	apply(t, rt, agents, semantic.DefineConcept{ID: "C-place", Domain: "D-geo", Name: "place", Definition: "where"})
+	apply(t, rt, agents, semantic.Deprecate{Kind: semantic.KindConcept, ID: "C-place", Reason: "not needed"})
+	since := version(t, rt)
+	inRun(t, rt, "run-1", semantic.AddNode{ID: "N7", Domain: "D-geo", Kind: semantic.Fact, Statement: "a place", Sources: []semantic.Source{{Work: "W2", Candidate: "c1"}}})
+	if out := outcome(t, rt, "run-1", since); causes(out.Signals, "N7", "classify") != nil {
+		t.Errorf("N7 is to be classified into a deprecated concept: %+v", out.Signals)
+	}
+}
+
+// TestCandidatesLeftUnmadeAreGivenAgain: a layer that made no node of the
+// candidates it was given leaves them to the next, once.
+func TestCandidatesLeftUnmadeAreGivenAgain(t *testing.T) {
+	rt := fixture(t)
+	space := &scripted{rt: rt, t: t, steps: [][]semantic.Op{{
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
+	}, {
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+	}}}
+	rn := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	_, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}, {Object: "W1/c2", Causes: []string{"new"}}}})
+	must(t, err)
+	if len(space.given) < 2 {
+		t.Fatalf("given %d layers: the candidates left are not given again", len(space.given))
+	}
+	for _, c := range []string{"W1/c1", "W1/c2"} {
+		if !has(space.given[1].Items, c, "", "signal:unorganized:"+c) {
+			t.Errorf("layer 2 was given %+v, want %s again", space.given[1].Items, c)
+		}
+	}
+	for _, l := range space.given[2:] {
+		if slices.ContainsFunc(l.Items, func(i runner.Item) bool { return i.Object == "W1/c1" || i.Object == "W1/c2" }) {
+			t.Errorf("a later layer was given a candidate again: %+v", l.Items)
+		}
+	}
+	// W1/c2, given twice and made no node of, is told of once.
+	n := 0
+	for _, i := range outcome(t, rt, "run-1", "0").Signals {
+		if i.Object == "W1/c2" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("W1/c2 is told of %d times", n)
+	}
+}
+
+// TestAnItemTheRunLeftOpenKeepsItWaiting: an item a run raised in one layer
+// and left in the next is left open by the run, which ends waiting on it.
+func TestAnItemTheRunLeftOpenKeepsItWaiting(t *testing.T) {
+	rt := fixture(t)
+	space := &scripted{rt: rt, t: t, steps: [][]semantic.Op{{
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
+		semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"},
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N2"}},
+		semantic.RaiseUnresolved{ID: "U1", Index: "X1", Kind: semantic.WeakEvidence,
+			Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N2"}}, Note: "one source only"},
+	}}} // the second layer, given N2 to verify, does nothing
+	rn := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	run, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}, {Object: "W1/c2", Causes: []string{"new"}}}})
+	must(t, err)
+	if len(space.given) != 2 || !has(space.given[1].Items, "N2", "verify", "unresolved:U1") {
+		t.Fatalf("given %+v: want N2 to verify in layer 2", space.given)
+	}
+	if run.State() != runner.Waiting || !slices.ContainsFunc(run.Exit().Unresolved, func(u runner.Unresolved) bool { return u.ID == "U1" }) {
+		t.Errorf("state %s, exit %+v: want waiting on U1, which the run raised and left", run.State(), run.Exit())
+	}
+}
+
+// scripted is a semantic space whose layers do what its steps say, as run's
+// change requests.
+type scripted struct {
+	rt    *runtime.Runtime
+	t     *testing.T
+	steps [][]semantic.Op
+	given []runner.Scope
+}
+
+func (s *scripted) Organize(ctx context.Context, run string, first runner.Scope, _ runner.Limits, idle func(context.Context, runner.Usage) (*runner.Scope, error)) (runner.Usage, error) {
+	used := runner.Usage{}
+	for scope := &first; scope != nil; {
+		s.given = append(s.given, *scope)
+		if layer := len(s.given) - 1; layer < len(s.steps) && len(s.steps[layer]) > 0 {
+			if _, err := s.rt.Submit(ctx, agents, runtime.ChangeRequest{Run: run, Key: fmt.Sprintf("K%d", keys.Add(1)), Base: current(s.t, s.rt), Ops: s.steps[layer]}); err != nil {
+				return used, err
+			}
+		}
+		used.Rounds++
+		var err error
+		if scope, err = idle(ctx, used); err != nil {
+			return used, err
+		}
+	}
+	return used, nil
+}
+
+// TestKnowledgeRunnerRunsOnTheOutcome: Knowledge Runner, reading each layer
+// from Knowledge Runtime, gives the next layer what the first called for,
+// each task once, the impact and the signal on a node one task, and ends
+// once it is done, with nothing left open.
+func TestKnowledgeRunnerRunsOnTheOutcome(t *testing.T) {
+	rt := fixture(t)
+	space := &scripted{rt: rt, t: t, steps: [][]semantic.Op{{
+		semantic.CreateDomain{ID: "D-pay", Name: "payments"},
+		semantic.AddNode{ID: "N1", Domain: "D-pay", Kind: semantic.Entity, Statement: "Crossfit_Hanna", Sources: []semantic.Source{{Work: "W1", Candidate: "c1"}}},
+		semantic.AddNode{ID: "N2", Domain: "D-pay", Kind: semantic.Fact, Statement: "55139 payments", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.DefineConcept{ID: "C-merchant", Domain: "D-pay", Name: "merchant", Definition: "who is paid"},
+	}, {
+		semantic.ClassifyNode{Node: "N1", Concept: "C-merchant"},
+		semantic.ClassifyNode{Node: "N2", Concept: "C-merchant"},
+		semantic.CreateIndex{ID: "X1", Domain: "D-pay", Scope: "merchants"},
+		semantic.SetIndexNodes{Index: "X1", Nodes: []string{"N1", "N2"}},
+	}}}
+	rn := &runner.Runner{Knowledge: rt, Space: space, Budget: runner.Budget{Layers: 5, Rounds: 20, Duration: time.Minute, Stall: 2}}
+	run, err := rn.Start(ctx, "run-1", runner.Scope{Items: []runner.Item{{Object: "W1/c1", Causes: []string{"new"}}, {Object: "W1/c2", Causes: []string{"new"}}}})
+	must(t, err)
+	if run.State() != runner.Completed || len(space.given) != 2 {
+		t.Fatalf("state %s after %d layers, exit %+v; want completed after two", run.State(), len(space.given), run.Exit())
+	}
+	second := space.given[1]
+	for _, n := range []string{"N1", "N2"} {
+		got := causes(second.Items, n, "classify")
+		fromChange := slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "change:") })
+		if len(got) != 2 || !slices.Contains(got, "signal:unclassified:"+n) || !fromChange {
+			t.Errorf("%s's classification in layer 2 caused by %v: want the concept's change and the signal, one task", n, got)
+		}
+	}
+	if got := causes(second.Items, "D-pay", "abstract"); !slices.Equal(got, []string{"signal:unindexed:N1", "signal:unindexed:N2"}) {
+		t.Errorf("layer 2 abstracts D-pay for %v, want N1 and N2", got)
+	}
+	if len(second.Items) != 3 {
+		t.Errorf("layer 2 was given %+v, want three tasks", second.Items)
 	}
 }
 
