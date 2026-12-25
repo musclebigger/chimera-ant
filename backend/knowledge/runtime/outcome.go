@@ -304,7 +304,7 @@ type window struct {
 	s       Snapshot
 	touched map[semantic.ObjectKind]map[string]bool // by the layer
 	ranOver map[semantic.ObjectKind]map[string]bool // by the run so far
-	last    map[string]int64 // the ID of the last change to each object, by <kind>:<ID>
+	last    map[string]int64                        // the ID of the last change to each object, by <kind>:<ID>
 	// Read once asked for: the domains with a concept in use, and the live
 	// indexes organizing each node, in order.
 	concepts map[string]bool
