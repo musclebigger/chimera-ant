@@ -129,6 +129,9 @@ func docker(_ string, args []string) error {
 		fmt.Print(strings.ReplaceAll(os.Getenv(dockerProjects), ",", "\n"))
 		return nil
 	case len(args) > 1 && args[0] == "network" && args[1] == "ls":
+		if os.Getenv(dockerNetworks) == "fail" {
+			return errors.New("cannot list networks")
+		}
 		fmt.Print(strings.ReplaceAll(os.Getenv(dockerNetworks), ",", "\n"))
 		return nil
 	case len(args) == 6 && args[0] == "compose" && args[1] == "-p" && args[3] == "down":
@@ -214,6 +217,27 @@ func TestTheVerifierEndsWithItsContext(t *testing.T) {
 	}
 	if got, want := strings.Fields(string(down)), []string{"task-5__abc__env", "task-5__abc-verifier", "task-5__abc__verifier__1"}; !slices.Equal(got, want) {
 		t.Errorf("took down %q, want the trial's projects once each, %q", got, want)
+	}
+}
+
+// TestWhatOneListFindsIsRemovedWhenTheOtherFails: networks cannot be
+// listed, yet the trial's projects found by their containers are removed,
+// and Verify says what could not be listed.
+func TestWhatOneListFindsIsRemovedWhenTheOtherFails(t *testing.T) {
+	h := fake(t, "hang")
+	h.Docker = os.Args[0]
+	log := filepath.Join(t.TempDir(), "down.log")
+	t.Setenv(dockerLog, log)
+	t.Setenv(dockerProjects, "task-5__abc__env")
+	t.Setenv(dockerNetworks, "fail")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := h.Verify(ctx, task(t), "/app/answer.txt", "NL")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "docker network ls") {
+		t.Errorf("Verify: %v, want the context's end and what could not be listed", err)
+	}
+	if down, _ := os.ReadFile(log); strings.TrimSpace(string(down)) != "task-5__abc__env" {
+		t.Errorf("took down %q, want the project found by its container", down)
 	}
 }
 

@@ -3,9 +3,8 @@
 // board fetches and checks every task before it registers the submission,
 // hands the tasks over to an Evaluation one at a time, in order, each with
 // what the last of them before it to end well left to remember, and keeps
-// the state and the score
-// of every task for people to see. How a task is answered and scored is the
-// Evaluation's; the board only shows it.
+// the state and the score of every task for people to see. How a task is
+// answered and scored is the Evaluation's; the board only shows it.
 package taskboard
 
 import (
@@ -23,7 +22,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"entry/taskpack"
@@ -109,8 +107,8 @@ type Task struct {
 // what it is: one not said who submits it, not a Harbor task or dataset, an
 // archive or directory holding what the board does not take, or a task not
 // whole, whose files cannot be downloaded or do not match. The board failing
-// to keep it, or to write what it downloads for it (out of space, or not
-// let), is another error.
+// to keep it is another error, except while fetching a task's files: what
+// went wrong there is not told apart, and the reason says what it was.
 var ErrRefused = errors.New("taskboard: the submission is refused")
 
 // A submission's directory in the board's: the tasks as submitted, with what
@@ -128,6 +126,10 @@ const (
 // interrupted is why a task the board left at an Evaluation, when it last
 // stopped, failed: an Evaluation's ID is one run's, so it is not run again.
 const interrupted = "the Task Board stopped while the task was at its Evaluation, which did not end"
+
+// stopped is why a task failed whose Evaluation the board ended as it
+// stopped.
+const stopped = "the Task Board stopped, ending the task's Evaluation unfinished"
 
 // Board keeps the submissions in a directory of its own.
 type Board struct {
@@ -147,6 +149,12 @@ type Board struct {
 // last run left at an Evaluation has failed, and is kept so; a submission
 // left half checked is removed. Files are downloaded with client.
 func Open(dir string, client *http.Client) (*Board, error) {
+	// Absolute, as what others say of the board's files is: so that said
+	// leaves where it is out of what they say.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -322,9 +330,6 @@ func (b *Board) check(ctx context.Context, part, name, folder string) (*Submissi
 	var problems []error
 	for _, d := range dirs {
 		p, err := b.fetch(ctx, filepath.Join(root, d))
-		if ownFault(err) {
-			return nil, fmt.Errorf("taskboard: %s: %w", d, err)
-		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", d, err))
 			continue
@@ -357,12 +362,6 @@ func (b *Board) fetch(ctx context.Context, dir string) (taskpack.Package, error)
 		return taskpack.Package{}, err
 	}
 	return taskpack.Load(dir)
-}
-
-// ownFault reports whether err is the board's own failing, writing what it
-// fetches, not something wrong with the submission.
-func ownFault(err error) bool {
-	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOSPC)
 }
 
 // taskDirs returns the tasks in root: "." if root is a task, or else the
@@ -459,7 +458,10 @@ func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	if err != nil {
 		reason := b.said(err)
 		if ctx.Err() != nil {
-			reason = interrupted + ": " + reason // what else went wrong, as leaving containers running
+			reason = stopped
+			if cause := context.Cause(ctx); err.Error() != cause.Error() {
+				reason += ": " + b.said(err) // what else went wrong, as leaving containers running
+			}
 		}
 		b.update(s, i, func(t *Task) { t.State, t.Reason = Failed, reason })
 		return

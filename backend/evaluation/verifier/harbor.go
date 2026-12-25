@@ -135,15 +135,17 @@ func (h Harbor) clean(dir string) error {
 	// A project is found by its containers, or, made before any of them, by
 	// its networks.
 	var projects []string
+	var problems []error
 	for _, list := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
 		out, err := exec.CommandContext(ctx, docker, append(list, "--filter", "label=com.docker.compose.project",
 			"--format", `{{.Label "com.docker.compose.project"}}`)...).Output()
 		if err != nil {
-			return fmt.Errorf("verifier: listing what harbor left running: %w", err)
+			// What the other list finds is still removed.
+			problems = append(problems, fmt.Errorf("verifier: listing what harbor left running (docker %s): %w", strings.Join(list, " "), err))
+			continue
 		}
 		projects = append(projects, strings.Fields(string(out))...)
 	}
-	var problems []error
 	done := map[string]bool{}
 	for _, project := range projects {
 		if done[project] || !slices.ContainsFunc(trials, func(t string) bool { return strings.HasPrefix(project, t) }) {

@@ -531,6 +531,27 @@ func TestSubmissionsKeepTheirOrderWhateverTheClock(t *testing.T) {
 	}
 }
 
+func TestABoardOpenedWhereItIsNamedRelativelyKeepsItsPathsToItself(t *testing.T) {
+	t.Chdir(t.TempDir())
+	b := open(t, "board")
+	if _, err := b.Submit(context.Background(), dataset(t, "a"), "", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	var where string
+	e := &evaluation{answer: func(h taskboard.Handover, p taskboard.Progress) (taskboard.Outcome, error) {
+		where, _ = filepath.Abs(h.Dir) // as a verifier says where the task is
+		return taskboard.Outcome{}, fmt.Errorf("verifier: %s: broke", where)
+	}}
+	task := run(t, b, e)[0].Tasks[0]
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(where) || strings.Contains(task.Reason, cwd) || !strings.HasPrefix(task.Reason, "verifier: ") {
+		t.Errorf("reason %q: without where the board is (in %s)", task.Reason, cwd)
+	}
+}
+
 func TestSubmissionsAreHandedOverInTurn(t *testing.T) {
 	b := open(t, t.TempDir())
 	first, err := b.Submit(context.Background(), dataset(t, "a", "b"), "first", "alice")
@@ -623,8 +644,8 @@ func TestTheBoardIsKeptAcrossRestarts(t *testing.T) {
 	if got.Tasks[0].State != taskboard.Unscored || got.Tasks[1].State != taskboard.Failed || got.Tasks[2].State != taskboard.Registered {
 		t.Fatalf("after a restart %+v: want a answered, b failed, c still registered", got.Tasks)
 	}
-	if !strings.Contains(got.Tasks[1].Reason, "stopped") {
-		t.Errorf("task b's reason %q: say it was interrupted", got.Tasks[1].Reason)
+	if r := got.Tasks[1].Reason; !strings.Contains(r, "stopped") || strings.Contains(r, "context canceled") {
+		t.Errorf("task b's reason %q: say it was interrupted, and nothing more when nothing else went wrong", r)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "0123456789abcdef.part")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a submission left half checked is still there: %v", err)
@@ -728,12 +749,13 @@ func zipOf(t *testing.T, files map[string]string, links ...string) *bytes.Reader
 	return bytes.NewReader(buf.Bytes())
 }
 
-// zipOfDuplicate zips files, and name a second time.
-func zipOfDuplicate(t *testing.T, files map[string]string, name string) *bytes.Reader {
+// zipOfOrdered zips files, then each of more in turn, empty; a name ending in
+// / is a directory.
+func zipOfOrdered(t *testing.T, files map[string]string, more ...string) *bytes.Reader {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, n := range append(slices.Sorted(maps.Keys(files)), name) {
+	for _, n := range append(slices.Sorted(maps.Keys(files)), more...) {
 		w, err := zw.Create(n)
 		if err != nil {
 			t.Fatal(err)
@@ -778,6 +800,8 @@ func TestAZippedSubmissionIsRegistered(t *testing.T) {
 	b := open(t, t.TempDir())
 
 	wrapped := filesOf(t, ds, "countries/")
+	wrapped["countries/"] = "" // the directory's own entry, as zipping tools write it
+	wrapped["countries/a/"] = ""
 	wrapped["__MACOSX/countries/._a"] = "resource fork"
 	s, err := submitZip(b, zipOf(t, wrapped), "")
 	if err != nil {
@@ -800,6 +824,19 @@ func TestAZippedSubmissionIsRegistered(t *testing.T) {
 		alone, err := submitZip(b, zipOf(t, filesOf(t, task, prefix)), "")
 		if err != nil || alone.Name != "fixture/a" || len(alone.Tasks) != 1 || alone.Tasks[0].Dir != "." {
 			t.Errorf("a task alone at %q: %+v, %v", prefix, alone, err)
+		}
+	}
+}
+
+func TestAZipIsReadByItsNamesCleaned(t *testing.T) {
+	task := t.TempDir()
+	writeTask(t, task, "a")
+	b := open(t, t.TempDir())
+	// Names that stay inside the archive, written the long way round.
+	for _, prefix := range []string{"w/../t/", "w//", "./w/", "w/./../"} {
+		got, err := submitZip(b, zipOf(t, filesOf(t, task, prefix)), "")
+		if err != nil || got.Name != "fixture/a" || len(got.Tasks) != 1 || got.Tasks[0].Dir != "." {
+			t.Errorf("every entry under %q: %+v, %v; want the task alone, inside its directory", prefix, got, err)
 		}
 	}
 }
@@ -835,6 +872,9 @@ func TestAZipReachingOutsideIsRefused(t *testing.T) {
 	if _, err := submitZip(b, zipOf(t, fileThenDir), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "a file where") {
 		t.Errorf("a file where the archive puts a directory: %v", err)
 	}
+	if _, err := submitZip(b, zipOfOrdered(t, files, "environment/data/", "environment/data"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "a directory where") {
+		t.Errorf("a directory where the archive puts a file: %v", err)
+	}
 	if _, err := submitZip(b, zipOf(t, files, "environment/link"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "neither a directory nor a regular file") {
 		t.Errorf("a link: %v", err)
 	}
@@ -845,7 +885,7 @@ func TestAZipReachingOutsideIsRefused(t *testing.T) {
 	if _, err := b.SubmitZip(context.Background(), r, r.Size(), "", "alice", taskboard.Limits{Bytes: 1 << 20, Entries: len(files) - 1}); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "entries") {
 		t.Errorf("an archive of more entries than the limit: %v", err)
 	}
-	if _, err := submitZip(b, zipOfDuplicate(t, files, "instruction.md"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "twice") {
+	if _, err := submitZip(b, zipOfOrdered(t, files, "instruction.md"), ""); !errors.Is(err, taskboard.ErrRefused) || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("an archive holding a file twice: %v", err)
 	}
 	if _, err := b.SubmitZip(context.Background(), bytes.NewReader([]byte("not a zip")), 9, "", "alice", enough); !errors.Is(err, taskboard.ErrRefused) {

@@ -25,25 +25,33 @@ func (b *Board) SubmitZip(ctx context.Context, r io.ReaderAt, size int64, name, 
 	if err != nil {
 		return Submission{}, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	var files []*zip.File
+	var entries []entry
 	for _, f := range zr.File {
-		if f.Name != "__MACOSX/" && !strings.HasPrefix(f.Name, "__MACOSX/") {
-			files = append(files, f)
+		if f.Name == "__MACOSX/" || strings.HasPrefix(f.Name, "__MACOSX/") {
+			continue
 		}
-	}
-	if len(files) > limits.Entries {
-		return Submission{}, fmt.Errorf("%w: the archive holds %d entries, more than the %d the board takes", ErrRefused, len(files), limits.Entries)
-	}
-	for _, f := range files {
-		// Checked as named, before a directory they are all in is left out.
-		if strings.Contains(f.Name, `\`) || !filepath.IsLocal(path.Clean(f.Name)) {
+		// Cleaned and checked before anything else is made of it, as which
+		// directory they are all in: a clean local name stays local with its
+		// first element left out.
+		clean := path.Clean(f.Name)
+		if strings.Contains(f.Name, `\`) || !filepath.IsLocal(clean) {
 			return Submission{}, fmt.Errorf("%w: %s: not a path inside the archive", ErrRefused, f.Name)
 		}
+		entries = append(entries, entry{f, clean})
 	}
-	top := wrapper(files)
+	if len(entries) > limits.Entries {
+		return Submission{}, fmt.Errorf("%w: the archive holds %d entries, more than the %d the board takes", ErrRefused, len(entries), limits.Entries)
+	}
+	top := wrapper(entries)
 	return b.submit(ctx, name, top, by, func(tasks string) error {
-		return unzip(files, top, tasks, limits.Bytes)
+		return unzip(entries, top, tasks, limits.Bytes)
 	})
+}
+
+// entry is a file of an archive, and its name, cleaned.
+type entry struct {
+	f    *zip.File
+	name string
 }
 
 // Limits are the most a zip archive may hold: its files' bytes, as read, and
@@ -54,23 +62,25 @@ type Limits struct {
 }
 
 // wrapper returns the one directory every entry is in, if the archive's top
-// holds nothing else; "" otherwise, and for "." too, which names no
-// directory.
-func wrapper(files []*zip.File) string {
+// holds nothing else but that directory's own entry; "" otherwise.
+func wrapper(entries []entry) string {
 	top := ""
-	for _, f := range files {
-		first, _, nested := strings.Cut(f.Name, "/")
-		if !nested || first == "." || (top != "" && first != top) {
+	for _, e := range entries {
+		first, _, nested := strings.Cut(e.name, "/")
+		if !nested && !e.f.Mode().IsDir() || top != "" && first != top {
 			return ""
 		}
 		top = first
+	}
+	if top == "." {
+		return ""
 	}
 	return top
 }
 
 // unzip writes files into dir, which it makes, leaving out top from their
 // names.
-func unzip(files []*zip.File, top, dir string, limit int64) error {
+func unzip(entries []entry, top, dir string, limit int64) error {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return err
 	}
@@ -80,15 +90,14 @@ func unzip(files []*zip.File, top, dir string, limit int64) error {
 	}
 	defer root.Close()
 	left := limit
-	for _, f := range files {
-		name := f.Name
+	for _, e := range entries {
+		f, clean := e.f, e.name
 		if top != "" {
-			name = strings.TrimPrefix(name, top+"/")
+			clean = strings.TrimPrefix(strings.TrimPrefix(clean, top), "/")
 		}
-		if name == "" {
+		if clean == "" || clean == "." {
 			continue
 		}
-		clean := path.Clean(name)
 		switch mode := f.Mode(); {
 		case mode.IsDir():
 			if err := mkdirAll(root, clean, f.Name); err != nil {
@@ -136,6 +145,9 @@ func extract(root *os.Root, name string, f *zip.File, left int64) (int64, error)
 	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644|f.Mode().Perm()&0o111)
 	if errors.Is(err, fs.ErrExist) {
 		return 0, fmt.Errorf("%w: the archive holds it twice", ErrRefused)
+	}
+	if errors.Is(err, syscall.EISDIR) {
+		return 0, fmt.Errorf("%w: the archive holds a directory where it puts a file", ErrRefused)
 	}
 	if err != nil {
 		return 0, err
