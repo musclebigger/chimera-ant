@@ -316,7 +316,7 @@ objectProgress[62] = [
   ]],
   ['内层递归', [
     ['按层运行：层内由 Semantic Agents 接力，总线安静时由 Runner 决定下一层', 'done', '#8，backend/knowledge/runner（Run、Runner），语义空间一侧 backend/agents/semanticagents'],
-    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断，Runtime 还没有，测试用临时替身'],
+    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断（#53：runtime.Runtime 的 Version、Outcome，从变更日志和同一版本的语义层推出）；Agent 提议要等变更请求的正式入口（#53 PR 2）'],
     ['运行中的人工纠正随最新版本被读到，影响到的对象进入下一层', 'done', '#8'],
     ['三类退出：正常完成、等待、强制退出（无进展、层数、轮数、时间、取消、失败、遗留），留下原因、未解决项和没做完的范围', 'done', '#8'],
     ['每层记录 Runner 的判断：是否继续、新旧变更、去重', 'done', '#8'],
@@ -341,7 +341,7 @@ objectProgress[63] = [
     ['记录人工纠正', 'done', '纠正走同一机制，变更请求带上纠正类型和对象，产生新版本、不覆盖历史（#18）；正式纠正记录由日志得出（#13，Runtime.Corrections）'],
   ]],
   ['被消费', [
-    ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；testbed 的替身已用它给 Knowledge Runner 提供每层的变更，Semantic Agents 正式消费还没有'],
+    ['作为下一轮递归组织的增量上下文', 'partial', '可按版本、Run、对象读取实际 Diff（#18）；Knowledge Runtime 的 Outcome 用它给 Knowledge Runner 提供每层的变更和影响（#53）；Semantic Agents 正式消费还没有'],
     ['供 KCP 按运行、对象、变更类型观测', 'done', 'KCP 图谱旁的变更面板：按 Semantic Run、结果看提案，选中即在图上标出改过的对象（#12）'],
   ]],
 ]
@@ -423,6 +423,7 @@ const impRun = '2026-12-21 #14 功能测试：一轮组织后改掉成员证据�
 const ruleRun = '2026-12-22 #13 功能测试：运行前人设下规则「N-05 与 N-06 不得归并」，backend/testbed/.runs/TestE2EKnowledgeRunnerKeepsToPeoplesRules/20261222-013715'
 const harborRun = '2026-12-25 #42 用 Harbor 0.25 实跑 DABstep dataset：oracle agent 与 nop agent 各跑 10 题'
 const harborTaskAgentsRun = '2026-12-25 #42 题面改为 Harbor 任务的 instruction.md 后重跑 Task Agents，backend/testbed/.runs/TestE2ETaskAgents/20261225-020359'
+const krOutcomeRun = '2026-12-25 #53 PR 1 功能测试：Knowledge Runner 在真模型的语义空间上，每层的结果改由正式的 runtime.Runtime.Outcome 给出，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-170222'
 const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一个 dataset 交给 Task Board，按顺序转交给 Evaluation（testbed 组装的 Task Agents 在真模型上作答），harbor 在 Docker 里用任务的 verifier 判分，backend/testbed/.runs/TestE2ETaskBoard/20261225-144137'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
@@ -539,6 +540,15 @@ export const sediment = {
     space: 'testbed 的 Knowledge Runtime 替身（knowledge.go）：内存里的语义层，校验成员的变更请求，一批生效为一个版本，告诉 Knowledge Runner 实际生效的变更、影响、Index 信号和提议，并把语义层写成快照供成员读取',
     prompts: [],
     lessons: [
+      ['每层的结果改由正式的 Knowledge Runtime 从变更日志和同一版本的语义层推出后，真实运行照样收敛：4 层；第 1 层 8 个新概念各自要求给每个未分类节点分类，按「一个对象加一种任务」合并后 50 项影响成了 27 项，每项带着 8 个原因；第 4 层要求组织的 19 项都组织过、输入没变，Runner 停下，留下 3 个要 Worker 补数据的未解决事项。', krOutcomeRun],
+      ['一层的结果只能说这一层的变更做了什么，不能按整个语义层的状态出信号：PR #54 第一版把整层的未分类节点、未入索引节点、跨概念关系、开着的事项都当作信号，评审用两次什么都不改的运行证明，每次运行都被重新要求处理整层早已存在的状态，又因为自己没碰过的事项停在 Waiting；旁路整理永远收不住。Runner 的「输入没变不再交」只在一次运行内有效，跨运行的去重要靠信号只来自这一层动过的对象。', '2026-12-25 PR #54 第 1 轮评审'],
+      ['影响要对照快照核实还要不要做：同一层里打开又了结的复核、归并到又被归并的节点、生效后又停用的概念，按单条变更算都会要求白做一遍；分类还要看语义域，概念只能给本域节点分类，跨域的任务做不成。信号要落在真实对象上（节点、语义域、索引），否则和同一对象上的影响合不成一个任务；按条的跨概念信号按索引汇总，正是这里早先记下的经验。', '2026-12-25 PR #54 第 1 轮评审'],
+      ['汇总后的信号在真实运行里确实收住了范围：同一次运行第 3 层，没进索引的十几个节点汇总成语义域 D-PAYMENTS 的一项；第 4 层，5 条跨概念关系汇总成索引 X-02 的一项。按条报时同样的状态会是十几个抽象任务。', '2026-12-25 #53 PR 1 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-180253'],
+      ['信号按层算，未解决事项要按整次运行算：改成只看这一层的变更后，真模型的一次运行第 2 层登记了 3 个未解决事项，第 3、4 层没再碰它们，最后一层的结果里就没有未解决事项，运行以 Completed 结束，可索引里明明还开着 3 个。契约说的是「这次运行组织过的」：从运行记录里取第一层的起点，按整次运行动过的对象找开着的事项。', '2026-12-25 #53 PR 1 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-174908'],
+      ['交给运行的候选不能因为语义空间这一层没碰就丢掉：改成只按这一层的变更出信号后，真模型的一次运行第 1 层只起草了本体（4 个域、9 个概念）、没把任何候选做成节点，于是没有任何要求，运行第 1 层就结束了。Runtime 从运行记录里读出前面各层交出去的候选，还没做成仍有效节点的再交一次。', '2026-12-25 #53 PR 1 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-172629'],
+      ['临时组件改对象的名字，会让正式组件认不出自己交出去的东西：替身把首次构建、旁路整理交出去的候选改名成 agent 认识的 N-05，运行记录里存的也就是这个名字，正式的 Outcome 从记录里认不出候选。改为范围里始终用正式的 runtime.CandidateObject，只在渲染给 agent 时显示 N-05。', '2026-12-25 #53 PR 1 功能测试'],
+      ['候选节点不是节点：替身把还没做成节点的候选也算作未分类节点，新概念生效时连它们一起要求分类；正式的 Runtime 里候选要先经 AddNode 做成节点，分类只对节点有意义。替身的单元测试按旧做法写，改成正式实现后要先把候选做成节点。', '2026-12-25 #53 PR 1 改 testbed 单元测试'],
+      ['按状态判断影响，不按变化类型：变更日志记的是一个请求前后对象的样子，同一个请求里做出又归并的节点记成「创建」，不是「归并」。只看变化类型，归并要求的「重新看关系」就漏掉了；要比较前后是否归并到了别的节点。', '2026-12-25 #53 PR 1 testbed 单元测试 TestKnowledgeChecksChangeRequests'],
       ['变更请求的去重要由 Runtime 做，不能靠 Agent 自觉：关联在别人已经提交过之后，又提交了同一条关系（N-01 supports N-04），被确定性校验拒绝。', krRun],
       ['一个新概念影响哪些节点，要等同一批变更全部生效后再算：替身第一版在概念生效那一刻就算，把同一批里紧接着就归了类的节点也算进去，下一层会白白再分类一遍。', '2026-12-20 #8 单元测试 TestKnowledgeChecksChangeRequests'],
       ['Index 状态信号要有阈值或聚合：替身对每条跨概念的关系都发一个抽象信号，15 条关系里有 11 条触发，第 2 层几乎全是抽象任务。真 Runtime 的信号（#4）要按 Index 汇总，或者设阈值。', krRun],
