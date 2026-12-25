@@ -671,6 +671,56 @@ func (s *scripted) Organize(ctx context.Context, run string, first runner.Scope,
 	return used, nil
 }
 
+// TestAnOutcomeHoldsWhatTheRunsRequestsProposed: what the run's requests that
+// took effect in the layer proposed, each caused by its request; not what an
+// earlier layer's, a request that changed nothing, another run's or a
+// rejected one's did.
+func TestAnOutcomeHoldsWhatTheRunsRequestsProposed(t *testing.T) {
+	rt := layered(t)
+	propose := func(run string, p runtime.Proposal, ops ...semantic.Op) (*runtime.Request, error) {
+		rc, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Run: run, Key: fmt.Sprintf("K%d", keys.Add(1)), Base: current(t, rt),
+			Ops: ops, Proposals: []runtime.Proposal{p}})
+		return rc.Request, err
+	}
+	_, err := propose("run-1", runtime.Proposal{Object: "N1", Task: "relate"}, semantic.AddNode{ID: "N8", Domain: "D-pay", Kind: semantic.Fact,
+		Statement: "a count", Sources: []semantic.Source{{Work: "W1", Candidate: "c2"}}},
+		semantic.DefineConcept{ID: "C-count", Domain: "D-pay", Name: "count", Definition: "a counted fact"})
+	must(t, err)
+	since := version(t, rt)
+	mine, err := propose("run-1", runtime.Proposal{Object: "N2", Task: "consolidate", Reason: "N2 and N8 count the same"},
+		semantic.ClassifyNode{Node: "N8", Concept: "C-count"})
+	must(t, err)
+	_, err = propose("run-1", runtime.Proposal{Object: "N3", Task: "abstract"}, semantic.ClassifyNode{Node: "N8", Concept: "C-count"})
+	must(t, err)
+	_, err = propose("bypass/1", runtime.Proposal{Object: "N5", Task: "relate"}, semantic.VerifyNode{Node: "N5", Verification: semantic.Verified})
+	must(t, err)
+	if _, err := propose("run-1", runtime.Proposal{Object: "S1", Task: "relate"}, semantic.ClassifyNode{Node: "N8", Concept: "C-none"}); err == nil {
+		t.Fatal("a classification into no concept took effect")
+	}
+	out := outcome(t, rt, "run-1", since)
+	want := []runner.Item{{Object: "N2", Task: "consolidate", Causes: []string{"proposal:" + mine.ID}}}
+	if fmt.Sprint(out.Proposals) != fmt.Sprint(want) {
+		t.Errorf("proposals %+v, want %+v", out.Proposals, want)
+	}
+}
+
+// TestAProposalNamesAnObjectAndATask: a request proposing no object, or a
+// task there is none of, is refused, and nothing of it takes effect.
+func TestAProposalNamesAnObjectAndATask(t *testing.T) {
+	rt := layered(t)
+	before := current(t, rt)
+	for _, p := range []runtime.Proposal{{Task: "relate"}, {Object: "N1"}, {Object: "N1", Task: "tidy"}} {
+		_, err := rt.Submit(ctx, agents, runtime.ChangeRequest{Run: "run-1", Key: fmt.Sprintf("K%d", keys.Add(1)), Base: before,
+			Ops: []semantic.Op{semantic.VerifyNode{Node: "N1", Verification: semantic.Verified}}, Proposals: []runtime.Proposal{p}})
+		if !errors.Is(err, semantic.ErrInvalid) {
+			t.Errorf("proposal %+v: %v, want it refused as invalid", p, err)
+		}
+	}
+	if current(t, rt) != before {
+		t.Error("a request with a proposal refused took effect")
+	}
+}
+
 // TestKnowledgeRunnerRunsOnTheOutcome: Knowledge Runner, reading each layer
 // from Knowledge Runtime, gives the next layer what the first called for,
 // each task once, the impact and the signal on a node one task, and ends

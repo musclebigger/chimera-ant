@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,7 +61,21 @@ type ChangeRequest struct {
 	Correction *Corrected `json:",omitempty"`
 	// Ops are the operations, applied in order, all at once or not at all.
 	Ops []semantic.Op
+	// Proposals are what the submitter judges is to be organized next, once
+	// the request took effect.
+	Proposals []Proposal `json:",omitempty"`
 }
+
+// Proposal is an object the submitter of a change request judges is to be
+// organized next, the organization task to do on it, and why.
+type Proposal struct {
+	Object string
+	Task   string
+	Reason string `json:",omitempty"`
+}
+
+// organizationTasks are the tasks an object may be proposed for.
+var organizationTasks = []string{"classify", "consolidate", "relate", "abstract", "verify"}
 
 // Status is what came of a change request.
 type Status string
@@ -105,8 +120,9 @@ type Request struct {
 	Evidence   []string   `json:",omitempty"`
 	Correction *Corrected `json:",omitempty"`
 	Ops        []LoggedOp
+	Proposals  []Proposal `json:",omitempty"`
 	// Digest identifies what was asked for: the run, the reason, the
-	// evidence and the operations.
+	// evidence, the operations and the proposals.
 	Digest    string
 	Submitted time.Time
 	Status    Status
@@ -237,6 +253,11 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	if req.Key == "" || len(req.Ops) == 0 {
 		return Receipt{}, fmt.Errorf("%w: a change request has an idempotency key and operations", semantic.ErrInvalid)
 	}
+	for _, p := range req.Proposals {
+		if p.Object == "" || !slices.Contains(organizationTasks, p.Task) {
+			return Receipt{}, fmt.Errorf("%w: a proposal names an object and a task of %v, not %+v", semantic.ErrInvalid, organizationTasks, p)
+		}
+	}
 	ops, digest, err := logged(req)
 	if err != nil {
 		return Receipt{}, err
@@ -247,7 +268,7 @@ func (rt *Runtime) Submit(ctx context.Context, caller semantic.Caller, req Chang
 	}
 	at := rt.stamp(caller)
 	r := &Request{ID: id, Kind: kindOf(caller), Caller: caller, Run: req.Run, Key: req.Key, Base: req.Base,
-		Reason: req.Reason, Evidence: req.Evidence, Correction: req.Correction, Ops: ops, Digest: digest, Submitted: at.At}
+		Reason: req.Reason, Evidence: req.Evidence, Correction: req.Correction, Ops: ops, Proposals: req.Proposals, Digest: digest, Submitted: at.At}
 
 	var receipt Receipt
 	var refused error // why the request was rejected or failed
@@ -471,7 +492,8 @@ func logged(req ChangeRequest) ([]LoggedOp, string, error) {
 		Evidence   []string
 		Correction *Corrected `json:",omitempty"`
 		Ops        []LoggedOp
-	}{req.Run, req.Reason, req.Evidence, req.Correction, ops})
+		Proposals  []Proposal `json:",omitempty"`
+	}{req.Run, req.Reason, req.Evidence, req.Correction, ops, req.Proposals})
 	if err != nil {
 		return nil, "", err
 	}

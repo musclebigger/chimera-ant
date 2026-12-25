@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 
 	"knowledge/production"
 	"knowledge/runner"
@@ -78,14 +76,17 @@ func formatVersion(v Version) string { return strconv.FormatInt(int64(v), 10) }
 // about an object they touched. One people's corrections touched is not the
 // run's, though what they call for is given to it.
 //
-// What the Semantic Agents propose to organize next comes with their change
-// requests, which have no way in yet: there are no proposals. Nothing in the
-// layer calls for a check of all of it: Widen is never set.
+// The proposals are what the run's own requests committed after since
+// proposed to organize next, each caused by its request, named
+// proposal:<its ID>; a request that changed nothing proposes nothing, as it
+// is of no layer.
+//
+// Nothing in the layer calls for a check of all of it: Widen is never set.
 func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outcome, error) {
 	if run == "" {
 		return runner.Outcome{}, fmt.Errorf("%w: an outcome is of a run, named", semantic.ErrInvalid)
 	}
-	from, err := parseVersion(since)
+	from, err := ParseVersion(since)
 	if err != nil {
 		return runner.Outcome{}, err
 	}
@@ -93,6 +94,7 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 	var changes []runChange // since the layer began
 	var own []Change        // of the run's own requests, since it began
 	var given []semantic.Source
+	var proposals []runner.Item
 	err = rt.store.View(ctx, func(r Reader) error {
 		if at, err = r.Version(); err != nil {
 			return err
@@ -106,7 +108,7 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 		}
 		began := from
 		if rec != nil && len(rec.Layers) > 0 {
-			if began, err = parseVersion(rec.Layers[0].Since); err != nil {
+			if began, err = ParseVersion(rec.Layers[0].Since); err != nil {
 				return fmt.Errorf("runtime: run %s began at %w", run, err)
 			}
 			if given, err = candidatesGiven(r, rec); err != nil {
@@ -117,13 +119,16 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 		if own, err = ownChanges(r, q, run, min(began, from)); err != nil {
 			return err
 		}
-		changes, err = runChanges(r, q, run, from)
+		if changes, err = runChanges(r, q, run, from); err != nil {
+			return err
+		}
+		proposals, err = proposed(r, run, from)
 		return err
 	})
 	if err != nil {
 		return runner.Outcome{}, err
 	}
-	out := runner.Outcome{Version: formatVersion(at)}
+	out := runner.Outcome{Version: formatVersion(at), Proposals: proposals}
 	err = rt.store.Snapshot(ctx, at, func(s Snapshot) error {
 		w := &window{s: s, touched: map[semantic.ObjectKind]map[string]bool{}, ranOver: map[semantic.ObjectKind]map[string]bool{}, unseated: map[string]bool{}, last: map[string]int64{}}
 		for _, c := range own {
@@ -171,8 +176,8 @@ func (rt *Runtime) Outcome(ctx context.Context, run, since string) (runner.Outco
 	return out, nil
 }
 
-// parseVersion reads a version as formatVersion writes it.
-func parseVersion(s string) (Version, error) {
+// ParseVersion reads a version as Version writes it: in decimal.
+func ParseVersion(s string) (Version, error) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n < int64(InitialVersion) || strconv.FormatInt(n, 10) != s {
 		return 0, fmt.Errorf("%w: %q is not a semantic version", semantic.ErrInvalid, s)
@@ -203,6 +208,25 @@ func runChanges(r Reader, q *requests, run string, from Version) ([]runChange, e
 		}
 		if req.Kind == Correction || req.Run == run {
 			out = append(out, runChange{c, req.Kind == Correction})
+		}
+	}
+	return out, nil
+}
+
+// proposed returns what the run's requests committed after version from
+// proposed to organize next.
+func proposed(r Reader, run string, from Version) ([]runner.Item, error) {
+	reqs, err := r.Requests(RequestFilter{Run: run, Status: Committed})
+	if err != nil {
+		return nil, err
+	}
+	var out []runner.Item
+	for _, req := range reqs {
+		if req.Version <= from || req.Kind == Correction {
+			continue
+		}
+		for _, p := range req.Proposals {
+			out = append(out, runner.Item{Object: runner.ObjectID(p.Object), Task: p.Task, Causes: []string{"proposal:" + req.ID}})
 		}
 	}
 	return out, nil
@@ -254,28 +278,22 @@ func candidatesGiven(r Reader, rec *runner.RunRecord) ([]semantic.Source, error)
 // CandidateObject names it, and whether it names one, keeping in works each
 // work it reads.
 func candidateNamed(r Reader, works map[string]*production.Work, object runner.ObjectID) (semantic.Source, bool, error) {
-	work, cand, ok := strings.Cut(string(object), "/")
+	src, ok := CandidateSource(object)
 	if !ok {
 		return semantic.Source{}, false, nil
 	}
-	var err error
-	if work, err = url.PathUnescape(work); err != nil {
-		return semantic.Source{}, false, nil
-	}
-	if cand, err = url.PathUnescape(cand); err != nil {
-		return semantic.Source{}, false, nil
-	}
-	w, read := works[work]
+	w, read := works[src.Work]
 	if !read {
-		if w, err = r.Work(work); err != nil && !IsNotFound(err) {
+		var err error
+		if w, err = r.Work(src.Work); err != nil && !IsNotFound(err) {
 			return semantic.Source{}, false, err
 		}
-		works[work] = w // nil for none kept
+		works[src.Work] = w // nil for none kept
 	}
-	if w == nil || !slices.ContainsFunc(w.Candidates, func(c production.Candidate) bool { return c.ID == cand }) {
+	if w == nil || !slices.ContainsFunc(w.Candidates, func(c production.Candidate) bool { return c.ID == src.Candidate }) {
 		return semantic.Source{}, false, nil
 	}
-	return semantic.Source{Work: work, Candidate: cand}, true, nil
+	return src, true, nil
 }
 
 // unmade returns those of the candidates no node that stands at the

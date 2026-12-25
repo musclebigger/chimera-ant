@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -44,6 +45,16 @@ type Space struct {
 	// Agent does every task, as the contract of the task it is given says,
 	// and no task is given without one. Nil gives tasks as they are.
 	Contracts krunner.Contracts
+	// Intake names Knowledge Runtime's instance in the space, which Space
+	// registers itself, beside the entry: it takes the change requests
+	// published to the topics it subscribes to and submits them to Changes,
+	// each checked against the contract of the task Tasks says its member
+	// is given; what was rejected, and why, it publishes to the topic
+	// Receipts names for the member, which the member subscribes to.
+	Intake   string
+	Changes  Changes
+	Tasks    map[string]string
+	Receipts map[string]string
 	// Render writes the items published to a topic as the event its
 	// subscribers get; whole says the layer is to cover all of the semantic
 	// layer. It must not write the closing tag </publish>.
@@ -69,6 +80,9 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	case limits.Rounds <= 0 || limits.Tokens < 0:
 		return krunner.Usage{}, errors.New("semanticagents: a run needs rounds, and no negative limit of tokens")
 	}
+	if err := s.receipts(); err != nil {
+		return krunner.Usage{}, err
+	}
 	input, err := s.publications(first)
 	if err != nil {
 		return krunner.Usage{}, err
@@ -78,7 +92,7 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	m := &meter{limit: limits.Tokens, stop: stop}
 	reg := harness.NewRegistry()
 	for _, name := range s.Assembly.Harnesses.Names() {
-		if name == s.Entry {
+		if name == s.Entry || name == s.Intake {
 			continue
 		}
 		h, _ := s.Assembly.Harnesses.Get(name)
@@ -88,6 +102,11 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	}
 	if err := reg.Register(s.Entry, entry{space: s, idle: idle, meter: m}); err != nil {
 		return krunner.Usage{}, err
+	}
+	if s.Intake != "" {
+		if err := reg.Register(s.Intake, intake{space: s, run: run, stop: stop}); err != nil {
+			return krunner.Usage{}, err
+		}
 	}
 	a := s.Assembly
 	a.Harnesses = reg
@@ -107,6 +126,8 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	switch {
 	case errors.Is(context.Cause(ctx), errOutOfTokens):
 		return used, fmt.Errorf("%w: %d tokens used, the limit is %d", krunner.ErrTokensExhausted, used.Tokens, limits.Tokens)
+	case errors.Is(context.Cause(ctx), errIntake):
+		return used, context.Cause(ctx)
 	case errors.Is(err, collaboration.ErrOutOfRounds):
 		return used, fmt.Errorf("%w: %w", krunner.ErrRoundsExhausted, err)
 	}
@@ -114,6 +135,30 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 }
 
 var errOutOfTokens = errors.New("semanticagents: out of tokens")
+
+// receipts reports why the intake, if the space has one, could not tell a
+// member what of its change requests was rejected: each who publishes to it
+// must subscribe to a topic of receipts the intake publishes to.
+func (s *Space) receipts() error {
+	if s.Intake == "" {
+		return nil
+	}
+	if s.Changes == nil {
+		return errors.New("semanticagents: the intake needs Changes to submit to")
+	}
+	for name, topic := range s.Assembly.Topics {
+		if !slices.Contains(topic.Subscribers, s.Intake) {
+			continue
+		}
+		for _, member := range topic.Publishers {
+			r, ok := s.Assembly.Topics[s.Receipts[member]]
+			if !ok || !slices.Contains(r.Publishers, s.Intake) || !slices.Contains(r.Subscribers, member) {
+				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but subscribes to no topic of receipts the intake publishes to (Receipts)", member, name)
+			}
+		}
+	}
+	return nil
+}
 
 // meter counts what a run uses, and stops it when it goes beyond its tokens.
 // A round counts once it reports anything: every round the collaboration

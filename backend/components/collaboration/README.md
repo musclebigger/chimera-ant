@@ -55,6 +55,8 @@ type Round struct {
 | `GroupChat` | 所有 agent 共享一段对话，入口是主持人，每轮用 `<next>` 把发言权交给它的一个联系人；成员听到自己上次发言以来大家说的话（用户的请求是 `<request>`，别人的发言是 `<message from=…>`），回复就是它的发言 | 主持人：完成（回答用户）、`<ask>`、`<next to="名字">`；成员：纯文本 |
 | `Bus` | agent 往话题上发布，订阅者被唤醒，收到 `<event topic=… from=…>`。按**波次**推进：一波里被唤醒的 agent 同时运行，这一波发布的内容等整波结束后按发布者排序投递，所以结果不取决于谁先跑完；发布者收不到自己发布的内容；一波什么都没投递出去时，入口收到 `<idle>` 来收尾 | 入口：完成（回答用户）、`<ask>`、一个或多个 `<publish topic="话题">`；其他：完成、`<publish>` |
 
+总线投递的事件由 `Event` 写出（`Event.String`），不调用模型的实例（比如把收到的请求交给别处的入口）用 `Events` 把收到的输入读回成一条条事件，不用自己解析格式。
+
 `Messages` 风格里 agent 收到的消息：别人派的活是 `<message from="名字">`，转交来的是 `<handoff from="名字">`，回复是 `<reply from="名字" status="completed|input-required|failed">`；用户的消息原样交给入口。
 
 ## 规则
