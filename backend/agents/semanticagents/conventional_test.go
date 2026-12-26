@@ -110,9 +110,10 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 // no topic, a topic of a task or of new items another than the entry
 // publishes to, a task no member subscribes to, the entry or the intake given
 // a task, an entry subscribing to a topic, receipts another than the intake
-// publishes to, a member of two tasks or publishing no change requests, an
-// entry publishing no new items, new items to no member or to one that adds
-// no nodes, an intake hearing no change requests are refused, each said once.
+// publishes to, change requests another than the intake hears, a member of
+// several tasks or publishing no change requests, an entry publishing no new
+// items, new items to no member or to one that adds no nodes, an intake
+// hearing no change requests are refused, each said once.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -135,9 +136,16 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		"the task of new items the intake hears": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.classify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"classify-er", "intake"}}
 		}, `the intake intake subscribes to topic "tasks.classify", which members alone do`},
+		"a member given three tasks": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.relate"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"relate-er", "abstract-er"}}
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "abstract-er"}}
+		}, "abstract-er subscribes to the topics of more than one task, abstract and relate among them"},
+		"a member hearing change requests": {func(ts map[string]collaboration.Topic) {
+			ts[TopicChanges] = collaboration.Topic{Publishers: ts[TopicChanges].Publishers, Subscribers: []string{"intake", "relate-er"}}
+		}, `topic "changes" is for the intake intake alone to subscribe to, not [relate-er] too`},
 		"a member of new items given two tasks": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "classify-er"}}
-		}, "classify-er subscribes to the topics of two tasks, classify and verify"},
+		}, "classify-er subscribes to the topics of more than one task, classify and verify among them"},
 		"new items a member publishes too": {func(ts map[string]collaboration.Topic) {
 			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry", "relate-er"}, Subscribers: []string{"classify-er"}}
 		}, `topic "nodes.new" is for the entry entry alone to publish to, not [entry relate-er]`},
@@ -173,7 +181,7 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		}, `no member subscribes to topic "nodes.new"`},
 		"two tasks": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.relate"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"relate-er", "classify-er"}}
-		}, "classify-er subscribes to the topics of two tasks, classify and relate"},
+		}, "classify-er subscribes to the topics of more than one task, classify and relate among them"},
 		"no new items": {func(ts map[string]collaboration.Topic) { delete(ts, TopicNew) }, `publishes to no topic "nodes.new"`},
 		"no changes":   {func(ts map[string]collaboration.Topic) { delete(ts, TopicChanges) }, `subscribes to no topic "changes"`},
 	} {

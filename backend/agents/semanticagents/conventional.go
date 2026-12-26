@@ -35,15 +35,15 @@ const (
 // alone, and each task is given to a member; the members subscribing to
 // TopicNew are given tasks whose contracts let them add the new candidates
 // as nodes; neither the entry nor the intake is a member; the members
-// publish their change requests to TopicChanges, which the intake subscribes
-// to, and hear what was rejected on TopicReceipts+<member>, which the intake
+// publish their change requests to TopicChanges, which the intake alone
+// subscribes to, and hear what was rejected on TopicReceipts+<member>, which the intake
 // alone publishes to. Each layer's items are written to the members as rt
 // has them.
 func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime) (*Space, error) {
 	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
 		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
 	var bad []error
-	torn := map[string]bool{} // members subscribing to the topics of two tasks
+	torn := map[string]bool{} // members subscribing to the topics of more than one task
 	for _, name := range slices.Sorted(maps.Keys(a.Topics)) {
 		topic := a.Topics[name]
 		if slices.Contains(topic.Subscribers, entry) {
@@ -62,8 +62,8 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 			// A member is given the task of its topic whatever else is wrong
 			// with the topic, so that what follows of it is not mistaken.
 			for _, m := range topic.Subscribers {
-				if given, ok := s.Tasks[m]; ok && given != task {
-					bad = append(bad, fmt.Errorf("%s subscribes to the topics of two tasks, %s and %s", m, given, task))
+				if given, ok := s.Tasks[m]; ok && given != task && !torn[m] {
+					bad = append(bad, fmt.Errorf("%s subscribes to the topics of more than one task, %s and %s among them", m, given, task))
 					torn[m] = true
 				}
 				if m != entry && m != intake {
@@ -112,6 +112,10 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 	if changes, ok := a.Topics[TopicChanges]; !ok || !slices.Contains(changes.Subscribers, intake) {
 		bad = append(bad, fmt.Errorf("the intake %s subscribes to no topic %q", intake, TopicChanges))
 	} else {
+		if others := slices.DeleteFunc(slices.Clone(changes.Subscribers), func(m string) bool { return m == intake || m == entry }); len(others) > 0 {
+			// The entry is refused above, for any topic it hears.
+			bad = append(bad, fmt.Errorf("topic %q is for the intake %s alone to subscribe to, not %v too", TopicChanges, intake, others))
+		}
 		for _, m := range slices.Sorted(maps.Keys(s.Tasks)) {
 			if !slices.Contains(changes.Publishers, m) {
 				bad = append(bad, fmt.Errorf("%s is given task %s, but publishes to no topic %q", m, s.Tasks[m], TopicChanges))

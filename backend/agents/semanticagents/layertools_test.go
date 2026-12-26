@@ -60,7 +60,9 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	must(t, err)
 	_, err = rt.Submit(ctx, semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, runtime.ChangeRequest{
 		Key: "k2", Base: 3, Ops: []semantic.Op{
-			semantic.AddNode{ID: "work-W1/N-01", Domain: "D", Kind: semantic.Fact, Statement: "NL 的交易最多，按笔数", Sources: []semantic.Source{{Work: "work-W1", Candidate: "N-01"}}}}})
+			semantic.AddNode{ID: "work-W1/N-01", Domain: "D", Kind: semantic.Fact, Statement: "NL 的交易最多，按笔数", Sources: []semantic.Source{{Work: "work-W1", Candidate: "N-01"}}},
+			semantic.AddNode{ID: "N-03", Domain: "D", Kind: semantic.Fact, Statement: "荷兰交易最多", Sources: []semantic.Source{{Work: "work-W1", Candidate: "N-01"}}},
+			semantic.MergeNodes{Into: "N-01", Nodes: []string{"N-03"}}}})
 	must(t, err)
 
 	ro, err := sqlite.OpenReadOnly(filepath.Join(dir, "knowledge.db"))
@@ -79,7 +81,7 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	}
 	got, err := v.get(ctx, []string{"N-01", "R-1", "work-W1/N-01", "payments", "nothing"})
 	must(t, err)
-	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports", "统计结论不并进实体",
+	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports", "统计结论不并进实体", "归并进来的节点 N-03：荷兰交易最多",
 		"待复核：source payments restructured fields issuing_country to v2, older versions readable，依赖路径 evidence E-1 → relation R-1",
 		`"Statement": "NL 的交易最多，按笔数"`, `"Version": "v2"`,
 		`"Work": "work-W1"`, `"Name": "issuing_country"`, "nothing：没有这个对象"} {
