@@ -43,6 +43,7 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
 		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
 	var bad []error
+	torn := map[string]bool{} // members subscribing to the topics of two tasks
 	for _, name := range slices.Sorted(maps.Keys(a.Topics)) {
 		topic := a.Topics[name]
 		if slices.Contains(topic.Subscribers, entry) {
@@ -57,6 +58,19 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 		}
 		task, ofTask := strings.CutPrefix(name, TopicTasks)
 		_, contracted := TaskContracts[task]
+		if ofTask && contracted {
+			// A member is given the task of its topic whatever else is wrong
+			// with the topic, so that what follows of it is not mistaken.
+			for _, m := range topic.Subscribers {
+				if given, ok := s.Tasks[m]; ok && given != task {
+					bad = append(bad, fmt.Errorf("%s subscribes to the topics of two tasks, %s and %s", m, given, task))
+					torn[m] = true
+				}
+				if m != entry && m != intake {
+					s.Tasks[m] = task
+				}
+			}
+		}
 		switch {
 		case name == TopicNew && slices.Equal(topic.Publishers, []string{entry}):
 			s.Topics[""] = name
@@ -74,12 +88,6 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 			bad = append(bad, fmt.Errorf("no member subscribes to topic %q", name))
 		default:
 			s.Topics[task] = name
-			for _, m := range topic.Subscribers {
-				if given, ok := s.Tasks[m]; ok && given != task {
-					bad = append(bad, fmt.Errorf("%s subscribes to the topics of two tasks, %s and %s", m, given, task))
-				}
-				s.Tasks[m] = task
-			}
 		}
 	}
 	newItems, ok := a.Topics[TopicNew]
@@ -91,7 +99,7 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 		bad = append(bad, fmt.Errorf("no member subscribes to topic %q", TopicNew))
 	default:
 		for _, m := range newItems.Subscribers {
-			if task := s.Tasks[m]; m != entry && !slices.Contains(TaskContracts[task].Ops, "add node") {
+			if task := s.Tasks[m]; m != entry && !torn[m] && !slices.Contains(TaskContracts[task].Ops, "add node") {
 				bad = append(bad, fmt.Errorf("%s subscribes to topic %q, but is given no task that adds nodes", m, TopicNew))
 			}
 		}
