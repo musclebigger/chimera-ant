@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"knowledge/runner"
 	"knowledge/semantic"
@@ -114,6 +115,18 @@ func (rt *Runtime) Unkept(ctx context.Context, tasks []string) ([]string, error)
 // no two candidates are named alike.
 func CandidateObject(s semantic.Source) runner.ObjectID {
 	return runner.ObjectID(url.PathEscape(s.Work) + "/" + url.PathEscape(s.Candidate))
+}
+
+// CandidateSource reads an object as CandidateObject names a candidate, and
+// says whether it names one so.
+func CandidateSource(o runner.ObjectID) (semantic.Source, bool) {
+	work, cand, ok := strings.Cut(string(o), "/")
+	if !ok {
+		return semantic.Source{}, false
+	}
+	work, err1 := url.PathUnescape(work)
+	cand, err2 := url.PathUnescape(cand)
+	return semantic.Source{Work: work, Candidate: cand}, err1 == nil && err2 == nil
 }
 
 // FirstScope returns the candidates of the tasks' work, as new.

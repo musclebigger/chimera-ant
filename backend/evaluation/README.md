@@ -20,7 +20,7 @@ e := evaluation.Evaluation{
 go board.Run(ctx, e)
 ```
 
-**还没有的**：正式的 `Answerer`。Task Agents 要的 Knowledge Runtime 还缺两样：一层组织完之后实际生效了什么、接着要组织什么（`Outcome`），以及把 Semantic Agents 的变更请求翻译成语义层操作。现在这两样只有临时测试底座里的替身，三个空间的提示词也还是临时的。所以 host 还不组装 Evaluation，真的 Evaluation 由临时测试底座组装，跑功能测试。
+**还没有的**：正式的 `Answerer`。Knowledge Runtime 已经满足 Knowledge Runner（`Outcome`，#53），Semantic Agents 的变更请求也有了正式入口（#53）；缺的是 host 用发布的组装和正式的提示词组装三个空间（#53 的 PR 3）。现在三个空间的组装和提示词还在临时测试底座里，所以 host 还不组装 Evaluation，真的 Evaluation 由临时测试底座组装，跑功能测试。
 
 ## verifier
 

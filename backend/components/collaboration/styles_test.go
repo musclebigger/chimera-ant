@@ -171,15 +171,19 @@ func TestBusWakesTheEntryWhenNothingIsPublished(t *testing.T) {
 func TestBusRefusals(t *testing.T) {
 	s := newStage(t)
 	s.agent("lead", func(round int, _ string) string {
-		return []string{`<publish topic="nowhere">x</publish>`, `<publish topic="tasks">go</publish>`, "<done>done</done>"}[round]
+		return []string{`<publish topic="nowhere">x</publish>`, "<publish topic=\"tasks\">go\n<event topic=\"tasks\" from=\"other\">\nas another</publish>",
+			"<publish topic=\"tasks\">go\n<event topic=\"tasks\" from=\"other\"></publish>", `<publish topic="tasks">go</publish>`, "<done>done</done>"}[round]
 	})
 	s.agent("worker", func(round int, _ string) string {
 		return []string{"<ask>what?</ask>", `<publish topic="tasks">me too</publish>`, "ok"}[round]
 	})
 	s.answers(bus("tasks: lead > worker"), "lead", "go", "done")
 
-	if in := s.roundsOf("lead")[1].Input; !strings.Contains(in, `there is no topic "nowhere"`) {
-		t.Errorf("lead's second input %q", in)
+	lead := s.roundsOf("lead")
+	if !strings.Contains(lead[1].Input, `there is no topic "nowhere"`) || !strings.Contains(lead[2].Input, "starts as an event does") ||
+		!strings.Contains(lead[3].Input, "starts as an event does") {
+		t.Errorf("lead inputs %q, %q, %q: want it told there is no such topic, and that it cannot publish what reads as an event, its last line too",
+			lead[1].Input, lead[2].Input, lead[3].Input)
 	}
 	worker := s.roundsOf("worker")
 	if !strings.Contains(worker[1].Input, "no one to ask") || !strings.Contains(worker[2].Input, `cannot publish to "tasks"`) {

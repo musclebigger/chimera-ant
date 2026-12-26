@@ -11,7 +11,7 @@ Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，
 | [runner](runner/) | Knowledge Runner：一次 Semantic Run 的递归控制与退出；组织任务的契约；首次构建、旁路整理的触发；运行事实 | issue 提议，放在 Knowledge Runtime 一侧 | #6 #8 #9 #10 #19 | #6、#8 已实现 |
 | [semantic](semantic/) | 语义知识层：Domain、Ontology（概念与关系类型）、Index、Node、Relation、Evidence；每类对象的操作与允许的发起者；确定性校验 | 对象 42 | #3 #4 #5 #6 #7 | #3、#4、#5、#7 已实现 |
 | [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #3 #5 | #3 已实现 |
-| [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯、一层的结果；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #3 #7 #10 #11 #13 #14 #18 #53 | #3、#18、#11、#14 已实现（写入口、变更日志、版本、按版本一致读取、读取、追溯、影响识别、存储）；#53 的 `Version`、`Outcome` 已实现，`Runtime` 满足 `runner.Knowledge` |
+| [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯、一层的结果；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #3 #7 #10 #11 #13 #14 #18 #53 | #3、#18、#11、#14 已实现（写入口、变更日志、版本、按版本一致读取、读取、追溯、影响识别、存储）；#53 的 `Version`、`Outcome` 已实现，`Runtime` 满足 `runner.Knowledge`；Semantic Agents 的提交格式（`Submission`）和提议已实现 |
 
 存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。`sqlite.Open` 打开（没有就新建）数据库，建表、迁移、收编没记进变更日志的对象；`sqlite.OpenReadOnly` 只读打开一个 `Open` 建好的数据库，什么都不建、不迁移，拒绝一切写入，给只读的工具服务用（比如 Task Agents 问数的 `host knowledge-tools`）。
 
@@ -40,7 +40,7 @@ Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，
 
 Semantic Change Log 记录语义层怎么变化，它本身不是语义知识：不是语义层对象，也不是 Work，不会被再组织。它和语义层在同一个数据库、同一个事务里，分两种记录，用请求 ID 相连。
 
-- **变更请求**（`ChangeRequest`）：Semantic Agents 组织、或人纠正时想要的变化——操作、理由、依据、所属的 Run、基础版本和幂等键。`Runtime.Submit` 是语义层唯一的写入口；每个请求都记下结果（`Request`）：`committed`（生效）、`no_op`（校验通过但什么都没变，比如把节点归到它已经所属的概念）、`rejected`（没通过校验，包括基础版本冲突，记下原因）、`failed`（执行出错）。
+- **变更请求**（`ChangeRequest`）：Semantic Agents 组织、或人纠正时想要的变化——操作、理由、依据、所属的 Run、基础版本和幂等键，以及提交者提议下一步组织的对象（`Proposals`，见「一层的结果」）。`Runtime.Submit` 是语义层唯一的写入口；每个请求都记下结果（`Request`）：`committed`（生效）、`no_op`（校验通过但什么都没变，比如把节点归到它已经所属的概念）、`rejected`（没通过校验，包括基础版本冲突，记下原因）、`failed`（执行出错）。
 - **实际 Diff**（`Change`）：由 Runtime 比较对象在提交前后的样子生成，每个变了的对象一条，带 Before、After 和变化类型（新增、修改、归并、失效），不采信任何人对结果的描述。一个请求里写过、但最后和原来一样的对象（比如改过去又改回来）不算变化，并且原样恢复，连更新时间也不动；请求里没有别的变化，就是 no-op。
 - **版本**：生效的请求得到下一个版本（`Version`，从 0 起），它的 Diff 与语义层的改动在同一个事务里提交；记不下 Diff，改动也不生效，这个请求记为失败，键照样归它。no-op、被拒和失败的请求只留下请求和结果，不产生 Diff 和版本。数据库也保证：一个版本只属于一个生效的请求，Diff 只能挂在生效请求的那个版本上，日志不能删改。
 - **冲突**：请求写明它基于哪个版本。它要改的对象如果在那之后被改过，请求被拒（`ErrConflict`），需要基于新版本重新提交；它不改的对象不算冲突。基础版本不能晚于当前版本。
@@ -110,6 +110,23 @@ Semantic Change Log 记录语义层怎么变化，它本身不是语义知识：
 - **窗口按版本划定**：生效的请求按它产生的版本归入窗口，没有生效的按当时的当前版本归入，不会把最新状态当作历史状态。To 是当前版本时（写 Latest 或写具体版本号都一样），窗口是敞开的（`Open`），也算进当前版本下还在发生的请求；之后有新版本生效，这些请求就归到从 To 开始的下一个窗口，相邻窗口不重不漏。异步纠正不必属于某个 Semantic Run，纠正记录里有发起人、基础版本和结果版本（#13）。
 - **运行事实与语义层存在一起**：Knowledge Runner 的运行记录（Run ID、状态、每层交给语义空间的对象、实际变化和 Runner 的判断、退出原因、遗留范围、用量）由 Knowledge Runtime 保存（`Begin`、`SaveRun`、`LoadRun`，即 `runner.Knowledge` 的这三个方法），`Runtime.Runs` 按状态列出。代次由数据库原子分配，记录只在（代次，修订号）更新时写入；运行的变更按 Run ID 在变更日志里查。
 
+## Semantic Agents 的提交格式（#53）
+
+Semantic Agents 交回的变更请求由 `runtime.ParseSubmissions` 读：正好是一个 JSON 数组，每个元素是一个 `Submission`：
+
+```json
+{"base": "12", "reason": "为什么", "evidence": ["依据"],
+ "ops": [{"verb": "add node", "op": {"ID": "N-03", "Domain": "D-pay", "Kind": "fact", "Statement": "…", "Sources": [{"Work": "work-W1", "Candidate": "N-03"}]}},
+         {"verb": "classify node", "op": {"Node": "N-03", "Concept": "C-count"}}],
+ "proposals": [{"object": "N-05", "task": "consolidate", "reason": "…"}]}
+```
+
+- 操作用 Knowledge Runtime 自己的操作编码：动词加字段（`LoggedOp`），和变更日志记账、任务契约检查用的是同一套（`semantic.Decode`），没有另一套词汇要翻译；
+- 数组之外多出的文字、没有的字段都拒绝，写错的字段名不会悄悄丢掉；
+- `Submission.Request` 把它变成 `ChangeRequest`：`base` 按 `ParseVersion` 读（十进制，必填），哪个操作的动词或字段不对，错误里写明是第几个。
+
+收发、按契约检查、拒绝原因回给提交者，由 Semantic Agents 空间里 Knowledge Runtime 的入口实例负责，见 [agents/semanticagents](../agents/semanticagents/)。
+
 ## 一层的结果（#53）
 
 Knowledge Runner 每层结束后读的 `Version`、`Outcome`（`runner.Knowledge` 的另外两个方法）由 `Runtime` 实现。它们从这一层的变更和语义层推出来，不另存东西。`Outcome` 先读到某个版本为止的变更，再在同一版本的快照上算其余的，所以变更、影响、信号说的是同一个语义层。
@@ -141,9 +158,11 @@ Knowledge Runner 每层结束后读的 `Version`、`Outcome`（`runner.Knowledge
   - 只往同一个索引里加了节点不算「动过」这个索引（只改了索引组织的节点的变更，不算动过索引本身）：那说明不了这个索引上早先留下的事项，哪怕事项涉及的对象就是这个索引。
   - 人工纠正碰到的事项也不算运行的，记在这次运行名下的纠正也一样：纠正要求做的事照样交给运行，但不让它因此停在 Waiting。
   - 运行在一层里登记、在后面的层里没再碰的事项，仍然算这次运行留下的，运行据此停在 Waiting。
-- **还没有的**：
-  - Semantic Agents 的提议要跟着变更请求进来，正式入口还没有（#53 的 PR 2），所以没有提议；
-  - Runtime 没有需要全局校验的情况，`Widen` 不设。
+- **提议**：这次运行自己的请求（人工纠正不算）在 `since` 之后提交生效时带来的提议（`ChangeRequest.Proposals`：对象、组织任务、理由），原因写成 `proposal:<请求 ID>`。
+  - 提议随请求存进变更日志，计入 Digest，不另建表；
+  - 被拒的请求、什么都没改变的请求（版本是当时的当前版本，分不清属于哪一层）带来的提议不算；
+  - 任务只能是 classify、consolidate、relate、abstract、verify，没写对象或任务写错的请求整个被拒，免得到了 Space 才因为没有这个任务的契约让运行出错。
+- **全局校验**：Runtime 没有需要全局校验的情况，`Widen` 不设。
 - **成本**：
   - 变更表按版本建了索引；
   - 整次运行的变更只按运行查；

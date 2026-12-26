@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -44,9 +45,21 @@ type Space struct {
 	// Agent does every task, as the contract of the task it is given says,
 	// and no task is given without one. Nil gives tasks as they are.
 	Contracts krunner.Contracts
+	// Intake names Knowledge Runtime's instance in the space, which Space
+	// registers itself, beside the entry: it takes the change requests
+	// published to the topics it subscribes to and submits them to Changes,
+	// each checked against the contract of the task Tasks says its member
+	// is given; what was rejected, and why, it publishes to the topic
+	// Receipts names for the member, which the member alone subscribes to.
+	Intake   string
+	Changes  Changes
+	Tasks    map[string]string
+	Receipts map[string]string
 	// Render writes the items published to a topic as the event its
 	// subscribers get; whole says the layer is to cover all of the semantic
-	// layer. It must not write the closing tag </publish>.
+	// layer. It must not write the closing tag </publish>, nor a line the
+	// bus would read as an event (collaboration.ReadsAsEvent): a layer that
+	// could not be published fails the run.
 	Render func(topic string, items []krunner.Item, whole bool) string
 	// Concurrency caps how many rounds run at once (see runner.Options).
 	Concurrency int
@@ -69,6 +82,9 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	case limits.Rounds <= 0 || limits.Tokens < 0:
 		return krunner.Usage{}, errors.New("semanticagents: a run needs rounds, and no negative limit of tokens")
 	}
+	if err := s.receipts(); err != nil {
+		return krunner.Usage{}, err
+	}
 	input, err := s.publications(first)
 	if err != nil {
 		return krunner.Usage{}, err
@@ -78,7 +94,7 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	m := &meter{limit: limits.Tokens, stop: stop}
 	reg := harness.NewRegistry()
 	for _, name := range s.Assembly.Harnesses.Names() {
-		if name == s.Entry {
+		if name == s.Entry || name == s.Intake {
 			continue
 		}
 		h, _ := s.Assembly.Harnesses.Get(name)
@@ -88,6 +104,11 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	}
 	if err := reg.Register(s.Entry, entry{space: s, idle: idle, meter: m}); err != nil {
 		return krunner.Usage{}, err
+	}
+	if s.Intake != "" {
+		if err := reg.Register(s.Intake, intake{space: s, run: run, stop: stop}); err != nil {
+			return krunner.Usage{}, err
+		}
 	}
 	a := s.Assembly
 	a.Harnesses = reg
@@ -107,6 +128,8 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	switch {
 	case errors.Is(context.Cause(ctx), errOutOfTokens):
 		return used, fmt.Errorf("%w: %d tokens used, the limit is %d", krunner.ErrTokensExhausted, used.Tokens, limits.Tokens)
+	case errors.Is(context.Cause(ctx), errIntake):
+		return used, context.Cause(ctx)
 	case errors.Is(err, collaboration.ErrOutOfRounds):
 		return used, fmt.Errorf("%w: %w", krunner.ErrRoundsExhausted, err)
 	}
@@ -114,6 +137,35 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 }
 
 var errOutOfTokens = errors.New("semanticagents: out of tokens")
+
+// receipts reports why the intake, if the space has one, could not tell a
+// member what of its change requests was rejected, or check them: each who
+// publishes to it must have a topic of receipts of its own, which the intake
+// publishes to and no one else subscribes to, and, with contracts, be given a
+// task that has one.
+func (s *Space) receipts() error {
+	if s.Intake == "" {
+		return nil
+	}
+	if s.Changes == nil {
+		return errors.New("semanticagents: the intake needs Changes to submit to")
+	}
+	for name, topic := range s.Assembly.Topics {
+		if !slices.Contains(topic.Subscribers, s.Intake) {
+			continue
+		}
+		for _, member := range topic.Publishers {
+			r, ok := s.Assembly.Topics[s.Receipts[member]]
+			if !ok || !slices.Contains(r.Publishers, s.Intake) || !slices.Equal(r.Subscribers, []string{member}) {
+				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but has no topic of receipts of its own (Receipts): one the intake publishes to and it alone subscribes to", member, name)
+			}
+			if _, ok := s.Contracts[s.Tasks[member]]; s.Contracts != nil && !ok {
+				return fmt.Errorf("semanticagents: %s publishes change requests to %q, but is given no task with a contract (Tasks) to check them against", member, name)
+			}
+		}
+	}
+	return nil
+}
 
 // meter counts what a run uses, and stops it when it goes beyond its tokens.
 // A round counts once it reports anything: every round the collaboration
@@ -189,14 +241,21 @@ func (s *Space) publications(scope krunner.Scope) (string, error) {
 		if strings.Contains(body, "</publish>") {
 			return "", errors.New("semanticagents: Render wrote </publish>")
 		}
+		if collaboration.ReadsAsEvent(body) {
+			return "", errors.New("semanticagents: Render wrote a line that reads as an event")
+		}
 		fmt.Fprintf(&b, "<publish topic=%q>\n%s\n</publish>\n", topic, body)
 	}
 	return b.String(), nil
 }
 
-// idlePrefix starts what the bus gives its entry when a wave published
-// nothing (see collaboration's bus).
-const idlePrefix = "<idle>"
+// What the bus gives its entry starts with idlePrefix when a wave published
+// nothing, and with errorPrefix when what it replied could not be delivered
+// (see collaboration).
+const (
+	idlePrefix  = "<idle>"
+	errorPrefix = "<error>"
+)
 
 // Concluded is the entry's answer when a run is over.
 const Concluded = "语义组织结束。"
@@ -212,7 +271,12 @@ type entry struct {
 
 func (e entry) Run(ctx context.Context, req harness.Request) (harness.Response, error) {
 	input := string(req.Input)
-	if !strings.HasPrefix(input, idlePrefix) {
+	switch {
+	case strings.HasPrefix(input, errorPrefix):
+		// What the entry wrote was refused: it is code, and would write it
+		// again; going on would end the run as if the layer were done.
+		return harness.Response{}, fmt.Errorf("semanticagents: the bus refused what the entry wrote: %s: %w", input, harness.ErrPermanent)
+	case !strings.HasPrefix(input, idlePrefix):
 		return harness.Response{Output: req.Input}, nil
 	}
 	next, err := e.idle(ctx, e.meter.used())

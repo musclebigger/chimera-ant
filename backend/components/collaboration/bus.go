@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -83,6 +85,9 @@ func (bd *board) check(agent string, end ending) error {
 			return fmt.Errorf("there is no topic %q", msg.to)
 		case !slices.Contains(topic.Publishers, agent):
 			return fmt.Errorf("you cannot publish to %q, only to %s", msg.to, quoteAll(bd.publishesTo(agent)))
+		case ReadsAsEvent(msg.text):
+			return errors.New("what you publish cannot hold a line that starts as an event does (<event topic=… from=…>): " +
+				"its subscribers would take it for an event of its own; write it otherwise")
 		}
 	}
 	return nil
@@ -143,7 +148,7 @@ func (bd *board) idle() error {
 	for _, sub := range slices.Sorted(maps.Keys(inbox)) {
 		events := make([]string, len(inbox[sub]))
 		for i, pub := range inbox[sub] {
-			events[i] = fmt.Sprintf("<event topic=%q from=%q>\n%s\n</event>", pub.topic, pub.by, pub.text)
+			events[i] = Event{Topic: pub.topic, From: pub.by, Text: pub.text}.String()
 		}
 		round, err := c.start(seat{to: sub}, paragraphs(events...))
 		if err != nil {
@@ -159,4 +164,44 @@ func (bd *board) idle() error {
 		}
 	}
 	return nil
+}
+
+// Event is a publication as a bus delivers it to a subscriber: the topic it
+// was published to, who published it, and what was published.
+type Event struct {
+	Topic, From, Text string
+}
+
+// String writes the event as a subscriber gets it.
+func (e Event) String() string {
+	return fmt.Sprintf("<event topic=%q from=%q>\n%s\n</event>", e.Topic, e.From, e.Text)
+}
+
+var eventHeader = regexp.MustCompile(`(?m)^<event topic=("(?:[^"\\]|\\.)*") from=("(?:[^"\\]|\\.)*")>\n`)
+
+// ReadsAsEvent reports whether text has a line that starts as an event does,
+// which a bus refuses to publish: its subscribers would take it for an event
+// of its own. Its last line counts too, as an event delivers it: followed by
+// a line break.
+func ReadsAsEvent(text string) bool { return eventHeader.MatchString(text + "\n") }
+
+// Events returns the events in what a bus gave a subscriber, in the order
+// they came: an event ends where the next begins.
+func Events(input string) []Event {
+	found := eventHeader.FindAllStringSubmatchIndex(input, -1)
+	out := make([]Event, 0, len(found))
+	for i, m := range found {
+		end := len(input)
+		if i+1 < len(found) {
+			end = found[i+1][0]
+		}
+		topic, err1 := strconv.Unquote(input[m[2]:m[3]])
+		from, err2 := strconv.Unquote(input[m[4]:m[5]])
+		text, ok := strings.CutSuffix(strings.TrimRight(input[m[1]:end], "\n"), "\n</event>")
+		if err1 != nil || err2 != nil || !ok {
+			continue
+		}
+		out = append(out, Event{Topic: topic, From: from, Text: text})
+	}
+	return out
 }

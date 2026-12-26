@@ -61,7 +61,7 @@ const objectProgress = {
     ]],
     ['追踪', [
       ['建立追踪看板', 'partial', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读（#42）；前端路由还没有；运行过程归人类监控域（#50）'],
-      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：Knowledge Runtime 的 Outcome 和变更请求的翻译只有临时替身，所以真的转交只在临时测试底座里跑'],
+      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：三个空间的组装和提示词还在临时测试底座里（#53 的 PR 3），所以真的转交只在临时测试底座里跑'],
     ]],
   ],
   22: [
@@ -205,7 +205,7 @@ const objectProgress = {
     ]],
     ['对外', [
       ['供 Task Agents 读取问数', 'todo', ''],
-      ['回流给 Semantic Agents', 'todo', ''],
+      ['回流给 Semantic Agents', 'partial', '被拒的变更请求经语义空间里 Knowledge Runtime 的入口实例，连同原因回到提交者（#53 PR 2）；每层的结果交给 Knowledge Runner（#53 PR 1）'],
       ['上报知识观测、接收纠正', 'partial', '接收纠正的契约已有（#13，Runtime.Correct、Runtime.Corrections、Runtime.CorrectionContracts）；客观事实按版本窗口从变更日志计数：请求、实际变更、人工纠正三类分开（#19，Runtime.Facts）；KCP 的观测和纠正入口已有（#12）；质量指标在 #17'],
     ]],
   ],
@@ -316,7 +316,7 @@ objectProgress[62] = [
   ]],
   ['内层递归', [
     ['按层运行：层内由 Semantic Agents 接力，总线安静时由 Runner 决定下一层', 'done', '#8，backend/knowledge/runner（Run、Runner），语义空间一侧 backend/agents/semanticagents'],
-    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断（#53：runtime.Runtime 的 Version、Outcome，从变更日志和同一版本的语义层推出）；Agent 提议要等变更请求的正式入口（#53 PR 2）'],
+    ['下一层只组织上一层要求的：变更影响、Index 状态信号、Agent 提议，去掉组织过的', 'done', '#8；影响和信号由 Knowledge Runtime 判断（#53：runtime.Runtime 的 Version、Outcome，从变更日志和同一版本的语义层推出）；Agent 提议随变更请求经正式入口进来，下一层的 Outcome 带上（#53 PR 2：Submission.Proposals，原因 proposal:<请求 ID>）'],
     ['运行中的人工纠正随最新版本被读到，影响到的对象进入下一层', 'done', '#8'],
     ['三类退出：正常完成、等待、强制退出（无进展、层数、轮数、时间、取消、失败、遗留），留下原因、未解决项和没做完的范围', 'done', '#8'],
     ['每层记录 Runner 的判断：是否继续、新旧变更、去重', 'done', '#8'],
@@ -427,13 +427,26 @@ const krOutcomeRun = '2026-12-25 #53 PR 1 功能测试：Knowledge Runner 在真
 const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一个 dataset 交给 Task Board，按顺序转交给 Evaluation（testbed 组装的 Task Agents 在真模型上作答），harbor 在 Docker 里用任务的 verifier 判分，backend/testbed/.runs/TestE2ETaskBoard/20261225-144137'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
+const entryRun = '2026-12-26 #53 PR 2 功能测试：Semantic Agents 按 Runtime 的操作编码交变更请求，经语义空间里 Knowledge Runtime 的入口实例提交，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-003721'
+const entryStallRun = '2026-12-26 #53 PR 2 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-004952'
+const entryEvidenceRun = '2026-12-26 #53 PR 2 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerSourceChange/20261226-015848，补上记证据的要求后重跑 backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-023246'
+const entryLoopRun = '2026-12-26 #53 PR 2 第 3 轮评审后的功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-034149'
+const entryDownRun = '2026-12-26 #53 PR 2 第 5 轮评审后的功能测试，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-041252'
 const krRoundsRun = '2026-12-20 #8 功能测试：3 轮预算，backend/testbed/.runs/TestE2EKnowledgeRunnerOutOfRounds/20261220-195706'
 export const sediment = {
   39: {
-    space: 'testbed 的语义空间：事件驱动的总线（路由由总线完成；Knowledge Runner 的替身把候选节点发布到 nodes.new；成员是同一种语义 Agent，提示词是协议加全部任务契约，按事件写明的契约做分类、归并、关联、抽象、复核并按订阅的事件接力，结果按契约校验；变更请求交给 Knowledge Runtime 的替身。两个替身都不调用模型）',
+    space: 'testbed 组装的语义空间，由正式的 agents/semanticagents 运行：事件驱动的总线（Knowledge Runner 的入口把每层的对象按任务发布到话题；成员是同一种语义 Agent，提示词是协议加全部任务契约，按事件写明的契约做分类、归并、关联、抽象、复核并按订阅的事件接力；变更请求用 Runtime 的操作编码发布到 changes，Knowledge Runtime 的入口实例按契约检查后提交，被拒的经 receipts.<成员> 回给提交者。两个入口都不调用模型）。成员经 semview 直接读 Knowledge Runtime 的数据库',
     prompts: [['semantic/protocol.md', 'revised'], ['semantic/tasks/classify.md', 'revised'], ['semantic/tasks/consolidate.md', 'revised'],
-      ['semantic/tasks/relate.md', 'revised'], ['semantic/tasks/abstract.md', 'revised'], ['semantic/tasks/verify.md', 'pending']],
+      ['semantic/tasks/relate.md', 'revised'], ['semantic/tasks/abstract.md', 'revised'], ['semantic/tasks/verify.md', 'revised']],
     lessons: [
+      ['拒绝要回到提交者，而总线上发布者听不到订阅者的回复：Knowledge Runtime 在空间里的入口实例把被拒的请求和原因发布到提交者自己订阅的回执话题（receipts.<成员>），把它唤醒去改；全部生效时不回，不多占轮次。正式格式第一次真跑时入口回执 26 次，成员据此改好重交。', entryRun],
+      ['一次发布里 JSON 写坏了，整批请求都不生效，后面引用它们的请求也跟着失败：分类成员建语义域的那批因为 JSON 写坏全被拒，之后把候选做成节点的请求都因为「没有这个语义域」被拒。提示词要事先说清这个后果，让成员发布前核对。', entryRun],
+      ['只带提议、没有操作的请求原先被拒成「需要幂等键和操作」，成员看不懂：提议跟着引出它的变更走，没做成节点的候选下一层本来就会再交，所以不支持只提议，但拒绝原因要直接说清。回执也不能把请求的整段理由抄回去（模型的理由动辄几百字），只引开头认出是哪个请求即可。', entryRun],
+      ['去掉一步到位的便利操作后，成员就不做那件事了：旧词汇里有一个 evidence 操作替成员记证据并关联，换成 Runtime 的 record evidence 加 link evidence 两步之后，三层里一条证据都没记，来源变化时也就找不出要复核的对象。提示词改为做成节点时在同一个请求里记下并关联证据后，主测试记了 18 条，来源变化影响到的 19 个对象全部复核完。', entryEvidenceRun],
+      ['给成员看的标识不要自己拼接再让它拆：证据字段显示成「数据源.字段」，可数据源名本身带点（payments-readme.md、acquirer_countries.csv），成员从第一个点拆开，记证据被拒。改为原样给出 {Source, Name}。', entryEvidenceRun],
+      ['成员每一轮都失败时，运行照样以 Completed 结束：模型服务不认模型名（unrecognized_model），两层里分类、归并成员的四轮全部失败，总线因此安静下来，Knowledge Runner 当作这一层做完了，0 个变更、0 个请求，结束状态却是 completed。成员的失败要算进 Runner 的判断（比如一层里成员全都失败就按失败退出），不能和「没有可做的」混为一谈。', entryDownRun],
+      ['一轮里同一个工具、同样的参数可以无限重复：抽象成员一轮里以完全相同的参数调了 175 次 semantic_rules，每次都是「没有适用的人工规则」，这一轮就用了 2758 万 token，靠运行的 token 预算才停下。它还按提示词里「发布前核对一遍」去用 PowerShell 校验 JSON，提示词已改为自己检查、不借工具。harness 要能发现一轮里的重复调用并结束这一轮（和空闲超时一起另起任务）。', entryLoopRun],
+      ['一轮里模型不再输出时没有任何超时：抽象成员拿到三次查询结果后，模型 53 分钟没有再回任何东西，直到整次运行的时间预算用完被取消，这一层什么都没留下。harness 需要空闲超时，把停住的一轮按可重试的失败结束（另起任务）。', entryStallRun],
       ['引用对象要写 ID，被拒后要有人重提：#39 的首次构建里，classifier 定义概念时把关系类型写成名字 supports（ID 是 RT-supports），被拒后整个 Semantic Run 再没有人提出概念，结束时没有生效的概念和索引，首次构建失败；Task Agents 重试后的新一次运行才建成。拒绝结果要回到提交者，并说清该怎么改。', taskAgentsRun1],
       ['语义 Agent 空间用总线时必须事件驱动：发布者不决定谁来处理，成员的产出本身就是触发下一步的事件，入口只注入事件、在没有新事件时收尾。让入口按任务判断发到哪个话题、收集结果再汇总，就退化成了主控。', '2026-12-20 评审 testbed 语义空间的第一版设计'],
       ['由一个 agent 决定派给谁，容易过度派发：第一版里任务只要求分类和归并，入口却把分类、归并、关联、抽象四个话题全发了，四个成员都跑了一遍。', '2026-12-20 真模型运行（第一版），backend/testbed/.runs/TestE2ESemanticSpace/20261220-123212'],
@@ -537,7 +550,7 @@ export const sediment = {
     ],
   },
   9: {
-    space: 'testbed 的 Knowledge Runtime 替身（knowledge.go）：内存里的语义层，校验成员的变更请求，一批生效为一个版本，告诉 Knowledge Runner 实际生效的变更、影响、Index 信号和提议，并把语义层写成快照供成员读取',
+    space: '正式的 runtime.Runtime（SQLite）：成员的变更请求经语义空间里的入口提交，Knowledge Runner 读它的 Version、Outcome；testbed 只剩一层薄的帮手（knowledge.go：写入测试用的 Work、以人的身份改数据源、设规则、纠正概念）',
     prompts: [],
     lessons: [
       ['每层的结果改由正式的 Knowledge Runtime 从变更日志和同一版本的语义层推出后，真实运行照样收敛：4 层；第 1 层 8 个新概念各自要求给每个未分类节点分类，按「一个对象加一种任务」合并后 50 项影响成了 27 项，每项带着 8 个原因；第 4 层要求组织的 19 项都组织过、输入没变，Runner 停下，留下 3 个要 Worker 补数据的未解决事项。', krOutcomeRun],
