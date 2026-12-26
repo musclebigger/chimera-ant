@@ -29,6 +29,13 @@ func positive(value string) (int, error) {
 	return n, nil
 }
 
+// spaceKinds are the instances the space an assembly runs as provides
+// itself, calling no model: Knowledge Runner's entry and Knowledge Runtime's
+// intake of Semantic Agents (agents/semanticagents). An assembly holding
+// them runs only as that space, within an Evaluation, which gives it the
+// Knowledge Runner and the Knowledge Runtime they stand for.
+var spaceKinds = []string{"knowledge-runner", "knowledge-runtime"}
+
 // builtinKinds are the agent types backed by the harness adapters.
 func builtinKinds() map[string]kind {
 	return map[string]kind{

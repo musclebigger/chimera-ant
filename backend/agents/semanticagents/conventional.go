@@ -1,0 +1,290 @@
+package semanticagents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"factory"
+	krunner "knowledge/runner"
+	"knowledge/runtime"
+	"knowledge/semantic"
+)
+
+// The topics of a space laid out by convention (see Conventional).
+const (
+	TopicNew      = "nodes.new" // the entry's: items with no task, new candidates first
+	TopicTasks    = "tasks."    // the entry's, tasks.<task>: items to do the task on, for the member given it
+	TopicChanges  = "changes"   // the members': change requests, for the intake
+	TopicReceipts = "receipts." // the intake's, receipts.<member>: what of the member's change requests was rejected
+)
+
+// Conventional returns the space of Semantic Agents assembly a lays out by
+// convention, over the Knowledge Runtime rt: a bus whose entry is Knowledge
+// Runner's instance and intake Knowledge Runtime's, both of which the space
+// registers itself. The entry publishes items with no task to TopicNew and
+// those of a task to TopicTasks+<task>, each task one of TaskContracts; a
+// member subscribing to TopicTasks+<task> is given that task, one alone; the
+// members publish their change requests to TopicChanges, which the intake
+// subscribes to, and hear what was rejected on TopicReceipts+<member>. Each
+// layer's items are written to the members as rt has them.
+func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime) (*Space, error) {
+	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
+		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
+	var bad []error
+	for name, topic := range a.Topics {
+		task, ofTask := strings.CutPrefix(name, TopicTasks)
+		switch {
+		case ofTask:
+			if _, ok := TaskContracts[task]; !ok {
+				bad = append(bad, fmt.Errorf("topic %q is of no task with a contract", name))
+				continue
+			}
+			if slices.Contains(topic.Publishers, entry) {
+				s.Topics[task] = name
+			}
+			for _, m := range topic.Subscribers {
+				if given, ok := s.Tasks[m]; ok {
+					bad = append(bad, fmt.Errorf("%s subscribes to the topics of two tasks, %s and %s", m, given, task))
+				}
+				s.Tasks[m] = task
+			}
+		case name == TopicNew && slices.Contains(topic.Publishers, entry):
+			s.Topics[""] = name
+		}
+		if m, ok := strings.CutPrefix(name, TopicReceipts); ok {
+			s.Receipts[m] = name
+		}
+	}
+	if _, ok := s.Topics[""]; !ok {
+		bad = append(bad, fmt.Errorf("the entry %s publishes to no topic %q", entry, TopicNew))
+	}
+	if t, ok := a.Topics[TopicChanges]; !ok || !slices.Contains(t.Subscribers, intake) {
+		bad = append(bad, fmt.Errorf("the intake %s subscribes to no topic %q", intake, TopicChanges))
+	}
+	if err := errors.Join(bad...); err != nil {
+		return nil, fmt.Errorf("semanticagents: the space is not laid out by convention: %w", err)
+	}
+	return s, nil
+}
+
+// render writes the items of a layer published to a topic, as rt has them
+// at its latest version: each object once, with what it is and why it is to
+// be organized.
+func render(rt *runtime.Runtime) func(topic string, items []krunner.Item, whole bool) string {
+	return func(topic string, items []krunner.Item, whole bool) string {
+		var b strings.Builder
+		if task, ok := strings.CutPrefix(topic, TopicTasks); ok {
+			fmt.Fprintf(&b, "按「%s」任务契约做（见系统提示里的任务契约）。", task)
+		}
+		err := rt.View(context.Background(), func(r runtime.Reader) error {
+			v, err := r.Version()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "语义版本 %d。", v)
+			if whole {
+				b.WriteString("这一层要整体检查整个语义层：用 semantic_overview 看全貌。\n")
+			}
+			if len(items) == 0 {
+				return nil
+			}
+			b.WriteString("这一层要组织的对象：\n")
+			l := layer{r: r}
+			var order []krunner.ObjectID
+			causes := map[krunner.ObjectID][]string{}
+			for _, it := range items {
+				if _, ok := causes[it.Object]; !ok {
+					order = append(order, it.Object)
+				}
+				for _, c := range it.Causes {
+					why, err := l.why(it, c)
+					if err != nil {
+						return err
+					}
+					if !slices.Contains(causes[it.Object], why) {
+						causes[it.Object] = append(causes[it.Object], why)
+					}
+				}
+			}
+			for _, id := range order {
+				what, err := l.what(id)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(&b, "\n- %s：%s\n  原因：%s\n", id, what, strings.Join(causes[id], "；"))
+			}
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintf(&b, "\n（读语义层出错：%v）\n", err)
+		}
+		// What the agents and the Workers wrote is told as text: none of it
+		// may read as a tag of the bus, or as an event.
+		return strings.ReplaceAll(b.String(), "<", "＜")
+	}
+}
+
+// layer reads what a layer's items are, and why, from Knowledge Runtime.
+type layer struct {
+	r       runtime.Reader
+	changes map[string]runtime.Change // by cause, read once asked for
+}
+
+// what says what an object of the layer is.
+func (l *layer) what(id krunner.ObjectID) (string, error) {
+	notFound := func(err error) bool { return runtime.IsNotFound(err) }
+	if src, ok := runtime.CandidateSource(id); ok {
+		w, err := l.r.Work(src.Work)
+		if err != nil && !notFound(err) {
+			return "", err
+		}
+		if w != nil {
+			for _, c := range w.Candidates {
+				if c.ID == src.Candidate {
+					var fs []string
+					for _, f := range c.Fields {
+						data, _ := json.Marshal(semantic.Field{Source: f.Source, Name: f.Name}) // strings marshal
+						fs = append(fs, string(data))
+					}
+					return fmt.Sprintf("候选节点 [%s，%s] %s（证据字段：%s）", c.Kind, w.Worker, c.Statement, strings.Join(fs, "；")), nil
+				}
+			}
+		}
+	}
+	if n, err := l.r.Node(string(id)); err == nil {
+		where := "未归类"
+		if n.Concept != "" {
+			where = "归在 " + n.Concept
+		}
+		return fmt.Sprintf("节点 [%s，%s，%s，%s] %s", n.Kind, n.Domain, n.State, where, n.Statement), nil
+	} else if !notFound(err) {
+		return "", err
+	}
+	if c, err := l.r.Concept(string(id)); err == nil {
+		return "概念 " + c.Name + "：" + c.Definition, nil
+	} else if !notFound(err) {
+		return "", err
+	}
+	if rel, err := l.r.Relation(string(id)); err == nil {
+		return fmt.Sprintf("关系 %s %s %s", rel.From, rel.Type, rel.To), nil
+	} else if !notFound(err) {
+		return "", err
+	}
+	if x, err := l.r.Index(string(id)); err == nil {
+		return "索引：" + x.Scope, nil
+	} else if !notFound(err) {
+		return "", err
+	}
+	if d, err := l.r.Domain(string(id)); err == nil {
+		return "语义域 " + d.Name + "：" + d.Description, nil
+	} else if !notFound(err) {
+		return "", err
+	}
+	return "（语义层里没有这个对象）", nil
+}
+
+// why says why an item is to be organized, for one of its causes.
+func (l *layer) why(it krunner.Item, cause string) (string, error) {
+	task := map[string]string{"classify": "分类", "consolidate": "归并", "relate": "关联", "abstract": "抽象", "verify": "复核"}[it.Task]
+	if task != "" {
+		task = "，要" + task
+	}
+	kind, ref, _ := strings.Cut(cause, ":")
+	switch kind {
+	case "new":
+		return "新的候选节点" + task, nil
+	case "proposal":
+		reqs, err := l.r.Requests(runtime.RequestFilter{ID: ref})
+		if err != nil {
+			return "", err
+		}
+		for _, req := range reqs {
+			for _, p := range req.Proposals {
+				if p.Object == string(it.Object) && p.Task == it.Task {
+					return fmt.Sprintf("%s 提议%s：%s", req.Caller.Name, task, p.Reason), nil
+				}
+			}
+		}
+	case "unresolved":
+		u, err := l.r.Unresolved(ref)
+		if err != nil && !runtime.IsNotFound(err) {
+			return "", err
+		}
+		if u != nil {
+			return fmt.Sprintf("未解决事项 %s（%s，索引 %s）：%s%s", u.ID, u.Kind, u.Index, u.Note, task), nil
+		}
+	case "signal":
+		switch state, _, _ := strings.Cut(ref, ":"); state {
+		case "unclassified":
+			return "语义层状态：有节点在概念生效后仍未归类" + task, nil
+		case "cross-concept":
+			return "语义层状态：出现了跨概念的关系" + task, nil
+		case "unindexed":
+			return "语义层状态：本域有节点还没有任何索引组织" + task, nil
+		case "unorganized":
+			return "这次运行交给你们的候选还没有做成节点" + task, nil
+		}
+	case "change":
+		c, ok, err := l.change(cause)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			reqs, err := l.r.Requests(runtime.RequestFilter{ID: c.Request})
+			if err != nil {
+				return "", err
+			}
+			by := ""
+			if len(reqs) == 1 {
+				by = reqs[0].Caller.Name + " 提交的"
+			}
+			if it.Task == "verify" {
+				if why, ok, err := l.recheck(it.Object); err != nil || ok {
+					return why + task, err
+				}
+			}
+			return fmt.Sprintf("%s变更 %s（%s %s.%s）影响到它%s", by, cause, c.Object, c.Kind, c.Type, task), nil
+		}
+	}
+	return cause + task, nil
+}
+
+// change returns the change cause names.
+func (l *layer) change(cause string) (runtime.Change, bool, error) {
+	if l.changes == nil {
+		all, err := l.r.Changes(runtime.ChangeFilter{})
+		if err != nil {
+			return runtime.Change{}, false, err
+		}
+		l.changes = map[string]runtime.Change{}
+		for _, c := range all {
+			l.changes["change:"+strconv.FormatInt(c.ID, 10)] = c
+		}
+	}
+	c, ok := l.changes[cause]
+	return c, ok, nil
+}
+
+// recheck says what an open recheck of object says, if there is one.
+func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
+	open, err := l.r.OpenRechecks()
+	if err != nil {
+		return "", false, err
+	}
+	for _, r := range open {
+		if r.Object != string(object) {
+			continue
+		}
+		var paths []string
+		for _, p := range r.Paths {
+			paths = append(paths, strings.Join(p, " → "))
+		}
+		return fmt.Sprintf("来源变化影响到它（%s；依赖路径 %s）", strings.Join(r.Causes, "；"), strings.Join(paths, "；")), true, nil
+	}
+	return "", false, nil
+}

@@ -6,7 +6,7 @@
 // tools of that name over MCP on its stdio instead, for the agents it runs:
 // kcp-tools, the Knowledge Control Plane assistant's; taskpack-tools, a
 // task's external test task package; knowledge-tools, the semantic layer Task
-// Agents ask of.
+// Agents ask of; semantic-tools, the semantic layer Semantic Agents read.
 package main
 
 import (
@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"entry/taskpack"
+	"semanticagents"
 	"taskagents"
 
 	"knowledge/runtime"
@@ -37,6 +38,7 @@ var toolServers = map[string]func(args []string) error{
 	"kcp-tools":       func(args []string) error { return serveTools(args, os.Stdin, os.Stdout) },
 	"taskpack-tools":  func(args []string) error { return serveTaskPack(args, os.Stdin, os.Stdout) },
 	"knowledge-tools": func(args []string) error { return serveKnowledge(args, os.Stdin, os.Stdout) },
+	"semantic-tools":  func(args []string) error { return serveLayer(args, os.Stdin, os.Stdout) },
 }
 
 func main() {
@@ -169,4 +171,30 @@ func serveKnowledge(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	defer rt.Close()
 	k := taskagents.Knowledge{Runtime: rt, Version: runtime.Version(*version), MaxAsks: *maxAsks, Usage: *usage, Reads: *reads}
 	return taskagents.ServeKnowledge(context.Background(), k, in, out)
+}
+
+// serveLayer serves Semantic Agents the semantic layer to read over MCP,
+// reading in and answering on out: that of the knowledge database args name
+// with -knowledge, opened to read alone, each tool reading its latest
+// version, and the ontology package in the file -inherited names, which the
+// run drafts its ontology from, if there is one. A member of Semantic Agents
+// starts it on its stdio, as the service's own executable, with
+// "semantic-tools" first.
+func serveLayer(args []string, in io.ReadCloser, out io.WriteCloser) error {
+	fs := flag.NewFlagSet("semantic-tools", flag.ContinueOnError)
+	knowledge := fs.String("knowledge", "", "the knowledge database")
+	inherited := fs.String("inherited", "", "the file of the ontology package the run drafts from, if there is one")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *knowledge == "" || *inherited == "" {
+		return errors.New("semantic-tools: -knowledge names the knowledge database, -inherited the file of the ontology package the run drafts from")
+	}
+	store, err := knowledgesql.OpenReadOnly(*knowledge)
+	if err != nil {
+		return err
+	}
+	rt := runtime.New(store)
+	defer rt.Close()
+	return semanticagents.ServeLayer(context.Background(), rt, *inherited, in, out)
 }
