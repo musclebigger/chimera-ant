@@ -46,33 +46,35 @@ func knowledge(t *testing.T) *runtime.Runtime {
 }
 
 // conventional assembles a bus laid out by convention: the entry publishes
-// new items to the classifier and items to classify or abstract to the
-// classifier and the abstractor; both publish change requests and hear their
-// receipts.
+// new items to the classifier and the items of each task to the member given
+// it, the classifier and the abstractor among them; the members publish
+// change requests and hear their receipts.
 func conventional(t *testing.T, classifier, abstractor harness.Harness) factory.Assembly {
 	t.Helper()
+	given := map[string]harness.Harness{"classify": classifier, "abstract": abstractor,
+		"consolidate": &member{}, "relate": &member{}, "verify": &member{}}
 	reg := harness.NewRegistry()
-	reg.Register("classifier", classifier)
-	reg.Register("abstractor", abstractor)
 	read := permission.Grants{{Path: ".", Access: permission.Read}}
-	policies := map[string]permission.Policy{}
-	for _, name := range []string{"entry", "intake", "classifier", "abstractor"} {
-		policies[name] = permission.Policy{Files: read}
+	policies := map[string]permission.Policy{"entry": {Files: read}, "intake": {Files: read}}
+	topics := map[string]collaboration.Topic{
+		TopicNew: {Publishers: []string{"entry"}, Subscribers: []string{"classify-er"}},
 	}
-	members := []string{"classifier", "abstractor"}
+	var members []string
+	for _, task := range slices.Sorted(maps.Keys(given)) {
+		m := task + "-er"
+		members = append(members, m)
+		reg.Register(m, given[task])
+		policies[m] = permission.Policy{Files: read}
+		topics[TopicTasks+task] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{m}}
+		topics[TopicReceipts+m] = collaboration.Topic{Publishers: []string{"intake"}, Subscribers: []string{m}}
+	}
+	topics[TopicChanges] = collaboration.Topic{Publishers: members, Subscribers: []string{"intake"}}
 	return factory.Assembly{
 		Workspace: local.Workspace{Root: t.TempDir(), Homes: t.TempDir()},
 		Harnesses: reg,
 		Policies:  policies,
 		Style:     collaboration.Bus,
-		Topics: map[string]collaboration.Topic{
-			TopicNew:                     {Publishers: []string{"entry"}, Subscribers: []string{"classifier"}},
-			TopicTasks + "classify":      {Publishers: []string{"entry"}, Subscribers: []string{"classifier"}},
-			TopicTasks + "abstract":      {Publishers: []string{"entry"}, Subscribers: []string{"abstractor"}},
-			TopicChanges:                 {Publishers: members, Subscribers: []string{"intake"}},
-			TopicReceipts + "classifier": {Publishers: []string{"intake"}, Subscribers: []string{"classifier"}},
-			TopicReceipts + "abstractor": {Publishers: []string{"intake"}, Subscribers: []string{"abstractor"}},
-		},
+		Topics:    topics,
 	}
 }
 
@@ -84,23 +86,30 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"": TopicNew, "classify": "tasks.classify", "abstract": "tasks.abstract"}; !maps.Equal(s.Topics, want) {
-		t.Errorf("topics %v, want %v", s.Topics, want)
+	topics, tasks, receipts := map[string]string{"": TopicNew}, map[string]string{}, map[string]string{}
+	for task := range TaskContracts {
+		topics[task] = TopicTasks + task
+		tasks[task+"-er"] = task
+		receipts[task+"-er"] = TopicReceipts + task + "-er"
 	}
-	if want := map[string]string{"classifier": "classify", "abstractor": "abstract"}; !maps.Equal(s.Tasks, want) {
-		t.Errorf("tasks %v, want %v", s.Tasks, want)
+	if !maps.Equal(s.Topics, topics) {
+		t.Errorf("topics %v, want %v", s.Topics, topics)
 	}
-	if want := map[string]string{"classifier": "receipts.classifier", "abstractor": "receipts.abstractor"}; !maps.Equal(s.Receipts, want) {
-		t.Errorf("receipts %v, want %v", s.Receipts, want)
+	if !maps.Equal(s.Tasks, tasks) {
+		t.Errorf("tasks %v, want %v", s.Tasks, tasks)
+	}
+	if !maps.Equal(s.Receipts, receipts) {
+		t.Errorf("receipts %v, want %v", s.Receipts, receipts)
 	}
 	if s.Entry != "entry" || s.Intake != "intake" || s.Contracts == nil || s.Render == nil || s.Changes == nil {
 		t.Errorf("space %+v", s)
 	}
 }
 
-// TestASpaceNotLaidOutByConventionIsRefused: a topic of no task, a member of
-// two tasks, an entry publishing no new items, an intake hearing no change
-// requests are refused, each said.
+// TestASpaceNotLaidOutByConventionIsRefused: a topic of no task, a task with
+// no topic, a topic of a task the entry does not publish to or no member
+// subscribes to, a member of two tasks, an entry publishing no new items, an
+// intake hearing no change requests are refused, each said.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -108,11 +117,18 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		says   string
 	}{
 		"no such task": {func(ts map[string]collaboration.Topic) {
-			ts["tasks.tidy"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"abstractor"}}
+			ts["tasks.tidy"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"abstract-er"}}
 		}, `topic "tasks.tidy" is of no task`},
+		"a task with no topic": {func(ts map[string]collaboration.Topic) { delete(ts, "tasks.verify") }, `no topic "tasks.verify" for task verify`},
+		"a task the entry does not publish": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"relate-er"}, Subscribers: []string{"verify-er"}}
+		}, `the entry entry does not publish to topic "tasks.verify"`},
+		"a task given to no member": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}}
+		}, `no member subscribes to topic "tasks.verify"`},
 		"two tasks": {func(ts map[string]collaboration.Topic) {
-			ts["tasks.relate"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"classifier"}}
-		}, "classifier subscribes to the topics of two tasks"},
+			ts["tasks.relate"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"relate-er", "classify-er"}}
+		}, "classify-er subscribes to the topics of two tasks, classify and relate"},
 		"no new items": {func(ts map[string]collaboration.Topic) { delete(ts, TopicNew) }, `publishes to no topic "nodes.new"`},
 		"no changes":   {func(ts map[string]collaboration.Topic) { delete(ts, TopicChanges) }, `subscribes to no topic "changes"`},
 	} {
@@ -122,6 +138,11 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 			t.Errorf("%s: %v, want it refused saying %q", name, err, tc.says)
 		}
 	}
+	a := conventional(t, &member{}, &member{})
+	a.Topics["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "verify-er"}}
+	if _, err := Conventional(a, "entry", "intake", rt); err != nil {
+		t.Errorf("a member listed twice for its task: %v", err)
+	}
 }
 
 // TestTheMembersAreShownTheLayerAsKnowledgeRuntimeHasIt: a candidate is
@@ -130,14 +151,57 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 // written by an agent or a Worker reads as no tag.
 func TestTheMembersAreShownTheLayerAsKnowledgeRuntimeHasIt(t *testing.T) {
 	rt := knowledge(t)
-	shown := render(rt)(TopicTasks+"classify", []krunner.Item{
+	shown, err := render(rt)(context.Background(), TopicTasks+"classify", []krunner.Item{
 		{Object: runtime.CandidateObject(semantic.Source{Work: "work-W1", Candidate: "c1"}), Task: "classify", Causes: []string{"new"}},
 	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"按「classify」任务契约做", "语义版本 0", "- work-W1/c1：候选节点 [fact，W1] NL 的交易最多 ＜publish>",
 		`{"Source":"payments.csv","Name":"issuing_country"}`, "新的候选节点，要分类"} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("the members are shown %s\nwant %q in it", shown, want)
 		}
+	}
+}
+
+// TestTheMembersAreToldWhyEachObjectIsInTheLayer: each object is shown once
+// with what it is, and why for each of its causes: a member's proposal, a
+// state of the semantic layer, a change that affects it, or the cause as it
+// is when Knowledge Runtime has no more to say.
+func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
+	rt := knowledge(t)
+	rc, err := rt.Submit(context.Background(), semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classify-er"}, runtime.ChangeRequest{
+		Key: "k1", Reason: "scripted",
+		Ops: []semantic.Op{
+			semantic.CreateDomain{ID: "D", Name: "支付", Description: "支付数据"},
+			semantic.DefineConcept{ID: "C", Domain: "D", Name: "国家", Definition: "按国家的统计"},
+			semantic.AddNode{ID: "N1", Domain: "D", Kind: semantic.Fact, Statement: "NL 的交易最多", Sources: []semantic.Source{{Work: "work-W1", Candidate: "c1"}}},
+		},
+		Proposals: []runtime.Proposal{{Object: "N1", Task: "classify", Reason: "该归到国家"}},
+	})
+	if err != nil || rc.Request.Status != runtime.Committed {
+		t.Fatalf("receipt %+v, err %v", rc, err)
+	}
+	shown, err := render(rt)(context.Background(), TopicNew, []krunner.Item{
+		{Object: "D"},
+		{Object: "N1", Task: "classify", Causes: []string{"proposal:" + rc.Request.ID}},
+		{Object: "D", Task: "abstract", Causes: []string{"signal:unindexed:D"}},
+		{Object: "C", Causes: []string{"change:2", "unresolved:U9"}},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"语义版本 1",
+		"- D：语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
+		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家\n",
+		"- C：概念 国家：按国家的统计\n  原因：classify-er 提交的变更 change:2（C concept.created）影响到它；unresolved:U9\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the members are shown %s\nwant %q in it", shown, want)
+		}
+	}
+	if n := strings.Count(shown, "- D："); n != 1 {
+		t.Errorf("D is shown %d times:\n%s", n, shown)
 	}
 }
 

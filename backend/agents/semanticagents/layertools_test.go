@@ -27,8 +27,10 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	rt := runtime.New(store)
 	defer rt.Close()
 	worker := semantic.Caller{Role: semantic.RoleWorker, Name: "W1"}
-	must(t, rt.WriteWork(ctx, worker, "work-W1", "task-W1", []production.Candidate{{ID: "N-01", Kind: semantic.Fact, Statement: "NL 的交易最多",
-		Fields: []production.Field{{Source: "payments", Type: semantic.Database, Name: "issuing_country", Version: "v1"}}}},
+	field := production.Field{Source: "payments", Type: semantic.Database, Name: "issuing_country", Version: "v1"}
+	must(t, rt.WriteWork(ctx, worker, "work-W1", "task-W1", []production.Candidate{
+		{ID: "N-01", Kind: semantic.Fact, Statement: "NL 的交易最多", Fields: []production.Field{field}},
+		{ID: "N-02", Kind: semantic.Fact, Statement: "NL 的欺诈也最多", Fields: []production.Field{field}}},
 		production.Acceptance{Task: "task-W1", Worker: "W1", By: "task-lead"}))
 	_, err = rt.Submit(ctx, semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, runtime.ChangeRequest{
 		Key: "k1", Base: runtime.InitialVersion, Ops: []semantic.Op{
@@ -39,7 +41,12 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 			semantic.CreateIndex{ID: "X", Domain: "D", Scope: "交易量"},
 			semantic.SetIndexNodes{Index: "X", Nodes: []string{"N-01"}},
 			semantic.RaiseUnresolved{ID: "U-1", Index: "X", Kind: semantic.WeakEvidence,
-				Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N-01"}}, Note: "只看了一个月"}}})
+				Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N-01"}}, Note: "只看了一个月"},
+			semantic.AddNode{ID: "N-02", Domain: "D", Kind: semantic.Fact, Statement: "NL 的欺诈也最多", Sources: []semantic.Source{{Work: "work-W1", Candidate: "N-02"}}},
+			semantic.DefineRelationType{ID: "RT-with", Name: "相伴", Definition: "一起出现"},
+			semantic.Relate{ID: "R-1", Type: "RT-with", From: "N-01", To: "N-02"},
+			semantic.RecordEvidence{ID: "E-1", Source: semantic.Source{Work: "work-W1", Candidate: "N-02"}, Field: semantic.Field{Source: "payments", Name: "issuing_country"}, Quote: "NL"},
+			semantic.LinkEvidence{ID: "L-1", Evidence: "E-1", Relation: "R-1", Stance: semantic.Supports}}})
 	must(t, err)
 	_, err = rt.Correct(ctx, semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"},
 		runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "R-1"}},
@@ -61,9 +68,10 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 			t.Errorf("the overview has no %q:\n%s", want, overview)
 		}
 	}
-	got, err := v.get(ctx, []string{"N-01", "work-W1/N-01", "nothing"})
+	got, err := v.get(ctx, []string{"N-01", "R-1", "work-W1/N-01", "nothing"})
 	must(t, err)
-	for _, want := range []string{`"Concept": "C-count"`, `"Work": "work-W1"`, `"Name": "issuing_country"`, "nothing：没有这个对象"} {
+	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports",
+		`"Work": "work-W1"`, `"Name": "issuing_country"`, "nothing：没有这个对象"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("got no %q:\n%s", want, got)
 		}

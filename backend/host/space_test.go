@@ -29,8 +29,8 @@ func semanticSpec() spec {
 }
 
 // TestSpaceInstancesStandForTheirSpace: Knowledge Runner's entry and
-// Knowledge Runtime's intake call no model, are of a bus alone, one each at
-// most, the former its entry.
+// Knowledge Runtime's intake call no model and take no policy, are of a bus
+// alone, one each at most, neither without the other, the former its entry.
 func TestSpaceInstancesStandForTheirSpace(t *testing.T) {
 	creds := map[string]credential{"local": {}}
 	if p := problems(semanticSpec(), testKinds, creds, nil); len(p) > 0 {
@@ -43,6 +43,21 @@ func TestSpaceInstancesStandForTheirSpace(t *testing.T) {
 		"a model": {func(s *spec) {
 			s.Harnesses["runner"] = harnessSpec{Kind: "knowledge-runner", Credential: "local", Model: "m"}
 		}, "harnesses.runner: a knowledge-runner calls no model"},
+		"options": {func(s *spec) {
+			s.Harnesses["intake"] = harnessSpec{Kind: "knowledge-runtime", Options: map[string]string{"effort": "high"}}
+		}, "harnesses.intake: a knowledge-runtime calls no model"},
+		"a prompt": {func(s *spec) {
+			s.Harnesses["intake"] = harnessSpec{Kind: "knowledge-runtime", Prompt: []string{"roles/editor"}}
+		}, "harnesses.intake: a knowledge-runtime calls no model"},
+		"a policy": {func(s *spec) {
+			s.Harnesses["runner"] = harnessSpec{Kind: "knowledge-runner", Policy: policySpec{Files: []grantSpec{{Path: "../x", Access: "x"}}}}
+		}, "harnesses.runner: a knowledge-runner calls no model: it takes no credential, model, options, prompt or policy"},
+		"no runner": {func(s *spec) {
+			delete(s.Harnesses, "runner")
+			s.Harnesses["entry"] = harnessSpec{Kind: "editor", Credential: "local", Model: "m"}
+			s.Collaboration.Entry = "entry"
+			s.Collaboration.Topics["nodes.new"] = topicSpec{Publishers: []string{"entry"}, Subscribers: []string{"member"}}
+		}, "harnesses: a knowledge-runtime is of a space with all of knowledge-runner, knowledge-runtime"},
 		"two intakes": {func(s *spec) {
 			s.Harnesses["intake2"] = harnessSpec{Kind: "knowledge-runtime"}
 			s.Collaboration.Topics["changes"] = topicSpec{Publishers: []string{"member"}, Subscribers: []string{"intake", "intake2"}}
@@ -73,7 +88,8 @@ func TestAnAssemblyOfASpaceIsNotTestRun(t *testing.T) {
 
 // TestTheServiceServesSemanticAgentsTheSemanticLayer: started as
 // semantic-tools, the service serves the latest semantic layer of a
-// knowledge database over MCP; it serves nothing without each of its flags.
+// knowledge database over MCP; it serves nothing without each of its flags,
+// nor with -inherited in no directory.
 func TestTheServiceServesSemanticAgentsTheSemanticLayer(t *testing.T) {
 	db, _ := knowledgeBase(t)
 	args := []string{"-knowledge", db, "-inherited", filepath.Join(t.TempDir(), "inherited.json")}
@@ -109,5 +125,9 @@ func TestTheServiceServesSemanticAgentsTheSemanticLayer(t *testing.T) {
 		if err := serveLayer(without, io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {
 			t.Errorf("served without %s", args[i])
 		}
+	}
+	nowhere := []string{"-knowledge", db, "-inherited", filepath.Join(t.TempDir(), "no-such-dir", "inherited.json")}
+	if err := serveLayer(nowhere, io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {
+		t.Error("served with -inherited in no directory")
 	}
 }

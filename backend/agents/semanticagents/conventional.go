@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,41 +28,50 @@ const (
 // convention, over the Knowledge Runtime rt: a bus whose entry is Knowledge
 // Runner's instance and intake Knowledge Runtime's, both of which the space
 // registers itself. The entry publishes items with no task to TopicNew and
-// those of a task to TopicTasks+<task>, each task one of TaskContracts; a
-// member subscribing to TopicTasks+<task> is given that task, one alone; the
-// members publish their change requests to TopicChanges, which the intake
-// subscribes to, and hear what was rejected on TopicReceipts+<member>. Each
-// layer's items are written to the members as rt has them.
+// those of a task to TopicTasks+<task>, a topic for each task of
+// TaskContracts; a member subscribing to TopicTasks+<task> is given that
+// task, one alone, and each task is given to a member; the members publish
+// their change requests to TopicChanges, which the intake subscribes to, and
+// hear what was rejected on TopicReceipts+<member>. Each layer's items are
+// written to the members as rt has them.
 func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime) (*Space, error) {
 	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
 		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
 	var bad []error
-	for name, topic := range a.Topics {
+	for _, name := range slices.Sorted(maps.Keys(a.Topics)) {
+		topic := a.Topics[name]
+		if m, ok := strings.CutPrefix(name, TopicReceipts); ok {
+			s.Receipts[m] = name
+		}
 		task, ofTask := strings.CutPrefix(name, TopicTasks)
+		_, contracted := TaskContracts[task]
 		switch {
-		case ofTask:
-			if _, ok := TaskContracts[task]; !ok {
-				bad = append(bad, fmt.Errorf("topic %q is of no task with a contract", name))
-				continue
-			}
-			if slices.Contains(topic.Publishers, entry) {
-				s.Topics[task] = name
-			}
+		case name == TopicNew && slices.Contains(topic.Publishers, entry):
+			s.Topics[""] = name
+		case !ofTask:
+		case !contracted:
+			bad = append(bad, fmt.Errorf("topic %q is of no task with a contract", name))
+		case !slices.Contains(topic.Publishers, entry):
+			bad = append(bad, fmt.Errorf("the entry %s does not publish to topic %q", entry, name))
+		case len(topic.Subscribers) == 0:
+			bad = append(bad, fmt.Errorf("no member subscribes to topic %q", name))
+		default:
+			s.Topics[task] = name
 			for _, m := range topic.Subscribers {
-				if given, ok := s.Tasks[m]; ok {
+				if given, ok := s.Tasks[m]; ok && given != task {
 					bad = append(bad, fmt.Errorf("%s subscribes to the topics of two tasks, %s and %s", m, given, task))
 				}
 				s.Tasks[m] = task
 			}
-		case name == TopicNew && slices.Contains(topic.Publishers, entry):
-			s.Topics[""] = name
-		}
-		if m, ok := strings.CutPrefix(name, TopicReceipts); ok {
-			s.Receipts[m] = name
 		}
 	}
 	if _, ok := s.Topics[""]; !ok {
 		bad = append(bad, fmt.Errorf("the entry %s publishes to no topic %q", entry, TopicNew))
+	}
+	for _, task := range slices.Sorted(maps.Keys(TaskContracts)) {
+		if _, ok := a.Topics[TopicTasks+task]; !ok {
+			bad = append(bad, fmt.Errorf("no topic %q for task %s", TopicTasks+task, task))
+		}
 	}
 	if t, ok := a.Topics[TopicChanges]; !ok || !slices.Contains(t.Subscribers, intake) {
 		bad = append(bad, fmt.Errorf("the intake %s subscribes to no topic %q", intake, TopicChanges))
@@ -75,13 +85,13 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 // render writes the items of a layer published to a topic, as rt has them
 // at its latest version: each object once, with what it is and why it is to
 // be organized.
-func render(rt *runtime.Runtime) func(topic string, items []krunner.Item, whole bool) string {
-	return func(topic string, items []krunner.Item, whole bool) string {
+func render(rt *runtime.Runtime) func(ctx context.Context, topic string, items []krunner.Item, whole bool) (string, error) {
+	return func(ctx context.Context, topic string, items []krunner.Item, whole bool) (string, error) {
 		var b strings.Builder
 		if task, ok := strings.CutPrefix(topic, TopicTasks); ok {
 			fmt.Fprintf(&b, "按「%s」任务契约做（见系统提示里的任务契约）。", task)
 		}
-		err := rt.View(context.Background(), func(r runtime.Reader) error {
+		err := rt.View(ctx, func(r runtime.Reader) error {
 			v, err := r.Version()
 			if err != nil {
 				return err
@@ -98,7 +108,7 @@ func render(rt *runtime.Runtime) func(topic string, items []krunner.Item, whole 
 			var order []krunner.ObjectID
 			causes := map[krunner.ObjectID][]string{}
 			for _, it := range items {
-				if _, ok := causes[it.Object]; !ok {
+				if !slices.Contains(order, it.Object) {
 					order = append(order, it.Object)
 				}
 				for _, c := range it.Causes {
@@ -121,18 +131,19 @@ func render(rt *runtime.Runtime) func(topic string, items []krunner.Item, whole 
 			return nil
 		})
 		if err != nil {
-			fmt.Fprintf(&b, "\n（读语义层出错：%v）\n", err)
+			return "", err
 		}
 		// What the agents and the Workers wrote is told as text: none of it
 		// may read as a tag of the bus, or as an event.
-		return strings.ReplaceAll(b.String(), "<", "＜")
+		return strings.ReplaceAll(b.String(), "<", "＜"), nil
 	}
 }
 
 // layer reads what a layer's items are, and why, from Knowledge Runtime.
 type layer struct {
-	r       runtime.Reader
-	changes map[string]runtime.Change // by cause, read once asked for
+	r        runtime.Reader
+	changes  map[string]runtime.Change // by cause, read once asked for
+	rechecks []*semantic.Recheck       // the open ones, read once asked for
 }
 
 // what says what an object of the layer is.
@@ -272,11 +283,14 @@ func (l *layer) change(cause string) (runtime.Change, bool, error) {
 
 // recheck says what an open recheck of object says, if there is one.
 func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
-	open, err := l.r.OpenRechecks()
-	if err != nil {
-		return "", false, err
+	if l.rechecks == nil {
+		open, err := l.r.OpenRechecks()
+		if err != nil {
+			return "", false, err
+		}
+		l.rechecks = append([]*semantic.Recheck{}, open...)
 	}
-	for _, r := range open {
+	for _, r := range l.rechecks {
 		if r.Object != string(object) {
 			continue
 		}

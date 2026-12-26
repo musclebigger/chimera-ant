@@ -102,9 +102,9 @@ func loadTestRuns(dir string) (*testRuns, error) {
 // input to the named instance, or to the collaboration's entry for none. The
 // run's collaboration has the run's ID.
 func (s *server) startTestRun(a assembly, workspace, instance, input string, timeout time.Duration) (testRun, error) {
-	if a.Spec.space() {
+	if held := a.Spec.space(); len(held) > 0 {
 		return testRun{}, fmt.Errorf("%w: the assembly holds an instance its space provides (%s), and runs only as that space, within an Evaluation",
-			errInvalid, strings.Join(spaceKinds, ", "))
+			errInvalid, strings.Join(held, ", "))
 	}
 	if err := s.ready(a); err != nil {
 		return testRun{}, err

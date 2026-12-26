@@ -110,8 +110,8 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			add("harnesses", "%q: names must not contain \", < or >", name)
 		}
 		if slices.Contains(spaceKinds, h.Kind) {
-			if h.Credential != "" || h.Model != "" || len(h.Options) > 0 || len(h.Prompt) > 0 {
-				add(at, "a %s calls no model: it takes no credential, model, options or prompt", h.Kind)
+			if h.Credential != "" || h.Model != "" || len(h.Options) > 0 || len(h.Prompt) > 0 || len(h.Policy.Files) > 0 {
+				add(at, "a %s calls no model: it takes no credential, model, options, prompt or policy", h.Kind)
 			}
 			continue
 		}
@@ -156,10 +156,13 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 }
 
 // spaceProblems lists what keeps the instances of spaceKinds in s from
-// standing for what they do: only a bus has them, one of each at most, and
-// Knowledge Runner's entry is the collaboration's.
+// standing for what they do: only a bus has them, one of each at most, both
+// or neither, and Knowledge Runner's entry is the collaboration's.
 func (s spec) spaceProblems() []string {
 	var out []string
+	if held := s.space(); len(held) > 0 && len(held) < len(spaceKinds) {
+		out = append(out, fmt.Sprintf("harnesses: a %s is of a space with all of %s", held[0], strings.Join(spaceKinds, ", ")))
+	}
 	for _, kind := range spaceKinds {
 		var of []string
 		for _, name := range slices.Sorted(maps.Keys(s.Harnesses)) {
@@ -180,12 +183,17 @@ func (s spec) spaceProblems() []string {
 	return out
 }
 
-// space says whether s holds an instance the space it runs as provides.
-func (s spec) space() bool {
-	for _, h := range s.Harnesses {
-		if slices.Contains(spaceKinds, h.Kind) {
-			return true
+// space returns the kinds of the instances in s that the space it runs as
+// provides, in the order of spaceKinds.
+func (s spec) space() []string {
+	var held []string
+	for _, kind := range spaceKinds {
+		for _, h := range s.Harnesses {
+			if h.Kind == kind {
+				held = append(held, kind)
+				break
+			}
 		}
 	}
-	return false
+	return held
 }

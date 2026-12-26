@@ -23,7 +23,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 - `host kcp-tools -knowledge <知识库>`：语义面板助理的工具，见下文"语义面板助理"。
 - `host taskpack-tools -package <任务包目录> -grant <数据源,…> [-usage <文件>]`：一个任务的外部测试任务包（[entry/taskpack](../entry/)）。只授权 `-grant` 列出的数据源，只读，受任务包的计算配额约束；给了 `-usage` 时，查询次数记在这个文件里，工具服务重新启动后接着计数。
-- `host semantic-tools -knowledge <知识库> -inherited <本体包文件>`：Semantic Agents 读语义层用的工具（[agents/semanticagents](../agents/semanticagents/) 的 `ServeLayer`）。知识库以只读方式打开，每个工具都读最新版本；`-inherited` 是这次运行起草本体时参考的本体包，文件不在就没有。两个参数都必填。
+- `host semantic-tools -knowledge <知识库> -inherited <本体包文件>`：Semantic Agents 读语义层用的工具（[agents/semanticagents](../agents/semanticagents/) 的 `ServeLayer`）。知识库以只读方式打开，每个工具都读最新版本；`-inherited` 是这次运行起草本体时参考的本体包写到的文件，每次调用时读：工具启动后才写进去也行，文件不在就是没有，但它所在的目录必须在。两个参数都必填。
 - `host knowledge-tools -knowledge <知识库> -version <语义版本> -max-asks <次数> -usage <文件> -reads <文件>`：Task Agents 问数用的语义层（[agents/taskagents](../agents/taskagents/)）。知识库以只读方式打开：不建库、不迁移、拒绝写入，服务结束后数据库不变；没有现成的知识库就不启动。固定在 `-version` 这个语义版本上读；一次决定最多问 `-max-asks` 次，次数记在 `-usage` 文件里，这次决定的成员启动的每个工具服务一起计数，逐次加锁，同时问也不会超额；成功读到语义层的次数另记在 `-reads` 文件里，回答以此为依据。五个参数都必填。
 
 ## 数据目录
@@ -68,9 +68,10 @@ data/
 
 Semantic Agents 的总线里有两个实例不调用模型，由运行这个空间的代码提供（[agents/semanticagents](../agents/semanticagents/)）：`knowledge-runner` 是 Knowledge Runner 的入口，`knowledge-runtime` 是 Knowledge Runtime 的入口实例。组装里写成这两种类型：
 
-- 不写凭证、模型、选项、提示词；
-- 只能出现在总线（`bus`）组装里，各最多一个；`knowledge-runner` 必须是协作的入口；
-- 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行，测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime。
+- 不写凭证、模型、选项、提示词、权限；
+- 只能出现在总线（`bus`）组装里，各最多一个，两种都有或都没有；`knowledge-runner` 必须是协作的入口；
+- 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行，测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime；
+- 目前只能经 API 写进组装：`GET /api/kinds` 不列出这两种类型，前端的组装编辑器还选不了它们。
 
 "就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的、取值合法（由运行空间提供的实例见上文）；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）。
 

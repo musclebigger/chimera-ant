@@ -245,7 +245,7 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 	err := v.latest(ctx, func(s runtime.Snapshot) error {
 		fmt.Fprintf(&b, "语义版本 %d\n", s.Version())
 		for _, id := range ids {
-			found, err := objectOf(s, id, dump)
+			kind, found, err := objectOf(s, id, dump)
 			if err != nil {
 				return err
 			}
@@ -253,7 +253,7 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 				candidates = append(candidates, id)
 				continue
 			}
-			if err := aroundOf(s, id, &b); err != nil {
+			if err := aroundOf(s, kind, id, &b); err != nil {
 				return err
 			}
 		}
@@ -276,44 +276,52 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 	return b.String(), nil
 }
 
-// objectOf dumps the object of s with id, of whatever kind, and says whether
-// there is one.
-func objectOf(s runtime.Snapshot, id string, dump func(any)) (bool, error) {
-	readers := []func(string) (any, error){
-		func(id string) (any, error) { return s.Node(id) },
-		func(id string) (any, error) { return s.Concept(id) },
-		func(id string) (any, error) { return s.RelationType(id) },
-		func(id string) (any, error) { return s.Relation(id) },
-		func(id string) (any, error) { return s.Evidence(id) },
-		func(id string) (any, error) { return s.EvidenceLink(id) },
-		func(id string) (any, error) { return s.Index(id) },
-		func(id string) (any, error) { return s.Unresolved(id) },
-		func(id string) (any, error) { return s.Domain(id) },
-		func(id string) (any, error) { return s.Rule(id) },
+// objectOf dumps the object of s with id, of whatever kind, and says which
+// kind it is, if there is one.
+func objectOf(s runtime.Snapshot, id string, dump func(any)) (semantic.ObjectKind, bool, error) {
+	readers := []struct {
+		kind semantic.ObjectKind
+		read func(string) (any, error)
+	}{
+		{semantic.KindNode, func(id string) (any, error) { return s.Node(id) }},
+		{semantic.KindConcept, func(id string) (any, error) { return s.Concept(id) }},
+		{semantic.KindRelationType, func(id string) (any, error) { return s.RelationType(id) }},
+		{semantic.KindRelation, func(id string) (any, error) { return s.Relation(id) }},
+		{semantic.KindEvidence, func(id string) (any, error) { return s.Evidence(id) }},
+		{semantic.KindEvidenceLink, func(id string) (any, error) { return s.EvidenceLink(id) }},
+		{semantic.KindIndex, func(id string) (any, error) { return s.Index(id) }},
+		{semantic.KindUnresolved, func(id string) (any, error) { return s.Unresolved(id) }},
+		{semantic.KindDomain, func(id string) (any, error) { return s.Domain(id) }},
+		{semantic.KindRule, func(id string) (any, error) { return s.Rule(id) }},
 	}
-	for _, read := range readers {
-		o, err := read(id)
+	for _, r := range readers {
+		o, err := r.read(id)
 		if runtime.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
 		dump(o)
-		return true, nil
+		return r.kind, true, nil
 	}
-	return false, nil
+	return "", false, nil
 }
 
-// aroundOf writes what is about the object of s with id: its relations, the
-// evidence linked to it, what was merged into it, and its open recheck.
-func aroundOf(s runtime.Snapshot, id string, b *strings.Builder) error {
+// aroundOf writes what is about the object of s of kind with id: its
+// relations, the evidence linked to it, what was merged into it, and its open
+// recheck.
+func aroundOf(s runtime.Snapshot, kind semantic.ObjectKind, id string, b *strings.Builder) error {
 	err := eachOf(s, semantic.KindRelation, s.Relation, func(r *semantic.Relation) {
 		if r.Live() && (r.From == id || r.To == id) {
 			fmt.Fprintf(b, "  相连的关系 %s：%s %s %s\n", r.ID, r.From, r.Type, r.To)
 		}
 	})
-	links, lerr := s.LinksOf(semantic.KindNode, id)
+	var links []*semantic.EvidenceLink
+	var lerr error
+	if kind == semantic.KindNode || kind == semantic.KindRelation {
+		links, lerr = s.LinksOf(kind, id)
+	}
 	for _, l := range links {
 		fmt.Fprintf(b, "  证据关联 %s：证据 %s %s%s\n", l.ID, l.Evidence, l.Stance, degree(l.Degree))
 	}
@@ -321,8 +329,8 @@ func aroundOf(s runtime.Snapshot, id string, b *strings.Builder) error {
 	for _, n := range merged {
 		fmt.Fprintf(b, "  归并进来的节点 %s：%s\n", n.ID, n.Statement)
 	}
-	for _, kind := range []semantic.ObjectKind{semantic.KindNode, semantic.KindRelation, semantic.KindIndex} {
-		r, rerr := s.Recheck(semantic.RecheckID(kind, id))
+	for _, rechecked := range []semantic.ObjectKind{semantic.KindNode, semantic.KindRelation, semantic.KindIndex} {
+		r, rerr := s.Recheck(semantic.RecheckID(rechecked, id))
 		if runtime.IsNotFound(rerr) {
 			continue
 		}
