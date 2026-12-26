@@ -221,6 +221,7 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 		{Object: "D", Task: "abstract", Causes: []string{"signal:unindexed:D"}},
 		{Object: "C", Causes: []string{"change:2", "unresolved:U9"}},
 		{Object: "N1", Task: "verify", Causes: []string{sourceChange}},
+		{Object: "E1", Task: "verify", Causes: []string{"unresolved:U1"}},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +229,8 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	for _, want := range []string{"语义版本 2",
 		"- X：索引：国家\n\n",
 		"- D：节点 [fact，D，unclassified，未归类] IT 次之；同一 ID 的还有 语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
-		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；来源变化影响到它（",
+		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；来源变化影响到 node N1（",
+		"- E1：证据 [pending，取自 work-W1/c1] 字段 {\"Source\":\"payments.csv\",\"Name\":\"issuing_country\"}：NL\n",
 		"- C：概念 国家：按国家的统计\n  原因：classify-er 提交的变更 change:2（C concept.created）影响到它；unresolved:U9\n"} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("the members are shown %s\nwant %q in it", shown, want)
@@ -236,6 +238,16 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	}
 	if n := strings.Count(shown, "- D："); n != 1 {
 		t.Errorf("D is shown %d times:\n%s", n, shown)
+	}
+	// A recheck taken up from the backlog is its own cause.
+	backlog, err := render(rt)(context.Background(), TopicTasks+"verify", []krunner.Item{
+		{Object: "N1", Task: "verify", Causes: []string{"recheck:" + semantic.RecheckID(semantic.KindNode, "N1")}},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "  原因：来源变化影响到 node N1（"; !strings.Contains(backlog, want) || !strings.Contains(backlog, "，要复核\n") {
+		t.Errorf("a recheck from the backlog is shown %s\nwant %q in it", backlog, want)
 	}
 }
 

@@ -1,6 +1,7 @@
 package semanticagents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,10 +34,9 @@ const (
 // task, one alone, and each task is given to a member; the members
 // subscribing to TopicNew are given tasks whose contracts let them add the
 // new candidates as nodes; neither the entry nor the intake is a member; the
-// members publish
-// their change requests to TopicChanges, which the intake subscribes to, and
-// hear what was rejected on TopicReceipts+<member>. Each layer's items are
-// written to the members as rt has them.
+// members publish their change requests to TopicChanges, which the intake
+// subscribes to, and hear what was rejected on TopicReceipts+<member>. Each
+// layer's items are written to the members as rt has them.
 func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime) (*Space, error) {
 	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
 		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
@@ -224,6 +224,21 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 			}
 			return "语义域 " + d.Name + "：" + d.Description, nil
 		},
+		func(id string) (string, error) {
+			e, err := l.r.Evidence(id)
+			if err != nil {
+				return "", err
+			}
+			field, _ := json.Marshal(e.Field) // strings marshal
+			return fmt.Sprintf("证据 [%s，取自 %s/%s] 字段 %s：%s", e.Validity, e.Source.Work, e.Source.Candidate, field, cmp.Or(e.Quote, e.Hash)), nil
+		},
+		func(id string) (string, error) {
+			r, err := l.r.Rule(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("人工规则（第 %d 版）：%s", r.Version, r.Statement), nil
+		},
 	}
 	var found []string
 	for _, read := range readers {
@@ -283,6 +298,14 @@ func (l *layer) why(it krunner.Item, cause string) (string, error) {
 		case "unorganized":
 			return "这次运行交给你们的候选还没有做成节点" + task, nil
 		}
+	case "recheck":
+		r, err := l.r.Recheck(ref)
+		if err != nil && !runtime.IsNotFound(err) {
+			return "", err
+		}
+		if r != nil {
+			return rechecked(r) + task, nil
+		}
 	case "change":
 		c, ok, err := l.change(cause)
 		if err != nil {
@@ -324,7 +347,8 @@ func (l *layer) change(cause string) (runtime.Change, bool, error) {
 	return c, ok, nil
 }
 
-// recheck says what an open recheck of object says, if there is one.
+// recheck says what the open rechecks of object say, of whatever kind, if
+// there are any.
 func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
 	if !l.readOpen {
 		open, err := l.r.OpenRechecks()
@@ -333,15 +357,21 @@ func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
 		}
 		l.rechecks, l.readOpen = open, true
 	}
+	var says []string
 	for _, r := range l.rechecks {
-		if r.Object != string(object) {
-			continue
+		if r.Object == string(object) {
+			says = append(says, rechecked(r))
 		}
-		var paths []string
-		for _, p := range r.Paths {
-			paths = append(paths, strings.Join(p, " → "))
-		}
-		return fmt.Sprintf("来源变化影响到它（%s；依赖路径 %s）", strings.Join(r.Causes, "；"), strings.Join(paths, "；")), true, nil
 	}
-	return "", false, nil
+	return strings.Join(says, "；"), len(says) > 0, nil
+}
+
+// rechecked says what a recheck says: what affected its object, and through
+// what.
+func rechecked(r *semantic.Recheck) string {
+	var paths []string
+	for _, p := range r.Paths {
+		paths = append(paths, strings.Join(p, " → "))
+	}
+	return fmt.Sprintf("来源变化影响到 %s %s（%s；依赖路径 %s）", r.Kind, r.Object, strings.Join(r.Causes, "；"), strings.Join(paths, "；"))
 }
