@@ -109,6 +109,12 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			// the collaboration guides list names too.
 			add("harnesses", "%q: names must not contain \", < or >", name)
 		}
+		if slices.Contains(spaceKinds, h.Kind) {
+			if h.Credential != "" || h.Model != "" || len(h.Options) > 0 || len(h.Prompt) > 0 || len(h.Policy.Files) > 0 {
+				add(at, "a %s calls no model: it takes no credential, model, options, prompt or policy", h.Kind)
+			}
+			continue
+		}
 		k, ok := kinds[h.Kind]
 		if !ok {
 			add(at+".kind", "unknown kind %q", h.Kind)
@@ -145,5 +151,49 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 			}
 		}
 	}
+	out = append(out, s.spaceProblems()...)
 	return append(out, s.Collaboration.problems(s)...)
+}
+
+// spaceProblems lists what keeps the instances of spaceKinds in s from
+// standing for what they do: only a bus has them, one of each at most, both
+// or neither, and Knowledge Runner's entry is the collaboration's.
+func (s spec) spaceProblems() []string {
+	var out []string
+	if held := s.heldSpaceKinds(); len(held) > 0 && len(held) < len(spaceKinds) {
+		out = append(out, fmt.Sprintf("harnesses: a %s is of a space with all of %s", held[0], strings.Join(spaceKinds, ", ")))
+	}
+	for _, kind := range spaceKinds {
+		var of []string
+		for _, name := range slices.Sorted(maps.Keys(s.Harnesses)) {
+			if s.Harnesses[name].Kind == kind {
+				of = append(of, name)
+			}
+		}
+		switch {
+		case len(of) == 0:
+		case s.Collaboration.Type != "bus":
+			out = append(out, fmt.Sprintf("harnesses: a %s is only of a bus", kind))
+		case len(of) > 1:
+			out = append(out, fmt.Sprintf("harnesses: one %s at most, not %s", kind, strings.Join(of, ", ")))
+		case kind == "knowledge-runner" && s.Collaboration.Entry != of[0]:
+			out = append(out, fmt.Sprintf("collaboration.entry: the %s %s is the entry", kind, of[0]))
+		}
+	}
+	return out
+}
+
+// heldSpaceKinds returns the kinds of the instances in s that the space it
+// runs as provides, in the order of spaceKinds.
+func (s spec) heldSpaceKinds() []string {
+	var held []string
+	for _, kind := range spaceKinds {
+		for _, h := range s.Harnesses {
+			if h.Kind == kind {
+				held = append(held, kind)
+				break
+			}
+		}
+	}
+	return held
 }

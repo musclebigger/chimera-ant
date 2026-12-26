@@ -31,6 +31,7 @@ replace (
 	permission v0.0.0 => ./components/permission
 	prompt v0.0.0 => ./components/prompt
 	runner v0.0.0 => ./agents/runner
+	semanticagents v0.0.0 => ./agents/semanticagents
 	taskagents v0.0.0 => ./agents/taskagents
 	workers v0.0.0 => ./agents/workers
 	workspace v0.0.0 => ./components/workspace

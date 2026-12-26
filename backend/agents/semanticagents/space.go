@@ -59,8 +59,8 @@ type Space struct {
 	// subscribers get; whole says the layer is to cover all of the semantic
 	// layer. It must not write the closing tag </publish>, nor a line the
 	// bus would read as an event (collaboration.ReadsAsEvent): a layer that
-	// could not be published fails the run.
-	Render func(topic string, items []krunner.Item, whole bool) string
+	// could not be written, or published, fails the run.
+	Render func(ctx context.Context, topic string, items []krunner.Item, whole bool) (string, error)
 	// Concurrency caps how many rounds run at once (see runner.Options).
 	Concurrency int
 	// Emit receives the events of the collaboration; nil discards them.
@@ -85,7 +85,7 @@ func (s *Space) Organize(ctx context.Context, run string, first krunner.Scope, l
 	if err := s.receipts(); err != nil {
 		return krunner.Usage{}, err
 	}
-	input, err := s.publications(first)
+	input, err := s.publications(ctx, first)
 	if err != nil {
 		return krunner.Usage{}, err
 	}
@@ -209,7 +209,7 @@ func (m *meter) used() krunner.Usage {
 
 // publications writes a scope as what the entry publishes: its items grouped
 // by the topic of their task, in the order the topics first come up.
-func (s *Space) publications(scope krunner.Scope) (string, error) {
+func (s *Space) publications(ctx context.Context, scope krunner.Scope) (string, error) {
 	var order []string
 	byTopic := map[string][]krunner.Item{}
 	for _, it := range scope.Items {
@@ -237,7 +237,10 @@ func (s *Space) publications(scope krunner.Scope) (string, error) {
 	}
 	var b strings.Builder
 	for _, topic := range order {
-		body := s.Render(topic, byTopic[topic], scope.Whole)
+		body, err := s.Render(ctx, topic, byTopic[topic], scope.Whole)
+		if err != nil {
+			return "", fmt.Errorf("semanticagents: writing the layer for %s: %w", topic, err)
+		}
 		if strings.Contains(body, "</publish>") {
 			return "", errors.New("semanticagents: Render wrote </publish>")
 		}
@@ -286,7 +289,7 @@ func (e entry) Run(ctx context.Context, req harness.Request) (harness.Response, 
 	if next == nil {
 		return harness.Response{Output: []byte(Concluded)}, nil
 	}
-	out, err := e.space.publications(*next)
+	out, err := e.space.publications(ctx, *next)
 	if err != nil {
 		return harness.Response{}, fmt.Errorf("%w: %w", err, harness.ErrPermanent)
 	}
