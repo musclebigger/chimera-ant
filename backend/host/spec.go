@@ -160,7 +160,7 @@ func problems(s spec, kinds map[string]kind, creds map[string]credential, lib *p
 // or neither, and Knowledge Runner's entry is the collaboration's.
 func (s spec) spaceProblems() []string {
 	var out []string
-	if held := s.space(); len(held) > 0 && len(held) < len(spaceKinds) {
+	if held := s.heldSpaceKinds(); len(held) > 0 && len(held) < len(spaceKinds) {
 		out = append(out, fmt.Sprintf("harnesses: a %s is of a space with all of %s", held[0], strings.Join(spaceKinds, ", ")))
 	}
 	for _, kind := range spaceKinds {
@@ -183,9 +183,9 @@ func (s spec) spaceProblems() []string {
 	return out
 }
 
-// space returns the kinds of the instances in s that the space it runs as
-// provides, in the order of spaceKinds.
-func (s spec) space() []string {
+// heldSpaceKinds returns the kinds of the instances in s that the space it
+// runs as provides, in the order of spaceKinds.
+func (s spec) heldSpaceKinds() []string {
 	var held []string
 	for _, kind := range spaceKinds {
 		for _, h := range s.Harnesses {

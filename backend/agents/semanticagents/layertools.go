@@ -198,8 +198,14 @@ func (v layerView) overview(ctx context.Context) (string, error) {
 		return "", err
 	}
 	p, err := v.inheritance()
-	if err != nil || p == nil {
-		return b.String(), err
+	if err != nil {
+		// The package may be being written: the semantic layer is told all the
+		// same.
+		fmt.Fprintf(&b, "\n## 带入的本体\n读不出来：%v\n", err)
+		return b.String(), nil
+	}
+	if p == nil {
+		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "\n## 带入的本体（%s 第 v%d 版；未生效，只供起草参考）\n", p.Source, p.Number)
 	for _, d := range p.Domains {
@@ -245,15 +251,15 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 	err := v.latest(ctx, func(s runtime.Snapshot) error {
 		fmt.Fprintf(&b, "语义版本 %d\n", s.Version())
 		for _, id := range ids {
-			kind, found, err := objectOf(s, id, dump)
+			kinds, err := objectsOf(s, id, dump)
 			if err != nil {
 				return err
 			}
-			if !found {
+			if len(kinds) == 0 {
 				candidates = append(candidates, id)
 				continue
 			}
-			if err := aroundOf(s, kind, id, &b); err != nil {
+			if err := aroundOf(s, kinds, id, &b); err != nil {
 				return err
 			}
 		}
@@ -276,9 +282,9 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 	return b.String(), nil
 }
 
-// objectOf dumps the object of s with id, of whatever kind, and says which
-// kind it is, if there is one.
-func objectOf(s runtime.Snapshot, id string, dump func(any)) (semantic.ObjectKind, bool, error) {
+// objectsOf dumps each object of s with id, of whatever kind, since an ID is
+// unique within its kind alone, and returns their kinds.
+func objectsOf(s runtime.Snapshot, id string, dump func(any)) ([]semantic.ObjectKind, error) {
 	readers := []struct {
 		kind semantic.ObjectKind
 		read func(string) (any, error)
@@ -294,36 +300,40 @@ func objectOf(s runtime.Snapshot, id string, dump func(any)) (semantic.ObjectKin
 		{semantic.KindDomain, func(id string) (any, error) { return s.Domain(id) }},
 		{semantic.KindRule, func(id string) (any, error) { return s.Rule(id) }},
 	}
+	var kinds []semantic.ObjectKind
 	for _, r := range readers {
 		o, err := r.read(id)
 		if runtime.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return "", false, err
+			return nil, err
 		}
 		dump(o)
-		return r.kind, true, nil
+		kinds = append(kinds, r.kind)
 	}
-	return "", false, nil
+	return kinds, nil
 }
 
-// aroundOf writes what is about the object of s of kind with id: its
-// relations, the evidence linked to it, what was merged into it, and its open
-// recheck.
-func aroundOf(s runtime.Snapshot, kind semantic.ObjectKind, id string, b *strings.Builder) error {
+// aroundOf writes what is about the objects of s of kinds with id: their
+// relations, the evidence linked to them, what was merged into them, and
+// their open rechecks.
+func aroundOf(s runtime.Snapshot, kinds []semantic.ObjectKind, id string, b *strings.Builder) error {
 	err := eachOf(s, semantic.KindRelation, s.Relation, func(r *semantic.Relation) {
 		if r.Live() && (r.From == id || r.To == id) {
 			fmt.Fprintf(b, "  相连的关系 %s：%s %s %s\n", r.ID, r.From, r.Type, r.To)
 		}
 	})
-	var links []*semantic.EvidenceLink
 	var lerr error
-	if kind == semantic.KindNode || kind == semantic.KindRelation {
-		links, lerr = s.LinksOf(kind, id)
-	}
-	for _, l := range links {
-		fmt.Fprintf(b, "  证据关联 %s：证据 %s %s%s\n", l.ID, l.Evidence, l.Stance, degree(l.Degree))
+	for _, kind := range kinds {
+		if kind != semantic.KindNode && kind != semantic.KindRelation {
+			continue
+		}
+		links, err := s.LinksOf(kind, id)
+		lerr = errors.Join(lerr, err)
+		for _, l := range links {
+			fmt.Fprintf(b, "  证据关联 %s：证据 %s %s%s\n", l.ID, l.Evidence, l.Stance, degree(l.Degree))
+		}
 	}
 	merged, merr := s.MergedInto(id)
 	for _, n := range merged {

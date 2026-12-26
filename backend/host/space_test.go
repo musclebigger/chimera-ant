@@ -62,6 +62,10 @@ func TestSpaceInstancesStandForTheirSpace(t *testing.T) {
 			s.Harnesses["intake2"] = harnessSpec{Kind: "knowledge-runtime"}
 			s.Collaboration.Topics["changes"] = topicSpec{Publishers: []string{"member"}, Subscribers: []string{"intake", "intake2"}}
 		}, "one knowledge-runtime at most, not intake, intake2"},
+		"two runners": {func(s *spec) {
+			s.Harnesses["runner2"] = harnessSpec{Kind: "knowledge-runner"}
+			s.Collaboration.Topics["nodes.new"] = topicSpec{Publishers: []string{"runner", "runner2"}, Subscribers: []string{"member"}}
+		}, "one knowledge-runner at most, not runner, runner2"},
 		"not the entry": {func(s *spec) {
 			s.Collaboration.Entry = "member"
 			s.Collaboration.Topics["nodes.new"] = topicSpec{Publishers: []string{"runner", "member"}, Subscribers: []string{"intake"}}

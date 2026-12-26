@@ -108,8 +108,9 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 
 // TestASpaceNotLaidOutByConventionIsRefused: a topic of no task, a task with
 // no topic, a topic of a task the entry does not publish to or no member
-// subscribes to, a member of two tasks, an entry publishing no new items, an
-// intake hearing no change requests are refused, each said.
+// subscribes to, the entry or the intake given a task, a member of two tasks,
+// an entry publishing no new items, new items to no member or to one that
+// adds no nodes, an intake hearing no change requests are refused, each said.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -126,6 +127,21 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		"a task given to no member": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}}
 		}, `no member subscribes to topic "tasks.verify"`},
+		"the entry given a task": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"entry"}}
+		}, `the entry entry or the intake intake subscribes to topic "tasks.verify"`},
+		"the intake given a task": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "intake"}}
+		}, `the entry entry or the intake intake subscribes to topic "tasks.verify"`},
+		"new items to a member adding no nodes": {func(ts map[string]collaboration.Topic) {
+			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"classify-er", "verify-er"}}
+		}, `verify-er subscribes to topic "nodes.new", but is given no task that adds nodes`},
+		"new items to the intake": {func(ts map[string]collaboration.Topic) {
+			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"intake"}}
+		}, `intake subscribes to topic "nodes.new", but is given no task that adds nodes`},
+		"new items to no member": {func(ts map[string]collaboration.Topic) {
+			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry"}}
+		}, `no member subscribes to topic "nodes.new"`},
 		"two tasks": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.relate"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"relate-er", "classify-er"}}
 		}, "classify-er subscribes to the topics of two tasks, classify and relate"},
@@ -166,9 +182,11 @@ func TestTheMembersAreShownTheLayerAsKnowledgeRuntimeHasIt(t *testing.T) {
 }
 
 // TestTheMembersAreToldWhyEachObjectIsInTheLayer: each object is shown once
-// with what it is, and why for each of its causes: a member's proposal, a
-// state of the semantic layer, a change that affects it, or the cause as it
-// is when Knowledge Runtime has no more to say.
+// with what it is, each of its kind when kinds share its ID, and why for each
+// of its causes: a member's proposal, a state of the semantic layer, a change
+// that affects it, an open unresolved item, a recheck a source opened, or
+// the cause as it is when Knowledge Runtime has no more to say; an object
+// with no cause is shown with none.
 func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	rt := knowledge(t)
 	rc, err := rt.Submit(context.Background(), semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classify-er"}, runtime.ChangeRequest{
@@ -177,24 +195,40 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 			semantic.CreateDomain{ID: "D", Name: "支付", Description: "支付数据"},
 			semantic.DefineConcept{ID: "C", Domain: "D", Name: "国家", Definition: "按国家的统计"},
 			semantic.AddNode{ID: "N1", Domain: "D", Kind: semantic.Fact, Statement: "NL 的交易最多", Sources: []semantic.Source{{Work: "work-W1", Candidate: "c1"}}},
+			semantic.AddNode{ID: "D", Domain: "D", Kind: semantic.Fact, Statement: "IT 次之", Sources: []semantic.Source{{Work: "work-W1", Candidate: "c2"}}},
+			semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "work-W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments.csv", Name: "issuing_country"}, Quote: "NL"},
+			semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports},
+			semantic.CreateIndex{ID: "X", Domain: "D", Scope: "国家"},
+			semantic.RaiseUnresolved{ID: "U1", Index: "X", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}}, Note: "只看了一个月"},
 		},
 		Proposals: []runtime.Proposal{{Object: "N1", Task: "classify", Reason: "该归到国家"}},
 	})
 	if err != nil || rc.Request.Status != runtime.Committed {
 		t.Fatalf("receipt %+v, err %v", rc, err)
 	}
+	updated, err := rt.Submit(context.Background(), semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}, runtime.ChangeRequest{
+		Key: "k2", Base: 1, Reason: "the data was restated",
+		Ops: []semantic.Op{semantic.UpdateSource{Source: "payments.csv", Version: "v2", Historical: true, Change: semantic.Restructured, Fields: []string{"issuing_country"}}},
+	})
+	if err != nil || updated.Request.Status != runtime.Committed || len(updated.Changes) == 0 {
+		t.Fatalf("source update %+v, err %v", updated, err)
+	}
+	sourceChange := fmt.Sprintf("change:%d", updated.Changes[0].ID)
 	shown, err := render(rt)(context.Background(), TopicNew, []krunner.Item{
+		{Object: "X"},
 		{Object: "D"},
-		{Object: "N1", Task: "classify", Causes: []string{"proposal:" + rc.Request.ID}},
+		{Object: "N1", Task: "classify", Causes: []string{"proposal:" + rc.Request.ID, "proposal:nothing", "unresolved:U1"}},
 		{Object: "D", Task: "abstract", Causes: []string{"signal:unindexed:D"}},
 		{Object: "C", Causes: []string{"change:2", "unresolved:U9"}},
+		{Object: "N1", Task: "verify", Causes: []string{sourceChange}},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"语义版本 1",
-		"- D：语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
-		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家\n",
+	for _, want := range []string{"语义版本 2",
+		"- X：索引：国家\n\n",
+		"- D：节点 [fact，D，unclassified，未归类] IT 次之；同一 ID 的还有 语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
+		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；来源变化影响到它（",
 		"- C：概念 国家：按国家的统计\n  原因：classify-er 提交的变更 change:2（C concept.created）影响到它；unresolved:U9\n"} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("the members are shown %s\nwant %q in it", shown, want)

@@ -30,7 +30,10 @@ const (
 // registers itself. The entry publishes items with no task to TopicNew and
 // those of a task to TopicTasks+<task>, a topic for each task of
 // TaskContracts; a member subscribing to TopicTasks+<task> is given that
-// task, one alone, and each task is given to a member; the members publish
+// task, one alone, and each task is given to a member; the members
+// subscribing to TopicNew are given tasks whose contracts let them add the
+// new candidates as nodes; neither the entry nor the intake is a member; the
+// members publish
 // their change requests to TopicChanges, which the intake subscribes to, and
 // hear what was rejected on TopicReceipts+<member>. Each layer's items are
 // written to the members as rt has them.
@@ -53,6 +56,8 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 			bad = append(bad, fmt.Errorf("topic %q is of no task with a contract", name))
 		case !slices.Contains(topic.Publishers, entry):
 			bad = append(bad, fmt.Errorf("the entry %s does not publish to topic %q", entry, name))
+		case slices.Contains(topic.Subscribers, entry) || slices.Contains(topic.Subscribers, intake):
+			bad = append(bad, fmt.Errorf("the entry %s or the intake %s subscribes to topic %q, which members alone do", entry, intake, name))
 		case len(topic.Subscribers) == 0:
 			bad = append(bad, fmt.Errorf("no member subscribes to topic %q", name))
 		default:
@@ -67,6 +72,14 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 	}
 	if _, ok := s.Topics[""]; !ok {
 		bad = append(bad, fmt.Errorf("the entry %s publishes to no topic %q", entry, TopicNew))
+	} else if subs := a.Topics[TopicNew].Subscribers; len(subs) == 0 {
+		bad = append(bad, fmt.Errorf("no member subscribes to topic %q", TopicNew))
+	} else {
+		for _, m := range subs {
+			if task := s.Tasks[m]; !slices.Contains(TaskContracts[task].Ops, "add node") {
+				bad = append(bad, fmt.Errorf("%s subscribes to topic %q, but is given no task that adds nodes", m, TopicNew))
+			}
+		}
 	}
 	for _, task := range slices.Sorted(maps.Keys(TaskContracts)) {
 		if _, ok := a.Topics[TopicTasks+task]; !ok {
@@ -126,7 +139,10 @@ func render(rt *runtime.Runtime) func(ctx context.Context, topic string, items [
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(&b, "\n- %s：%s\n  原因：%s\n", id, what, strings.Join(causes[id], "；"))
+				fmt.Fprintf(&b, "\n- %s：%s\n", id, what)
+				if len(causes[id]) > 0 {
+					fmt.Fprintf(&b, "  原因：%s\n", strings.Join(causes[id], "；"))
+				}
 			}
 			return nil
 		})
@@ -143,15 +159,16 @@ func render(rt *runtime.Runtime) func(ctx context.Context, topic string, items [
 type layer struct {
 	r        runtime.Reader
 	changes  map[string]runtime.Change // by cause, read once asked for
-	rechecks []*semantic.Recheck       // the open ones, read once asked for
+	rechecks []*semantic.Recheck       // the open ones, once read
+	readOpen bool                      // whether rechecks is read
 }
 
-// what says what an object of the layer is.
+// what says what an object of the layer is: each object with its ID, of
+// whatever kind, since an ID is unique within its kind alone.
 func (l *layer) what(id krunner.ObjectID) (string, error) {
-	notFound := func(err error) bool { return runtime.IsNotFound(err) }
 	if src, ok := runtime.CandidateSource(id); ok {
 		w, err := l.r.Work(src.Work)
-		if err != nil && !notFound(err) {
+		if err != nil && !runtime.IsNotFound(err) {
 			return "", err
 		}
 		if w != nil {
@@ -167,36 +184,62 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 			}
 		}
 	}
-	if n, err := l.r.Node(string(id)); err == nil {
-		where := "未归类"
-		if n.Concept != "" {
-			where = "归在 " + n.Concept
+	readers := []func(string) (string, error){
+		func(id string) (string, error) {
+			n, err := l.r.Node(id)
+			if err != nil {
+				return "", err
+			}
+			where := "未归类"
+			if n.Concept != "" {
+				where = "归在 " + n.Concept
+			}
+			return fmt.Sprintf("节点 [%s，%s，%s，%s] %s", n.Kind, n.Domain, n.State, where, n.Statement), nil
+		},
+		func(id string) (string, error) {
+			c, err := l.r.Concept(id)
+			if err != nil {
+				return "", err
+			}
+			return "概念 " + c.Name + "：" + c.Definition, nil
+		},
+		func(id string) (string, error) {
+			rel, err := l.r.Relation(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("关系 %s %s %s", rel.From, rel.Type, rel.To), nil
+		},
+		func(id string) (string, error) {
+			x, err := l.r.Index(id)
+			if err != nil {
+				return "", err
+			}
+			return "索引：" + x.Scope, nil
+		},
+		func(id string) (string, error) {
+			d, err := l.r.Domain(id)
+			if err != nil {
+				return "", err
+			}
+			return "语义域 " + d.Name + "：" + d.Description, nil
+		},
+	}
+	var found []string
+	for _, read := range readers {
+		what, err := read(string(id))
+		if runtime.IsNotFound(err) {
+			continue
 		}
-		return fmt.Sprintf("节点 [%s，%s，%s，%s] %s", n.Kind, n.Domain, n.State, where, n.Statement), nil
-	} else if !notFound(err) {
-		return "", err
+		if err != nil {
+			return "", err
+		}
+		found = append(found, what)
 	}
-	if c, err := l.r.Concept(string(id)); err == nil {
-		return "概念 " + c.Name + "：" + c.Definition, nil
-	} else if !notFound(err) {
-		return "", err
+	if len(found) == 0 {
+		return "（语义层里没有这个对象）", nil
 	}
-	if rel, err := l.r.Relation(string(id)); err == nil {
-		return fmt.Sprintf("关系 %s %s %s", rel.From, rel.Type, rel.To), nil
-	} else if !notFound(err) {
-		return "", err
-	}
-	if x, err := l.r.Index(string(id)); err == nil {
-		return "索引：" + x.Scope, nil
-	} else if !notFound(err) {
-		return "", err
-	}
-	if d, err := l.r.Domain(string(id)); err == nil {
-		return "语义域 " + d.Name + "：" + d.Description, nil
-	} else if !notFound(err) {
-		return "", err
-	}
-	return "（语义层里没有这个对象）", nil
+	return strings.Join(found, "；同一 ID 的还有 "), nil
 }
 
 // why says why an item is to be organized, for one of its causes.
@@ -246,6 +289,11 @@ func (l *layer) why(it krunner.Item, cause string) (string, error) {
 			return "", err
 		}
 		if ok {
+			if it.Task == "verify" {
+				if why, ok, err := l.recheck(it.Object); err != nil || ok {
+					return why + task, err
+				}
+			}
 			reqs, err := l.r.Requests(runtime.RequestFilter{ID: c.Request})
 			if err != nil {
 				return "", err
@@ -253,11 +301,6 @@ func (l *layer) why(it krunner.Item, cause string) (string, error) {
 			by := ""
 			if len(reqs) == 1 {
 				by = reqs[0].Caller.Name + " 提交的"
-			}
-			if it.Task == "verify" {
-				if why, ok, err := l.recheck(it.Object); err != nil || ok {
-					return why + task, err
-				}
 			}
 			return fmt.Sprintf("%s变更 %s（%s %s.%s）影响到它%s", by, cause, c.Object, c.Kind, c.Type, task), nil
 		}
@@ -283,12 +326,12 @@ func (l *layer) change(cause string) (runtime.Change, bool, error) {
 
 // recheck says what an open recheck of object says, if there is one.
 func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
-	if l.rechecks == nil {
+	if !l.readOpen {
 		open, err := l.r.OpenRechecks()
 		if err != nil {
 			return "", false, err
 		}
-		l.rechecks = append([]*semantic.Recheck{}, open...)
+		l.rechecks, l.readOpen = open, true
 	}
 	for _, r := range l.rechecks {
 		if r.Object != string(object) {

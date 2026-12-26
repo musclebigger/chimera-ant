@@ -15,8 +15,9 @@ import (
 )
 
 // TestTheMembersReadTheLatestLayerThroughTheTools: what Knowledge Runtime keeps, at its
-// latest version, is what the tools tell, and a candidate is read as a
-// layer's input names it.
+// latest version, is what the tools tell: each object of an ID, whatever its
+// kind; a candidate as a layer's input names it; the layer even when the
+// package carried cannot be read.
 func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -70,7 +71,7 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	}
 	got, err := v.get(ctx, []string{"N-01", "R-1", "work-W1/N-01", "nothing"})
 	must(t, err)
-	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports",
+	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports", "统计结论不并进实体",
 		`"Work": "work-W1"`, `"Name": "issuing_country"`, "nothing：没有这个对象"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("got no %q:\n%s", want, got)
@@ -78,6 +79,10 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	}
 	if strings.Contains(overview, "带入的本体") {
 		t.Errorf("an ontology carried with no package:\n%s", overview)
+	}
+	must(t, os.WriteFile(v.inherited, []byte(`{"Source": "dabstep`), 0o644))
+	if overview, err := v.overview(ctx); err != nil || !strings.Contains(overview, "- D 支付：支付数据") || !strings.Contains(overview, "## 带入的本体\n读不出来：") {
+		t.Errorf("the overview with a package half written: %v\n%s", err, overview)
 	}
 	p, err := json.Marshal(semantic.OntologyPackage{Source: "dabstep-run-1", Number: 3,
 		Concepts: []semantic.PackagedConcept{{ID: "C-old", Domain: "D", ConceptTerms: semantic.ConceptTerms{Name: "旧概念", Definition: "以前的"}, Version: 2}}})
