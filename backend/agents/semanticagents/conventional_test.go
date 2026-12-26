@@ -200,6 +200,7 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 			semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports},
 			semantic.CreateIndex{ID: "X", Domain: "D", Scope: "国家"},
 			semantic.DefineRelationType{ID: "RT", Name: "相伴", Definition: "一起出现"},
+			semantic.AddNode{ID: "work-W1/c2", Domain: "D", Kind: semantic.Fact, Statement: "IT 也不少", Sources: []semantic.Source{{Work: "work-W1", Candidate: "c2"}}},
 			semantic.RaiseUnresolved{ID: "U1", Index: "X", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}}, Note: "只看了一个月"},
 		},
 		Proposals: []runtime.Proposal{{Object: "N1", Task: "classify", Reason: "该归到国家"}},
@@ -214,7 +215,15 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	if err != nil || updated.Request.Status != runtime.Committed || len(updated.Changes) == 0 {
 		t.Fatalf("source update %+v, err %v", updated, err)
 	}
-	sourceChange := fmt.Sprintf("change:%d", updated.Changes[0].ID)
+	var recheckChange string
+	for _, c := range updated.Changes {
+		if c.Kind == semantic.KindRecheck && c.Object == semantic.RecheckID(semantic.KindNode, "N1") {
+			recheckChange = fmt.Sprintf("change:%d", c.ID)
+		}
+	}
+	if recheckChange == "" {
+		t.Fatalf("the source update opened no recheck of N1: %+v", updated.Changes)
+	}
 	if _, err := rt.Correct(context.Background(), semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"},
 		runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "R1"}},
 		runtime.ChangeRequest{Key: "rule", Base: 2, Reason: "r", Ops: []semantic.Op{
@@ -227,9 +236,9 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 		{Object: "N1", Task: "classify", Causes: []string{"proposal:" + rc.Request.ID, "proposal:nothing", "unresolved:U1"}},
 		{Object: "D", Task: "abstract", Causes: []string{"signal:unindexed:D"}},
 		{Object: "C", Causes: []string{"change:2", "unresolved:U9"}},
-		{Object: "N1", Task: "verify", Causes: []string{sourceChange}},
+		{Object: "N1", Task: "verify", Causes: []string{recheckChange}},
 		{Object: "E1", Task: "verify", Causes: []string{"unresolved:U1"}},
-		{Object: "RT"}, {Object: "L1"}, {Object: "U1"}, {Object: "R1"},
+		{Object: "RT"}, {Object: "L1"}, {Object: "U1"}, {Object: "R1"}, {Object: "payments.csv"}, {Object: "work-W1/c2"},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -237,9 +246,11 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	for _, want := range []string{"语义版本 3",
 		"- RT：关系类型 相伴（第 1 版）：一起出现\n", "- L1：证据关联：证据 E1 supports N1\n",
 		"- U1：未解决事项（weak_evidence，索引 X，open）：只看了一个月\n", "- R1：人工规则（第 1 版）：统计结论不并进实体\n",
+		"- payments.csv：数据源（版本 v2）\n",
+		"- work-W1/c2：候选节点 [fact，W1] IT 次之（证据字段：{\"Source\":\"payments.csv\",\"Name\":\"issuing_country\"}）；同一 ID 的还有 节点 [fact，D，unclassified，未归类] IT 也不少\n",
 		"- X：索引：国家\n\n",
 		"- D：节点 [fact，D，unclassified，未归类] IT 次之；同一 ID 的还有 语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
-		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；变化影响到 node N1（",
+		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；变化影响到 node N1（source payments.csv restructured fields issuing_country to v2, older versions readable，依赖路径 evidence E1 → node N1），要复核\n",
 		"- E1：证据 [pending，取自 work-W1/c1] 字段 {\"Source\":\"payments.csv\",\"Name\":\"issuing_country\"}：NL\n",
 		"- C：概念 国家：按国家的统计\n  原因：classify-er 提交的变更 change:2（C concept.created）影响到它；unresolved:U9\n"} {
 		if !strings.Contains(shown, want) {

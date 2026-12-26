@@ -54,6 +54,14 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 		runtime.ChangeRequest{Key: "rule", Base: 1, Reason: "r", Ops: []semantic.Op{
 			semantic.SetRule{ID: "R-1", Statement: "统计结论不并进实体", Scope: semantic.RuleScope{Task: "consolidate"}}}})
 	must(t, err)
+	_, err = rt.Submit(ctx, semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"}, runtime.ChangeRequest{
+		Key: "restated", Base: 2, Reason: "the data was restated", Ops: []semantic.Op{
+			semantic.UpdateSource{Source: "payments", Version: "v2", Historical: true, Change: semantic.Restructured, Fields: []string{"issuing_country"}}}})
+	must(t, err)
+	_, err = rt.Submit(ctx, semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classifier"}, runtime.ChangeRequest{
+		Key: "k2", Base: 3, Ops: []semantic.Op{
+			semantic.AddNode{ID: "work-W1/N-01", Domain: "D", Kind: semantic.Fact, Statement: "NL 的交易最多，按笔数", Sources: []semantic.Source{{Work: "work-W1", Candidate: "N-01"}}}}})
+	must(t, err)
 
 	ro, err := sqlite.OpenReadOnly(filepath.Join(dir, "knowledge.db"))
 	if err != nil {
@@ -63,15 +71,17 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	v := layerView{rt: runtime.New(ro), inherited: filepath.Join(dir, "inherited.json")}
 	overview, err := v.overview(ctx)
 	must(t, err)
-	for _, want := range []string{"语义版本 2", "- D 支付：支付数据", "- C-count 笔数（D，第 1 版）：交易笔数", "- N-01 [fact，D，classified，归在 C-count] NL 的交易最多",
+	for _, want := range []string{"语义版本 4", "- D 支付：支付数据", "- C-count 笔数（D，第 1 版）：交易笔数", "- N-01 [fact，D，classified，归在 C-count] NL 的交易最多",
 		"- X（D，根索引）交易量；覆盖概念 无；组织节点 N-01", "- U-1（索引 X，weak_evidence，关于 node N-01）：只看了一个月"} {
 		if !strings.Contains(overview, want) {
 			t.Errorf("the overview has no %q:\n%s", want, overview)
 		}
 	}
-	got, err := v.get(ctx, []string{"N-01", "R-1", "work-W1/N-01", "nothing"})
+	got, err := v.get(ctx, []string{"N-01", "R-1", "work-W1/N-01", "payments", "nothing"})
 	must(t, err)
 	for _, want := range []string{`"Concept": "C-count"`, "相连的关系 R-1：N-01 RT-with N-02", "证据关联 L-1：证据 E-1 supports", "统计结论不并进实体",
+		"待复核：source payments restructured fields issuing_country to v2, older versions readable，依赖路径 evidence E-1 → relation R-1",
+		`"Statement": "NL 的交易最多，按笔数"`, `"Version": "v2"`,
 		`"Work": "work-W1"`, `"Name": "issuing_country"`, "nothing：没有这个对象"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("got no %q:\n%s", want, got)

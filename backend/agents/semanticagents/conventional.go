@@ -157,15 +157,16 @@ func render(rt *runtime.Runtime) func(ctx context.Context, topic string, items [
 
 // layer reads what a layer's items are, and why, from Knowledge Runtime.
 type layer struct {
-	r        runtime.Reader
-	changes  map[string]runtime.Change // by cause, read once asked for
-	rechecks []*semantic.Recheck       // the open ones, once read
-	readOpen bool                      // whether rechecks is read
+	r       runtime.Reader
+	changes map[string]runtime.Change // by cause, read once asked for
 }
 
 // what says what an object of the layer is: each object with its ID, of
 // whatever kind, since an ID is unique within its kind alone.
 func (l *layer) what(id krunner.ObjectID) (string, error) {
+	var found []string
+	// A candidate's name is an ID a member may give a node too: both are
+	// told.
 	if src, ok := runtime.CandidateSource(id); ok {
 		w, err := l.r.Work(src.Work)
 		if err != nil && !runtime.IsNotFound(err) {
@@ -179,7 +180,7 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 						data, _ := json.Marshal(semantic.Field{Source: f.Source, Name: f.Name}) // strings marshal
 						fs = append(fs, string(data))
 					}
-					return fmt.Sprintf("候选节点 [%s，%s] %s（证据字段：%s）", c.Kind, w.Worker, c.Statement, strings.Join(fs, "；")), nil
+					found = append(found, fmt.Sprintf("候选节点 [%s，%s] %s（证据字段：%s）", c.Kind, w.Worker, c.Statement, strings.Join(fs, "；")))
 				}
 			}
 		}
@@ -254,6 +255,13 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 			return fmt.Sprintf("未解决事项（%s，索引 %s，%s）：%s", u.Kind, u.Index, u.State, u.Note), nil
 		},
 		func(id string) (string, error) {
+			d, err := l.r.DataSource(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("数据源（版本 %s）", d.Version), nil
+		},
+		func(id string) (string, error) {
 			r, err := l.r.Rule(id)
 			if err != nil {
 				return "", err
@@ -261,7 +269,6 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 			return fmt.Sprintf("人工规则（第 %d 版）：%s", r.Version, r.Statement), nil
 		},
 	}
-	var found []string
 	for _, read := range readers {
 		what, err := read(string(id))
 		if runtime.IsNotFound(err) {
@@ -332,12 +339,16 @@ func (l *layer) why(it krunner.Item, cause string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if ok {
-			if it.Task == "verify" {
-				if why, ok, err := l.recheck(it.Object); err != nil || ok {
-					return why + task, err
-				}
+		if ok && c.Kind == semantic.KindRecheck {
+			r, err := l.r.Recheck(c.Object)
+			if err != nil && !runtime.IsNotFound(err) {
+				return "", err
 			}
+			if r != nil {
+				return rechecked(r) + task, nil
+			}
+		}
+		if ok {
 			reqs, err := l.r.Requests(runtime.RequestFilter{ID: c.Request})
 			if err != nil {
 				return "", err
@@ -368,32 +379,22 @@ func (l *layer) change(cause string) (runtime.Change, bool, error) {
 	return c, ok, nil
 }
 
-// recheck says what the open rechecks of object say, of whatever kind, if
-// there are any.
-func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
-	if !l.readOpen {
-		open, err := l.r.OpenRechecks()
-		if err != nil {
-			return "", false, err
-		}
-		l.rechecks, l.readOpen = open, true
-	}
-	var says []string
-	for _, r := range l.rechecks {
-		if r.Object == string(object) {
-			says = append(says, rechecked(r))
-		}
-	}
-	return strings.Join(says, "；"), len(says) > 0, nil
-}
-
 // rechecked says what a recheck says: what changed that affected its
 // object, a source, a correction, the ontology or what it depends on, and
 // through what.
 func rechecked(r *semantic.Recheck) string {
-	var paths []string
-	for _, p := range r.Paths {
-		paths = append(paths, strings.Join(p, " → "))
+	var says []string
+	for i, c := range r.Causes {
+		says = append(says, c+through(r.Paths[i]))
 	}
-	return fmt.Sprintf("变化影响到 %s %s（%s；依赖路径 %s）", r.Kind, r.Object, strings.Join(r.Causes, "；"), strings.Join(paths, "；"))
+	return fmt.Sprintf("变化影响到 %s %s（%s）", r.Kind, r.Object, strings.Join(says, "；"))
+}
+
+// through says the path a change went through to the object it affected,
+// if it went through any.
+func through(path []string) string {
+	if len(path) == 0 {
+		return ""
+	}
+	return "，依赖路径 " + strings.Join(path, " → ")
 }

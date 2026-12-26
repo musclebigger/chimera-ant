@@ -70,6 +70,7 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 
 - 不写凭证、模型、选项、提示词、权限；
 - 只能出现在总线（`bus`）组装里，各最多一个，两种都有或都没有；`knowledge-runner` 必须是协作的入口；
+- 这样的总线按 [agents/semanticagents](../agents/semanticagents/) 的约定排话题，每个成员有自己的 `receipts.<成员名>` 话题，所以成员名也要符合话题名的写法（小写字母、数字和 `_.-`）；
 - 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行，测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime；服务现在还不运行 Evaluation（见下文“Task Board”），所以这样的组装暂时只能写好、发布，还跑不起来；
 - 目前只能经 API 写进组装：`GET /api/kinds` 不列出这两种类型，前端的组装编辑器还选不了它们。
 
