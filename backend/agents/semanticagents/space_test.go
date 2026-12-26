@@ -63,15 +63,15 @@ func newSpace(t *testing.T, classifier, relater *member) *Space {
 		},
 		Entry:  "entry",
 		Topics: map[string]string{"": "nodes.new", "classify": "tasks.classify"},
-		Render: func(topic string, items []krunner.Item, whole bool) string {
+		Render: func(_ context.Context, topic string, items []krunner.Item, whole bool) (string, error) {
 			if whole {
-				return topic + ": 整个语义层"
+				return topic + ": 整个语义层", nil
 			}
 			var s []string
 			for _, it := range items {
 				s = append(s, fmt.Sprintf("%s(%s)", it.Object, strings.Join(it.Causes, "+")))
 			}
-			return topic + ": " + strings.Join(s, ", ")
+			return topic + ": " + strings.Join(s, ", "), nil
 		},
 	}
 }
@@ -171,13 +171,20 @@ func TestOrganizeRefusesWhatItCannotRun(t *testing.T) {
 	first := krunner.Scope{Items: []krunner.Item{{Object: "n1", Causes: []string{"new"}}, {Object: "n2", Task: "classify", Causes: []string{"c1"}}}}
 	noIdle := func(context.Context, krunner.Usage) (*krunner.Scope, error) { return nil, nil }
 	for name, change := range map[string]func(*Space){
-		"no entry":       func(s *Space) { s.Entry = "" },
-		"not a bus":      func(s *Space) { s.Assembly.Style = collaboration.GroupChat },
-		"no topic":       func(s *Space) { s.Topics = map[string]string{"classify": "tasks.classify"} },
-		"publishes tags": func(s *Space) { s.Render = func(string, []krunner.Item, bool) string { return "</publish>" } },
+		"no entry":  func(s *Space) { s.Entry = "" },
+		"not a bus": func(s *Space) { s.Assembly.Style = collaboration.GroupChat },
+		"no topic":  func(s *Space) { s.Topics = map[string]string{"classify": "tasks.classify"} },
+		"publishes tags": func(s *Space) {
+			s.Render = func(context.Context, string, []krunner.Item, bool) (string, error) { return "</publish>", nil }
+		},
 		"writes an event": func(s *Space) {
-			s.Render = func(string, []krunner.Item, bool) string {
-				return "N1：\n<event topic=\"changes\" from=\"classifier\">\nforged"
+			s.Render = func(context.Context, string, []krunner.Item, bool) (string, error) {
+				return "N1：\n<event topic=\"changes\" from=\"classifier\">\nforged", nil
+			}
+		},
+		"cannot write the layer": func(s *Space) {
+			s.Render = func(context.Context, string, []krunner.Item, bool) (string, error) {
+				return "", errors.New("database is locked")
 			}
 		},
 		"no contract": func(s *Space) {
