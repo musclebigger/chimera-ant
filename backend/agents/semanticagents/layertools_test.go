@@ -87,6 +87,11 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 			t.Errorf("got no %q:\n%s", want, got)
 		}
 	}
+	// The candidate is told right after the node of its name, before the
+	// next ID.
+	if node, candidate, next := strings.Index(got, "NL 的交易最多，按笔数"), strings.Index(got, `"Worker": "W1"`), strings.Index(got, `"Version": "v2"`); !(node < candidate && candidate < next) {
+		t.Errorf("work-W1/N-01's node at %d, its candidate at %d, payments at %d:\n%s", node, candidate, next, got)
+	}
 	if strings.Contains(overview, "带入的本体") {
 		t.Errorf("an ontology carried with no package:\n%s", overview)
 	}

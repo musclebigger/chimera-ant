@@ -109,9 +109,10 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 // TestASpaceNotLaidOutByConventionIsRefused: a topic of no task, a task with
 // no topic, a topic of a task or of new items another than the entry
 // publishes to, a task no member subscribes to, the entry or the intake given
-// a task, a member of two tasks or publishing no change requests, an entry
-// publishing no new items, new items to no member or to one that adds no
-// nodes, an intake hearing no change requests are refused, each said.
+// a task, an entry subscribing to a topic, receipts another than the intake
+// publishes to, a member of two tasks or publishing no change requests, an
+// entry publishing no new items, new items to no member or to one that adds
+// no nodes, an intake hearing no change requests are refused, each said once.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -139,10 +140,19 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		}, `no member subscribes to topic "tasks.verify"`},
 		"the entry given a task": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"entry"}}
-		}, `the entry entry or the intake intake subscribes to topic "tasks.verify"`},
+		}, `the entry entry subscribes to topic "tasks.verify": it subscribes to none`},
+		"the entry hearing change requests": {func(ts map[string]collaboration.Topic) {
+			ts[TopicChanges] = collaboration.Topic{Publishers: ts[TopicChanges].Publishers, Subscribers: []string{"intake", "entry"}}
+		}, `the entry entry subscribes to topic "changes": it subscribes to none`},
+		"receipts a member publishes too": {func(ts map[string]collaboration.Topic) {
+			ts["receipts.verify-er"] = collaboration.Topic{Publishers: []string{"intake", "relate-er"}, Subscribers: []string{"verify-er"}}
+		}, `topic "receipts.verify-er" is for the intake intake alone to publish to, not [intake relate-er]`},
+		"new items another publishes": {func(ts map[string]collaboration.Topic) {
+			ts[TopicNew] = collaboration.Topic{Publishers: []string{"relate-er"}, Subscribers: []string{"classify-er"}}
+		}, `topic "nodes.new" is for the entry entry alone to publish to, not [relate-er]`},
 		"the intake given a task": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "intake"}}
-		}, `the entry entry or the intake intake subscribes to topic "tasks.verify"`},
+		}, `the intake intake subscribes to topic "tasks.verify", which members alone do`},
 		"new items to a member adding no nodes": {func(ts map[string]collaboration.Topic) {
 			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"classify-er", "verify-er"}}
 		}, `verify-er subscribes to topic "nodes.new", but is given no task that adds nodes`},
@@ -160,8 +170,11 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	} {
 		a := conventional(t, &member{}, &member{})
 		tc.change(a.Topics)
-		if _, err := Conventional(a, "entry", "intake", rt); err == nil || !strings.Contains(err.Error(), tc.says) {
+		_, err := Conventional(a, "entry", "intake", rt)
+		if err == nil || !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s: %v, want it refused saying %q", name, err, tc.says)
+		} else if n := strings.Count(err.Error(), "\n") + 1; n != 1 {
+			t.Errorf("%s: refused for %d problems, want the one: %v", name, n, err)
 		}
 	}
 	a := conventional(t, &member{}, &member{})

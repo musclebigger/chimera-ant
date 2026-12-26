@@ -33,14 +33,14 @@ runner := &krunner.Runner{Knowledge: runtime, Space: space, Budget: budget}
 `Conventional(a, entry, intake, rt)` 从一份按约定排好的总线组装读出空间，在 Knowledge Runtime `rt` 上运行，不用逐项填上面那些字段：
 
 - 入口 `entry` 是 Knowledge Runner 的实例，`intake` 是 Knowledge Runtime 的入口实例，都由 Space 自己登记；
-- 入口把没有任务的对象发布到 `nodes.new`（`TopicNew`），把某项任务的对象发布到 `tasks.<任务>`（`TopicTasks`）；`TaskContracts` 里的每项任务都要有这样一个话题，也只能是这些任务；这些话题和 `nodes.new` 只由入口发布；
+- 入口把没有任务的对象发布到 `nodes.new`（`TopicNew`），把某项任务的对象发布到 `tasks.<任务>`（`TopicTasks`）；`TaskContracts` 里的每项任务都要有这样一个话题，也只能是这些任务；这些话题和 `nodes.new` 只由入口发布，入口不订阅任何话题（它把听到的当成一层原样回出去）；
 - 成员订阅哪个 `tasks.<任务>`，就被派那项任务，一个成员只能订阅一项任务的话题，每项任务至少派给一个成员；入口和入口实例不是成员，不订阅任务话题；被派了任务的成员都要发布到 `changes`；
 - 订阅 `nodes.new` 的成员要被派了能加节点（契约里有 `add node`）的任务，新候选才能做成节点；
-- 成员把变更请求发布到 `changes`（`TopicChanges`），入口实例订阅它；每个成员在 `receipts.<成员>`（`TopicReceipts`）上听回执；成员名因此要能写进话题名：在 host 里话题名只能用小写字母、数字和 `_.-`，`Classifier`、`分类员` 这样的成员名没有合法的回执话题；
+- 成员把变更请求发布到 `changes`（`TopicChanges`），入口实例订阅它；每个成员在 `receipts.<成员>`（`TopicReceipts`）上听回执，这个话题只由入口实例发布；成员名因此要能写进话题名：在 host 里话题名只能用小写字母、数字和 `_.-`，`Classifier`、`分类员` 这样的成员名没有合法的回执话题；
 - 任务契约用 `TaskContracts`：五项组织任务各自的提示词片段（`semantic/tasks/<任务>`）和允许提交的操作；
 - 每层的对象按 `rt` 最新版本写给成员：候选写成 `runtime.CandidateObject` 的名字，带上陈述、种类和证据字段（`{"Source", "Name"}`，原样抄）；节点、概念、关系类型、关系、证据、证据关联、索引、未解决事项、语义域、数据源、人工规则写明它们是什么，几种对象（连同同名的候选）同一个 ID 时都写出来；原因写明是新候选、哪个成员提议、哪条变更影响到、哪项复核（连同从积压里取出的复核）、哪个开着的事项、语义层的哪种状态。成员和 Worker 写的文字里的 `<` 换成全角，不会被总线当成标签或事件。读语义层出错时这一层写不出来，运行失败。
 
-不合约定（话题不是某项任务的、某项任务没有话题、任务话题或 `nodes.new` 不是只由入口发布、任务话题没有成员订阅、被派了任务的成员不发布到 `changes`、入口或入口实例订阅了任务话题、成员订阅了两项任务、入口不发布 `nodes.new`、`nodes.new` 没有订阅者或订阅者的任务不能加节点、入口实例不订阅 `changes`）时，`Conventional` 拒绝并逐条写明。发布变更请求的成员是否都有回执话题，开跑前由 `Organize` 照常检查。
+不合约定（话题不是某项任务的、某项任务没有话题、任务话题或 `nodes.new` 不是只由入口发布、任务话题没有成员订阅、被派了任务的成员不发布到 `changes`、入口订阅了任何话题、入口实例订阅了任务话题、回执话题不是只由入口实例发布、成员订阅了两项任务、入口不发布 `nodes.new`、`nodes.new` 没有订阅者或订阅者的任务不能加节点、入口实例不订阅 `changes`）时，`Conventional` 拒绝并逐条写明。发布变更请求的成员是否都有回执话题，开跑前由 `Organize` 照常检查。
 
 成员读语义层用 `ServeLayer(ctx, rt, inherited, in, out)`：经 MCP 提供只读工具，每个工具都读 `rt` 的最新版本。
 
