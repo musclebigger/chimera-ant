@@ -182,11 +182,11 @@ func TestTheMembersAreShownTheLayerAsKnowledgeRuntimeHasIt(t *testing.T) {
 }
 
 // TestTheMembersAreToldWhyEachObjectIsInTheLayer: each object is shown once
-// with what it is, each of its kind when kinds share its ID, and why for each
-// of its causes: a member's proposal, a state of the semantic layer, a change
-// that affects it, an open unresolved item, a recheck a source opened, or
-// the cause as it is when Knowledge Runtime has no more to say; an object
-// with no cause is shown with none.
+// with what it is, of whatever kind, each of its kind when kinds share its
+// ID, and why for each of its causes: a member's proposal, a state of the
+// semantic layer, a change that affects it, an open unresolved item, a
+// recheck a source opened, or the cause as it is when Knowledge Runtime has
+// no more to say; an object with no cause is shown with none.
 func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	rt := knowledge(t)
 	rc, err := rt.Submit(context.Background(), semantic.Caller{Role: semantic.RoleSemanticAgents, Name: "classify-er"}, runtime.ChangeRequest{
@@ -199,6 +199,7 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 			semantic.RecordEvidence{ID: "E1", Source: semantic.Source{Work: "work-W1", Candidate: "c1"}, Field: semantic.Field{Source: "payments.csv", Name: "issuing_country"}, Quote: "NL"},
 			semantic.LinkEvidence{ID: "L1", Evidence: "E1", Node: "N1", Stance: semantic.Supports},
 			semantic.CreateIndex{ID: "X", Domain: "D", Scope: "国家"},
+			semantic.DefineRelationType{ID: "RT", Name: "相伴", Definition: "一起出现"},
 			semantic.RaiseUnresolved{ID: "U1", Index: "X", Kind: semantic.WeakEvidence, Subjects: []semantic.Subject{{Kind: semantic.KindNode, ID: "N1"}}, Note: "只看了一个月"},
 		},
 		Proposals: []runtime.Proposal{{Object: "N1", Task: "classify", Reason: "该归到国家"}},
@@ -214,6 +215,12 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 		t.Fatalf("source update %+v, err %v", updated, err)
 	}
 	sourceChange := fmt.Sprintf("change:%d", updated.Changes[0].ID)
+	if _, err := rt.Correct(context.Background(), semantic.Caller{Role: semantic.RoleHuman, Name: "auditor"},
+		runtime.Corrected{Type: runtime.CorrectsRule, Target: runtime.Ref{Kind: semantic.KindRule, ID: "R1"}},
+		runtime.ChangeRequest{Key: "rule", Base: 2, Reason: "r", Ops: []semantic.Op{
+			semantic.SetRule{ID: "R1", Statement: "统计结论不并进实体", Scope: semantic.RuleScope{Task: "consolidate"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	shown, err := render(rt)(context.Background(), TopicNew, []krunner.Item{
 		{Object: "X"},
 		{Object: "D"},
@@ -222,14 +229,17 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 		{Object: "C", Causes: []string{"change:2", "unresolved:U9"}},
 		{Object: "N1", Task: "verify", Causes: []string{sourceChange}},
 		{Object: "E1", Task: "verify", Causes: []string{"unresolved:U1"}},
+		{Object: "RT"}, {Object: "L1"}, {Object: "U1"}, {Object: "R1"},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"语义版本 2",
+	for _, want := range []string{"语义版本 3",
+		"- RT：关系类型 相伴（第 1 版）：一起出现\n", "- L1：证据关联：证据 E1 supports N1\n",
+		"- U1：未解决事项（weak_evidence，索引 X，open）：只看了一个月\n", "- R1：人工规则（第 1 版）：统计结论不并进实体\n",
 		"- X：索引：国家\n\n",
 		"- D：节点 [fact，D，unclassified，未归类] IT 次之；同一 ID 的还有 语义域 支付：支付数据\n  原因：语义层状态：本域有节点还没有任何索引组织，要抽象\n",
-		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；来源变化影响到 node N1（",
+		"- N1：节点 [fact，D，unclassified，未归类] NL 的交易最多\n  原因：classify-er 提议，要分类：该归到国家；proposal:nothing，要分类；未解决事项 U1（weak_evidence，索引 X）：只看了一个月，要分类；变化影响到 node N1（",
 		"- E1：证据 [pending，取自 work-W1/c1] 字段 {\"Source\":\"payments.csv\",\"Name\":\"issuing_country\"}：NL\n",
 		"- C：概念 国家：按国家的统计\n  原因：classify-er 提交的变更 change:2（C concept.created）影响到它；unresolved:U9\n"} {
 		if !strings.Contains(shown, want) {
@@ -246,7 +256,7 @@ func TestTheMembersAreToldWhyEachObjectIsInTheLayer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "  原因：来源变化影响到 node N1（"; !strings.Contains(backlog, want) || !strings.Contains(backlog, "，要复核\n") {
+	if want := "  原因：变化影响到 node N1（"; !strings.Contains(backlog, want) || !strings.Contains(backlog, "，要复核\n") {
 		t.Errorf("a recheck from the backlog is shown %s\nwant %q in it", backlog, want)
 	}
 }

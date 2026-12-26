@@ -70,7 +70,7 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 
 - 不写凭证、模型、选项、提示词、权限；
 - 只能出现在总线（`bus`）组装里，各最多一个，两种都有或都没有；`knowledge-runner` 必须是协作的入口；
-- 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行，测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime；
+- 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行，测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime；服务现在还不运行 Evaluation（见下文“Task Board”），所以这样的组装暂时只能写好、发布，还跑不起来；
 - 目前只能经 API 写进组装：`GET /api/kinds` 不列出这两种类型，前端的组装编辑器还选不了它们。
 
 "就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的、取值合法（由运行空间提供的实例见上文）；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）。

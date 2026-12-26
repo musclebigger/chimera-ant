@@ -339,8 +339,8 @@ func aroundOf(s runtime.Snapshot, kinds []semantic.ObjectKind, id string, b *str
 	for _, n := range merged {
 		fmt.Fprintf(b, "  归并进来的节点 %s：%s\n", n.ID, n.Statement)
 	}
-	for _, rechecked := range []semantic.ObjectKind{semantic.KindNode, semantic.KindRelation, semantic.KindIndex} {
-		r, rerr := s.Recheck(semantic.RecheckID(rechecked, id))
+	for _, kind := range kinds {
+		r, rerr := s.Recheck(semantic.RecheckID(kind, id))
 		if runtime.IsNotFound(rerr) {
 			continue
 		}

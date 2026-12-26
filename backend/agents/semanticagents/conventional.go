@@ -233,6 +233,27 @@ func (l *layer) what(id krunner.ObjectID) (string, error) {
 			return fmt.Sprintf("证据 [%s，取自 %s/%s] 字段 %s：%s", e.Validity, e.Source.Work, e.Source.Candidate, field, cmp.Or(e.Quote, e.Hash)), nil
 		},
 		func(id string) (string, error) {
+			t, err := l.r.RelationType(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("关系类型 %s（第 %d 版）：%s", t.Name, t.Version, t.Definition), nil
+		},
+		func(id string) (string, error) {
+			el, err := l.r.EvidenceLink(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("证据关联：证据 %s %s %s%s", el.Evidence, el.Stance, cmp.Or(el.Node, el.Relation), degree(el.Degree)), nil
+		},
+		func(id string) (string, error) {
+			u, err := l.r.Unresolved(id)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("未解决事项（%s，索引 %s，%s）：%s", u.Kind, u.Index, u.State, u.Note), nil
+		},
+		func(id string) (string, error) {
 			r, err := l.r.Rule(id)
 			if err != nil {
 				return "", err
@@ -366,12 +387,13 @@ func (l *layer) recheck(object krunner.ObjectID) (string, bool, error) {
 	return strings.Join(says, "；"), len(says) > 0, nil
 }
 
-// rechecked says what a recheck says: what affected its object, and through
-// what.
+// rechecked says what a recheck says: what changed that affected its
+// object, a source, a correction, the ontology or what it depends on, and
+// through what.
 func rechecked(r *semantic.Recheck) string {
 	var paths []string
 	for _, p := range r.Paths {
 		paths = append(paths, strings.Join(p, " → "))
 	}
-	return fmt.Sprintf("来源变化影响到 %s %s（%s；依赖路径 %s）", r.Kind, r.Object, strings.Join(r.Causes, "；"), strings.Join(paths, "；"))
+	return fmt.Sprintf("变化影响到 %s %s（%s；依赖路径 %s）", r.Kind, r.Object, strings.Join(r.Causes, "；"), strings.Join(paths, "；"))
 }
