@@ -30,7 +30,8 @@ const (
 // Runner's instance and intake Knowledge Runtime's, both of which the space
 // registers itself. The entry publishes items with no task to TopicNew and
 // those of a task to TopicTasks+<task>, a topic for each task of
-// TaskContracts; a member subscribing to TopicTasks+<task> is given that
+// TaskContracts, the entry alone publishing to these; a member subscribing
+// to TopicTasks+<task> is given that
 // task, one alone, and each task is given to a member; the members
 // subscribing to TopicNew are given tasks whose contracts let them add the
 // new candidates as nodes; neither the entry nor the intake is a member; the
@@ -49,13 +50,15 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 		task, ofTask := strings.CutPrefix(name, TopicTasks)
 		_, contracted := TaskContracts[task]
 		switch {
-		case name == TopicNew && slices.Contains(topic.Publishers, entry):
+		case name == TopicNew && slices.Equal(topic.Publishers, []string{entry}):
 			s.Topics[""] = name
+		case name == TopicNew:
+			bad = append(bad, fmt.Errorf("topic %q is for the entry %s alone to publish to, not %v", name, entry, topic.Publishers))
 		case !ofTask:
 		case !contracted:
 			bad = append(bad, fmt.Errorf("topic %q is of no task with a contract", name))
-		case !slices.Contains(topic.Publishers, entry):
-			bad = append(bad, fmt.Errorf("the entry %s does not publish to topic %q", entry, name))
+		case !slices.Equal(topic.Publishers, []string{entry}):
+			bad = append(bad, fmt.Errorf("topic %q is for the entry %s alone to publish to, not %v", name, entry, topic.Publishers))
 		case slices.Contains(topic.Subscribers, entry) || slices.Contains(topic.Subscribers, intake):
 			bad = append(bad, fmt.Errorf("the entry %s or the intake %s subscribes to topic %q, which members alone do", entry, intake, name))
 		case len(topic.Subscribers) == 0:
@@ -71,7 +74,9 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 		}
 	}
 	if _, ok := s.Topics[""]; !ok {
-		bad = append(bad, fmt.Errorf("the entry %s publishes to no topic %q", entry, TopicNew))
+		if !slices.Contains(a.Topics[TopicNew].Publishers, entry) {
+			bad = append(bad, fmt.Errorf("the entry %s publishes to no topic %q", entry, TopicNew))
+		}
 	} else if subs := a.Topics[TopicNew].Subscribers; len(subs) == 0 {
 		bad = append(bad, fmt.Errorf("no member subscribes to topic %q", TopicNew))
 	} else {
@@ -88,6 +93,11 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 	}
 	if t, ok := a.Topics[TopicChanges]; !ok || !slices.Contains(t.Subscribers, intake) {
 		bad = append(bad, fmt.Errorf("the intake %s subscribes to no topic %q", intake, TopicChanges))
+	}
+	for _, m := range slices.Sorted(maps.Keys(s.Tasks)) {
+		if !slices.Contains(a.Topics[TopicChanges].Publishers, m) {
+			bad = append(bad, fmt.Errorf("%s is given task %s, but publishes to no topic %q", m, s.Tasks[m], TopicChanges))
+		}
 	}
 	if err := errors.Join(bad...); err != nil {
 		return nil, fmt.Errorf("semanticagents: the space is not laid out by convention: %w", err)
@@ -385,16 +395,7 @@ func (l *layer) change(cause string) (runtime.Change, bool, error) {
 func rechecked(r *semantic.Recheck) string {
 	var says []string
 	for i, c := range r.Causes {
-		says = append(says, c+through(r.Paths[i]))
+		says = append(says, c+"，依赖路径 "+strings.Join(r.Paths[i], " → "))
 	}
 	return fmt.Sprintf("变化影响到 %s %s（%s）", r.Kind, r.Object, strings.Join(says, "；"))
-}
-
-// through says the path a change went through to the object it affected,
-// if it went through any.
-func through(path []string) string {
-	if len(path) == 0 {
-		return ""
-	}
-	return "，依赖路径 " + strings.Join(path, " → ")
 }

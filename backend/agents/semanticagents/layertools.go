@@ -236,7 +236,16 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 		data, _ := json.MarshalIndent(o, "", "  ") // the semantic layer's objects marshal
 		fmt.Fprintf(&b, "\n%s\n", data)
 	}
-	found := map[string]bool{}
+	// A candidate's name is an ID a member may give a node too: both are
+	// told, together.
+	candidates := map[string]*candidateView{}
+	for _, id := range ids {
+		c, err := v.candidate(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		candidates[id] = c
+	}
 	err := v.latest(ctx, func(s runtime.Snapshot) error {
 		fmt.Fprintf(&b, "语义版本 %d\n", s.Version())
 		for _, id := range ids {
@@ -244,32 +253,22 @@ func (v layerView) get(ctx context.Context, ids []string) (string, error) {
 			if err != nil {
 				return err
 			}
-			if len(kinds) == 0 {
-				continue
+			if len(kinds) > 0 {
+				if err := aroundOf(s, kinds, id, &b); err != nil {
+					return err
+				}
 			}
-			found[id] = true
-			if err := aroundOf(s, kinds, id, &b); err != nil {
-				return err
+			switch c := candidates[id]; {
+			case c != nil:
+				dump(c)
+			case len(kinds) == 0:
+				fmt.Fprintf(&b, "\n%s：没有这个对象\n", id)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		return "", err
-	}
-	// A candidate's name is an ID a member may give a node too: both are
-	// told.
-	for _, id := range ids {
-		c, err := v.candidate(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case c != nil:
-			dump(c)
-		case !found[id]:
-			fmt.Fprintf(&b, "\n%s：没有这个对象\n", id)
-		}
 	}
 	return b.String(), nil
 }
@@ -342,7 +341,7 @@ func aroundOf(s runtime.Snapshot, kinds []semantic.ObjectKind, id string, b *str
 		}
 		if r.State == semantic.Open {
 			for i, c := range r.Causes {
-				fmt.Fprintf(b, "  待复核：%s%s\n", c, through(r.Paths[i]))
+				fmt.Fprintf(b, "  待复核：%s，依赖路径 %s\n", c, strings.Join(r.Paths[i], " → "))
 			}
 		}
 	}

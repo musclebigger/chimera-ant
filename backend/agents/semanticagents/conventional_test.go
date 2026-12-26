@@ -107,10 +107,11 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 }
 
 // TestASpaceNotLaidOutByConventionIsRefused: a topic of no task, a task with
-// no topic, a topic of a task the entry does not publish to or no member
-// subscribes to, the entry or the intake given a task, a member of two tasks,
-// an entry publishing no new items, new items to no member or to one that
-// adds no nodes, an intake hearing no change requests are refused, each said.
+// no topic, a topic of a task or of new items another than the entry
+// publishes to, a task no member subscribes to, the entry or the intake given
+// a task, a member of two tasks or publishing no change requests, an entry
+// publishing no new items, new items to no member or to one that adds no
+// nodes, an intake hearing no change requests are refused, each said.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -123,7 +124,16 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		"a task with no topic": {func(ts map[string]collaboration.Topic) { delete(ts, "tasks.verify") }, `no topic "tasks.verify" for task verify`},
 		"a task the entry does not publish": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"relate-er"}, Subscribers: []string{"verify-er"}}
-		}, `the entry entry does not publish to topic "tasks.verify"`},
+		}, `topic "tasks.verify" is for the entry entry alone to publish to, not [relate-er]`},
+		"a task a member publishes too": {func(ts map[string]collaboration.Topic) {
+			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry", "relate-er"}, Subscribers: []string{"verify-er"}}
+		}, `topic "tasks.verify" is for the entry entry alone to publish to, not [entry relate-er]`},
+		"new items a member publishes too": {func(ts map[string]collaboration.Topic) {
+			ts[TopicNew] = collaboration.Topic{Publishers: []string{"entry", "relate-er"}, Subscribers: []string{"classify-er"}}
+		}, `topic "nodes.new" is for the entry entry alone to publish to, not [entry relate-er]`},
+		"a member given a task publishing no changes": {func(ts map[string]collaboration.Topic) {
+			ts[TopicChanges] = collaboration.Topic{Publishers: []string{"classify-er", "consolidate-er", "relate-er", "abstract-er"}, Subscribers: []string{"intake"}}
+		}, `verify-er is given task verify, but publishes to no topic "changes"`},
 		"a task given to no member": {func(ts map[string]collaboration.Topic) {
 			ts["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}}
 		}, `no member subscribes to topic "tasks.verify"`},
