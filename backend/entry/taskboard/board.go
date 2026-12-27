@@ -40,8 +40,8 @@ const (
 	Failed     State = "failed"      // the Evaluation did not end with a score, or with an answer to a task without a verifier
 )
 
-// over reports whether a task in state s is done with, one way or another.
-func (s State) over() bool { return s == Scored || s == Unscored || s == Failed }
+// Over reports whether a task in state s is done with, one way or another.
+func (s State) Over() bool { return s == Scored || s == Unscored || s == Failed }
 
 // Handover is a task handed over to an Evaluation.
 type Handover struct {
@@ -197,7 +197,7 @@ func (b *Board) load(id string) (*Submission, error) {
 	}
 	changed := false
 	for i := range s.Tasks {
-		if t := &s.Tasks[i]; t.State != Registered && !t.State.over() {
+		if t := &s.Tasks[i]; t.State != Registered && !t.State.Over() {
 			t.State, t.Reason, t.Updated = Failed, interrupted, time.Now()
 			changed = true
 		}

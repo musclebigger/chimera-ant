@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,7 @@ import (
 	krunner "knowledge/runner"
 	"knowledge/runtime"
 	knowledgesql "knowledge/runtime/sqlite"
+	"oversight/agenttrace"
 	"runner"
 	"semanticagents"
 	"taskagents"
@@ -90,7 +90,7 @@ func (s *server) evaluation(cfg evaluationConfig) (*evaluation.Evaluation, error
 	if err != nil {
 		return nil, err
 	}
-	e := &evaluator{s: s, groups: cfg.WorkerGroups, dir: filepath.Join(s.data, "evaluations"), self: self}
+	e := &evaluator{s: s, groups: cfg.WorkerGroups, dir: s.evaluationsDir(), self: self}
 	var bad []error
 	for _, space := range []struct {
 		flag, id string
@@ -216,12 +216,26 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 	if err != nil {
 		return "", nil, err
 	}
+	// The record is watched while it is written, and read from its file
+	// once it is closed: the file holds all it held by then.
+	e.s.records.Store(h.ID, events)
+	record := func(ev event) {
+		ev.Evaluation = h.ID
+		events.add(ev)
+	}
+	record(event{Kind: agenttrace.AnswerStarted, Time: time.Now().UTC()})
 	defer func() {
+		end := event{Kind: agenttrace.AnswerEnded, Time: time.Now().UTC()}
+		if err != nil {
+			end.Data = err.Error()
+		}
+		record(end)
 		if cerr := events.close(); err == nil {
 			err = cerr
 		}
+		e.s.records.Delete(h.ID)
 	}()
-	sp, err := e.spaces(h, at, rt, func(ev event) { events.add(ev) })
+	sp, err := e.spaces(h, at, rt, record)
 	if err != nil {
 		return "", nil, err
 	}
@@ -241,6 +255,10 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 		},
 		Gate:   &krunner.Gate{Runner: &krunner.Runner{Knowledge: rt, Space: sp.semantic, Budget: semanticBudget}, Builds: rt},
 		Rounds: taskRounds,
+		Facts: func(f taskagents.Fact) {
+			data, _ := json.Marshal(agenttrace.FactData{Round: f.Round, Task: f.Task, Worker: f.Worker, Detail: f.Detail}) // it always marshals
+			record(event{Space: spaceTaskAgents, Kind: agenttrace.FactPrefix + string(f.Kind), Data: string(data), Time: f.Time})
+		},
 	}
 	run := e.run
 	if run == nil {
@@ -268,6 +286,15 @@ func (e *evaluator) placesOf(h taskboard.Handover) evaluationPlaces {
 	return evaluationPlaces{dir: filepath.Join(sub, h.ID), knowledge: filepath.Join(sub, "knowledge.db")}
 }
 
+// The names of the Evaluation's spaces: the directories each keeps its
+// agents' workspace and conversations in, and the space its events say they
+// are of.
+const (
+	spaceTaskAgents = "task-agents"
+	spaceWorkers    = "workers"
+	spaceSemantic   = "semantic"
+)
+
 // evaluationSpaces are the three spaces of one Evaluation.
 type evaluationSpaces struct {
 	semantic   *semanticagents.Space
@@ -282,14 +309,14 @@ type evaluationSpaces struct {
 func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtime.Runtime, emit func(event)) (evaluationSpaces, error) {
 	of := func(space string) func(runner.Event) {
 		return func(ev runner.Event) {
-			emit(event{Task: cmp.Or(ev.Round, space), Agent: ev.Agent, Kind: ev.Kind, Data: string(ev.Data), Time: ev.Time})
+			emit(event{Space: space, Collaboration: ev.Collaboration, Round: ev.Round, Agent: ev.Agent, Kind: ev.Kind, Data: string(ev.Data), Time: ev.Time})
 		}
 	}
 	taskpack := harness.Tool{Name: "taskpack", Command: e.self, Args: []string{
 		"taskpack-tools", "-package", h.Dir, "-grant", strings.Join(h.Sources, ","), "-usage", filepath.Join(at.dir, "taskpack-usage.json")}}
 	semanticTools := harness.Tool{Name: "semantic", Command: e.self, Args: []string{"semantic-tools", "-knowledge", at.knowledge}}
 
-	semanticAssembly, err := e.spaceAssembly(e.semantic, at.dir, "semantic", func(_ string, h harnessSpec) []harness.Tool {
+	semanticAssembly, err := e.spaceAssembly(e.semantic, at.dir, spaceSemantic, func(_ string, h harnessSpec) []harness.Tool {
 		if slices.Contains(spaceKinds, h.Kind) {
 			return nil
 		}
@@ -302,16 +329,16 @@ func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtim
 	if err != nil {
 		return evaluationSpaces{}, err
 	}
-	semantic.Concurrency, semantic.Emit = e.semantic.Spec.Concurrency, of("semantic")
+	semantic.Concurrency, semantic.Emit = e.semantic.Spec.Concurrency, of(spaceSemantic)
 
-	workerAssembly, err := e.spaceAssembly(e.workers, at.dir, "workers", func(string, harnessSpec) []harness.Tool {
+	workerAssembly, err := e.spaceAssembly(e.workers, at.dir, spaceWorkers, func(string, harnessSpec) []harness.Tool {
 		return []harness.Tool{taskpack}
 	})
 	if err != nil {
 		return evaluationSpaces{}, err
 	}
 	groups := &workers.Groups{
-		Space:   workers.Space{Assembly: workerAssembly, Entry: e.workerEntry, Concurrency: e.workers.Spec.Concurrency, Emit: of("workers")},
+		Space:   workers.Space{Assembly: workerAssembly, Entry: e.workerEntry, Concurrency: e.workers.Spec.Concurrency, Emit: of(spaceWorkers)},
 		Package: h.Package,
 		Work:    rt,
 	}
@@ -319,7 +346,7 @@ func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtim
 		groups.Names = append(groups.Names, "worker-"+strconv.Itoa(i+1))
 	}
 
-	taskAssembly, err := e.spaceAssembly(e.taskAgents, at.dir, "task-agents", nil)
+	taskAssembly, err := e.spaceAssembly(e.taskAgents, at.dir, spaceTaskAgents, nil)
 	if err != nil {
 		return evaluationSpaces{}, err
 	}
@@ -327,7 +354,7 @@ func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtim
 		semantic: semantic,
 		workers:  groups,
 		taskAgents: taskagents.Space{Assembly: taskAssembly, Entry: e.taskEntry, Askers: e.askers,
-			Concurrency: e.taskAgents.Spec.Concurrency, Emit: of("task-agents")},
+			Concurrency: e.taskAgents.Spec.Concurrency, Emit: of(spaceTaskAgents)},
 	}, nil
 }
 

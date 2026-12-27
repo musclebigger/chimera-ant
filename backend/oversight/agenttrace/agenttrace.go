@@ -17,8 +17,8 @@ import (
 
 // Event is one entry of the record. Seq is its place in the record, from 1,
 // given by whoever writes the record in the order it writes; Time is when it
-// happened, for people to read, never to order by. Space, Collaboration,
-// Round and Agent say whose it is, those its source does not say left "": an
+// happened, for people to read, never to order by. Evaluation, Space,
+// Collaboration, Round and Agent say whose it is, those its source does not say left "": an
 // Evaluation's own event is of no collaboration, round or agent; a
 // collaboration's own, of no round or agent. Task is a test run's way of
 // saying whose an event is (the run's ID, or the round's), unused by an
@@ -26,6 +26,7 @@ import (
 type Event struct {
 	Seq           int       `json:"seq"`
 	Task          string    `json:"task,omitempty"`
+	Evaluation    string    `json:"evaluation,omitempty"`
 	Space         string    `json:"space,omitempty"`
 	Collaboration string    `json:"collaboration,omitempty"`
 	Round         string    `json:"round,omitempty"`

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"entry/taskboard"
 	"entry/taskpack"
+	"oversight/agenttrace"
 	"semanticagents"
 )
 
@@ -128,8 +132,14 @@ func TestE2ETaskBoardEvaluates(t *testing.T) {
 	sub := svc.submit(zipped(t, task, "task-5"))
 	started := time.Now()
 	deadline := started.Add(2 * time.Hour)
+	var watched chan watching
 	for {
 		svc.call("GET", "/api/taskboard/submissions/"+sub.ID, nil, &sub)
+		// Watched from the moment it is handed over, as a person would.
+		if id := sub.Tasks[0].Evaluation; id != "" && watched == nil {
+			watched = make(chan watching, 1)
+			go func() { watched <- watch(svc.url, id, 20) }()
+		}
 		if s := sub.Tasks[0].State; s == taskboard.Scored || s == taskboard.Unscored || s == taskboard.Failed {
 			break
 		}
@@ -161,6 +171,111 @@ func TestE2ETaskBoardEvaluates(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(data, "evaluations", sub.ID, "knowledge.db")); err != nil {
 		t.Errorf("the submission has no knowledge database: %v", err)
 	}
+
+	// Watched as it ran, the stream dropped and resumed: nothing missed or
+	// repeated, and the record read after is the same. The Evaluation
+	// stands where the board says; its three spaces and Task Agents' tasks
+	// are seen.
+	var w watching
+	select {
+	case w = <-watched:
+	case <-time.After(time.Minute):
+		t.Fatal("the stream watched did not end with the Evaluation")
+	}
+	if w.err != nil {
+		t.Fatalf("watching: %v", w.err)
+	}
+	for i, e := range w.events {
+		if e.Seq != i+1 || e.Evaluation != got.Evaluation {
+			t.Fatalf("watched event %d is %d of %q", i, e.Seq, e.Evaluation)
+		}
+	}
+	if w.end.State != recordComplete || w.end.Events != len(w.events) {
+		t.Errorf("the watched stream ended %+v after %d events", w.end, len(w.events))
+	}
+	var v evaluationView
+	svc.call("GET", "/api/evaluations/"+got.Evaluation, nil, &v)
+	if v.State != got.State || v.Record.State != recordComplete || v.Record.Events != len(w.events) {
+		t.Errorf("the Evaluation seen: %s, record %+v; the board says %s", v.State, v.Record, got.State)
+	}
+	seen := map[string]agenttrace.Space{}
+	for _, sp := range v.Summary.Spaces {
+		seen[sp.Space] = sp
+	}
+	for _, space := range []string{spaceTaskAgents, spaceWorkers, spaceSemantic} {
+		if len(seen[space].Collaborations) == 0 {
+			t.Errorf("no collaboration of %s seen: %+v", space, v.Summary)
+		}
+	}
+	if len(seen[spaceTaskAgents].Tasks) == 0 {
+		t.Errorf("no task of Task Agents seen: %+v", seen[spaceTaskAgents])
+	}
+	after, end := ending(t, stream(t, context.Background(), svc.url, got.Evaluation, ""))
+	if !sameEvents(after, w.events) || end.State != recordComplete {
+		t.Errorf("read after: %d events, %+v; watched %d", len(after), end, len(w.events))
+	}
+	t.Logf("watched %d events, the stream dropped after 20 and resumed; %d spaces, %d tasks of Task Agents",
+		len(w.events), len(v.Summary.Spaces), len(seen[spaceTaskAgents].Tasks))
+}
+
+// watching is what watch saw.
+type watching struct {
+	events []agenttrace.Event
+	end    recordView
+	err    error
+}
+
+// watch watches the Evaluation id at url to the end of its stream, dropping
+// the stream after drop events and resuming it from the last one's place.
+func watch(url, id string, drop int) (w watching) {
+	read := func(cursor string, most int) (bool, error) {
+		req, err := http.NewRequest(http.MethodGet, url+"/api/evaluations/"+id+"/events", nil)
+		if err != nil {
+			return false, err
+		}
+		if cursor != "" {
+			req.Header.Set("Last-Event-ID", cursor)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("events after %q: %s", cursor, resp.Status)
+		}
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(nil, 64<<20)
+		var name string
+		for n := 0; sc.Scan(); {
+			line := sc.Text()
+			if v, ok := strings.CutPrefix(line, "event: "); ok {
+				name = v
+			}
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			if name == "end" {
+				return true, json.Unmarshal([]byte(data), &w.end)
+			}
+			var e agenttrace.Event
+			if err := json.Unmarshal([]byte(data), &e); err != nil {
+				return false, err
+			}
+			w.events = append(w.events, e)
+			if n++; n == most {
+				return false, nil
+			}
+		}
+		return false, fmt.Errorf("the stream after %q broke off: %v", cursor, sc.Err())
+	}
+	ended, err := read("", drop)
+	if err == nil && !ended {
+		_, err = read(strconv.Itoa(len(w.events)), -1)
+	}
+	w.err = err
+	return w
 }
 
 // semanticAgents lays Semantic Agents out by their convention

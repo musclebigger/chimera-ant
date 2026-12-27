@@ -14,7 +14,7 @@
 u, _ := factory.Build(factory.Assembly{...}) // 见 factory
 
 answer, err := runner.Collaborate(ctx, u, "c1", "lead", "用户的输入", runner.Options{Concurrency: 4}, func(ev runner.Event) {
-    // ev.Round 为空是协作自己的事件，否则是这一轮的事件，ev.Agent 是跑这一轮的 agent
+    // ev.Collaboration 是这次协作的 ID（这里是 "c1"）；ev.Round 为空是协作自己的事件，否则是这一轮的事件，ev.Agent 是跑这一轮的 agent
 })
 ```
 

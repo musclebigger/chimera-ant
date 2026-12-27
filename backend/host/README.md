@@ -172,6 +172,8 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 | GET | `/api/taskboard/submissions` | Task Board：`{"evaluation", "submissions"}`，`evaluation` 说明看板会不会把题交给 Evaluation，`submissions` 是交过的任务，按交来的顺序，每道题带状态和分数，见下文"Task Board" |
 | POST | `/api/taskboard/submissions?by=&name=` | 交一个 Harbor 任务或 dataset，请求体是 zip；`by` 是登记人，必填；登记成功返回 201 和这份提交 |
 | GET | `/api/taskboard/submissions/{id}` | 一份提交 |
+| GET | `/api/evaluations/{id}` | 观察一次 Evaluation（只读）：看板上的题与状态、记录的状态、按空间组织的摘要，见下文"观察 Evaluation" |
+| GET | `/api/evaluations/{id}/events` | 一次 Evaluation 的记录，SSE，可从某个序号续接，见下文"观察 Evaluation" |
 | POST | `/api/trace/events` | 记录一个人类行为事件，立即返回 202，见下文"人类行为记录" |
 | GET | `/api/trace/events` | 记下的事件，可按 `actor`、`run`、`plane`、`kind`、`target`、`result` 筛选 |
 | GET | `/api/trace/health` | 记录情况：已保存、重复、丢弃、失败的数目和最近的丢失 |
@@ -229,10 +231,10 @@ test-runs/<id>/
 
 ### 实时事件
 
-`/api/test-runs/{id}/events` 是 SSE 流：先补发这次测试运行已经发生的所有事件，再实时推送新事件；运行结束后发送 `event: end` 并关闭连接。所以任何时候订阅，都能看到完整过程。每条事件是：
+`/api/test-runs/{id}/events` 是 SSE 流：先补发这次测试运行已经发生的所有事件，再实时推送新事件；运行结束后发送 `event: end` 并关闭连接。所以任何时候订阅，都能看到完整过程。每条事件带 `id: <序号>`，断线后可以带 `Last-Event-ID` 或 `?after=<序号>` 续接（同"观察 Evaluation"）。每条事件是：
 
 ```json
-{ "task": "轮次 id", "agent": "collector-1", "kind": "tool", "data": "{\"id\":\"call_1\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}", "time": "..." }
+{ "seq": 3, "task": "轮次 id", "agent": "collector-1", "kind": "tool", "data": "{\"id\":\"call_1\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}", "time": "..." }
 ```
 
 `task` 是测试运行的 id 时，是这次运行自己的事件：`state.running` 表示开始，`state.<状态>` 表示结束时的状态，`a2a.status` 是协作里的一条消息（`data` 是 A2A 的 `TaskStatusUpdateEvent`，`metadata.from` / `metadata.to` 是发送方和接收方，`""` 表示用户）。其余事件属于协作中的某一轮，`task` 是轮次的 id，`agent` 是跑这一轮的 agent：`blocked` 表示这一轮在等写权限（`data` 里说明在等谁），`state.running` 表示开始，`text` 是模型写出的文字（每条一条消息），`tool` 是 agent 调用的工具，`tool.result` 是工具返回的结果（`data` 的格式见 harness），`state.succeeded` / `state.failed` / `state.cancelled` 表示结束，其余是 agent 上报的其他进度。
@@ -320,6 +322,18 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 - **组装每题都再检查一次就绪**：服务运行期间凭证被删掉的话，这道题以失败结束并写明原因，不会带着空凭证去跑。
 - **预算**取真模型运行里够用的值（这些运行的经验记在蓝图里）：Semantic Run 3 层、60 轮、30 分钟、2000 万 token；Task Agents 每次决定最多问 20 次语义层，最多 3 轮。
 - **记忆**：交回给看板的记忆是这一题 Task Agents 经历的（`taskagents.Result.Memory`），不写判分结果，下一题仍是盲测。
+
+### 观察 Evaluation
+
+每次 Evaluation 的 `events.jsonl` 是它的记录（事件契约见 [oversight/agenttrace](../oversight/agenttrace/)），人从这里只读地看它的三个空间做了什么。观察不阻塞、不改变、不写入 Evaluation 的任何东西。
+
+- **每条事件说明是谁的**：`evaluation`（Evaluation ID）、`space`（`task-agents`、`workers`、`semantic`）、`collaboration`（协作 ID，由 runner 给出）、`round` 和 `agent`（轮次 ID 和跑这一轮的实例），加上 `seq`（这份记录里的序号，写入时按顺序给出）、`kind`、`data`、`time`（只供显示，不用来排序）。来源说不出的就留空：回答过程自己的事件没有空间，协作自己的事件没有轮次。
+- **Task Agents 的业务事实**单独上报，种类以 `taskagents.` 开头：`decided`（这一轮的决定）、`building` / `built`（首次构建）、`dispatched`、`reported`、`returned`（退回，同一运行组再做）、`accepted`、`dropped`、`failed`；`data` 是 `{"round", "task", "worker", "detail"}`。它们不属于任何协作，和协作里的 A2A 消息分开。
+- **回答过程的首尾**：`answer.started` 和 `answer.ended`（失败时 `data` 是原因）。
+- **状态分三层**：轮次的状态在事件里；Task Agents 每道题的处置在业务事实里；Evaluation 的状态以 Task Board 为准（`state`、`reason`）。回答结束后还要判分，判分可能失败，所以记录完整不等于 Evaluation 成功。
+- **记录的状态**（`record.state`）：`live` 正在写；`complete` 读到了 `answer.ended`；`incomplete` 读到的不全，`problem` 写明原因（某行被截断或损坏、没有写到回答结束、写盘失败）；`none` 还没有记录（看板说还没结束），或这次回答没有留下记录；`unreadable` 文件读不出来。
+- **只认看板登记的 Evaluation**：`{id}` 必须是看板某道题的 Evaluation ID，路径由看板的记录决定，别的一律 404。
+- **SSE**：每条事件带 `id: <序号>`。断线后浏览器会带 `Last-Event-ID` 重连，也可以用 `?after=<序号>`，只补发这之后的事件；超过已有事件数的序号返回 400。正在写的记录先补发已有的再实时推送；写完的从文件读。看板说没结束但记录还没建好时，流会等记录出现。最后发 `event: end`，`data` 是此刻记录的状态（同上面的 `record`）。旧记录里没有序号的事件按行号补上，没有空间和协作的就留空，不猜。
 
 ## 测试
 

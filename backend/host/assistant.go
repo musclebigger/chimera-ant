@@ -405,7 +405,7 @@ func (s *server) conversationEvents(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	return streamEvents(w, r, c.log)
+	return streamEvents(w, r, c.log, nil)
 }
 
 func (s *server) askAssistant(w http.ResponseWriter, r *http.Request) error {
