@@ -24,7 +24,9 @@ type Options struct {
 
 const defaultConcurrency = 4
 
-// Event is something that happened in a collaboration. Round and Agent are
+// Event is something that happened in a collaboration. Collaboration is the
+// ID of the collaboration it happened in, for each of its events. Round and
+// Agent are
 // "" for the collaboration's own events, its A2A events
 // (collaboration.EventA2A), and name the round and the agent taking it for a
 // round's: "blocked" when it has to wait for write access (the data says for
@@ -32,11 +34,12 @@ const defaultConcurrency = 4
 // "state.cancelled" when it ends, and whatever its harness reports in
 // between, such as harness.EventText and harness.EventTool.
 type Event struct {
-	Round string
-	Agent string
-	Kind  string
-	Data  []byte
-	Time  time.Time
+	Collaboration string
+	Round         string
+	Agent         string
+	Kind          string
+	Data          []byte
+	Time          time.Time
 }
 
 // Collaborate runs the collaboration with the given ID of u's team (see
@@ -55,7 +58,7 @@ func Collaborate(ctx context.Context, u *factory.Unit, id, entry, input string, 
 	report := func(ev Event) {
 		mu.Lock()
 		defer mu.Unlock()
-		ev.Time = time.Now().UTC()
+		ev.Collaboration, ev.Time = id, time.Now().UTC()
 		emit(ev)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
