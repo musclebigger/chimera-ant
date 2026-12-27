@@ -1,7 +1,8 @@
 import { Upload } from "lucide-react"
-import { type SubmitEvent, useRef, useState } from "react"
+import { type SubmitEvent, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
+import { ApiError } from "@/api/client"
 import { Field } from "@/components/field"
 import { PageHeader } from "@/components/page-header"
 import { Loading, LoadError } from "@/components/query-state"
@@ -123,17 +124,26 @@ function SubmitCard() {
   const [zip, setZip] = useState<File>()
   const [by, setBy] = useState("")
   const [name, setName] = useState("")
-  // Why the last submission was refused, kept until the form changes: one
-  // line for each task that did not pass.
-  const [refused, setRefused] = useState("")
+  // Why the last submission did not go, kept until the form changes: the
+  // board's reasons, one line for each task that did not pass, or that the
+  // service did not answer.
+  const [failure, setFailure] = useState<{ title: string; message: string }>()
   const file = useRef<HTMLInputElement>(null)
   const submit = useSubmit()
   const tooLarge = !!zip && zip.size > maxUpload
 
+  // The form is held while a submission is checked, which takes the focus
+  // from it: given back once the check ends.
+  const checking = useRef(false)
+  useEffect(() => {
+    if (checking.current && !submit.isPending) file.current?.focus()
+    checking.current = submit.isPending
+  }, [submit.isPending])
+
   const send = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!zip || tooLarge) return
-    setRefused("")
+    setFailure(undefined)
     submit.mutate(
       { zip, by, name },
       {
@@ -143,12 +153,19 @@ function SubmitCard() {
           setName("")
           if (file.current) file.current.value = ""
         },
-        onError: (error) => setRefused(error.message),
+        // The board refuses a submission with a 4xx, saying why; anything else
+        // is the service not taking it, and nothing is registered.
+        onError: (error) =>
+          setFailure(
+            error instanceof ApiError && error.status < 500
+              ? { title: "提交被拒", message: error.message }
+              : { title: "没有提交成功", message: `服务没有收下（${error.message}），看板上什么也没登记，可以再交一次。` },
+          ),
       },
     )
   }
   const changed = <T,>(set: (value: T) => void) => (value: T) => {
-    setRefused("")
+    setFailure(undefined)
     set(value)
   }
 
@@ -184,10 +201,10 @@ function SubmitCard() {
             <Field label="名称" htmlFor="taskboard-name" hint="可选：不填就用任务或 dataset 自己的名字。">
               <Input id="taskboard-name" value={name} onChange={(e) => changed(setName)(e.target.value)} />
             </Field>
-            {refused && (
+            {failure && (
               <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
-                <div className="mb-1 font-medium">提交被拒</div>
-                <div className="break-words whitespace-pre-wrap">{refused}</div>
+                <div className="mb-1 font-medium">{failure.title}</div>
+                <div className="break-words whitespace-pre-wrap">{failure.message}</div>
               </div>
             )}
             <Button type="submit" className="w-full" disabled={!zip || tooLarge || !by.trim() || submit.isPending}>

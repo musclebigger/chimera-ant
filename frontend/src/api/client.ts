@@ -30,7 +30,7 @@ export class ApiError extends Error {
  * the content type given.
  */
 export async function request<T>(method: string, path: string, body?: unknown, contentType = "application/json"): Promise<T> {
-  const json = contentType === "application/json"
+  const json = contentType.split(";")[0].trim() === "application/json"
   const response = await fetch(`/api${path}`, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": contentType },
