@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { ApiError, request } from "@/api/client"
+import { request } from "@/api/client"
 
 import { type Board, refreshEvery, type Submission, submitQuery } from "./board"
 
@@ -14,18 +14,8 @@ export const useBoard = () =>
   })
 
 /** Submits a zip, a Harbor task or a dataset, as by, under name if given. */
-async function submit(zip: File, by: string, name: string): Promise<Submission> {
-  const response = await fetch(`/api/taskboard/submissions?${submitQuery(by, name)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/zip" },
-    body: zip,
-  })
-  const payload = await response.json().catch(() => null)
-  if (!response.ok) {
-    throw new ApiError(response.status, payload?.error ?? `${response.status} ${response.statusText}`)
-  }
-  return payload as Submission
-}
+const submit = (zip: File, by: string, name: string) =>
+  request<Submission>("POST", `/taskboard/submissions?${submitQuery(by, name)}`, zip, "application/zip")
 
 export function useSubmit() {
   const client = useQueryClient()

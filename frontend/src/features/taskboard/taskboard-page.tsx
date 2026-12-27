@@ -161,37 +161,40 @@ function SubmitCard() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={send} className="space-y-4">
-          <Field
-            label="zip"
-            htmlFor="taskboard-zip"
-            hint="一个 Harbor 任务或一个 dataset，可以套在一个目录里；最多 256 MiB。"
-            error={tooLarge && "超过 256 MiB，看板不收。"}
-          >
-            <Input
-              id="taskboard-zip"
-              ref={file}
-              type="file"
-              accept=".zip,application/zip"
-              onChange={(e) => changed(setZip)(e.target.files?.[0])}
-            />
-          </Field>
-          <Field label="提交人" htmlFor="taskboard-by">
-            <Input id="taskboard-by" value={by} onChange={(e) => changed(setBy)(e.target.value)} />
-          </Field>
-          <Field label="名称" htmlFor="taskboard-name" hint="可选：不填就用任务或 dataset 自己的名字。">
-            <Input id="taskboard-name" value={name} onChange={(e) => changed(setName)(e.target.value)} />
-          </Field>
-          {refused && (
-            <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
-              <div className="mb-1 font-medium">提交被拒</div>
-              <div className="break-words whitespace-pre-wrap">{refused}</div>
-            </div>
-          )}
-          <Button type="submit" className="w-full" disabled={!zip || tooLarge || !by.trim() || submit.isPending}>
-            <Upload />
-            {submit.isPending ? "校验中…" : "提交"}
-          </Button>
+        <form onSubmit={send}>
+          {/* Held while a submission is checked, which may take minutes: its answer is about the form as sent. */}
+          <fieldset disabled={submit.isPending} className="space-y-4">
+            <Field
+              label="zip"
+              htmlFor="taskboard-zip"
+              hint="一个 Harbor 任务或一个 dataset，可以套在一个目录里；最多 256 MiB。"
+              error={tooLarge && <span role="alert">超过 256 MiB，看板不收。</span>}
+            >
+              <Input
+                id="taskboard-zip"
+                ref={file}
+                type="file"
+                accept=".zip,application/zip"
+                onChange={(e) => changed(setZip)(e.target.files?.[0])}
+              />
+            </Field>
+            <Field label="提交人" htmlFor="taskboard-by">
+              <Input id="taskboard-by" value={by} onChange={(e) => changed(setBy)(e.target.value)} />
+            </Field>
+            <Field label="名称" htmlFor="taskboard-name" hint="可选：不填就用任务或 dataset 自己的名字。">
+              <Input id="taskboard-name" value={name} onChange={(e) => changed(setName)(e.target.value)} />
+            </Field>
+            {refused && (
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+                <div className="mb-1 font-medium">提交被拒</div>
+                <div className="break-words whitespace-pre-wrap">{refused}</div>
+              </div>
+            )}
+            <Button type="submit" className="w-full" disabled={!zip || tooLarge || !by.trim() || submit.isPending}>
+              <Upload />
+              {submit.isPending ? "校验中…" : "提交"}
+            </Button>
+          </fieldset>
         </form>
       </CardContent>
     </Card>
