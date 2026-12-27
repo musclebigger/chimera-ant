@@ -1,6 +1,7 @@
 import { Upload } from "lucide-react"
 import { type SubmitEvent, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
+import { Link } from "react-router"
 
 import { ApiError } from "@/api/client"
 import { Field } from "@/components/field"
@@ -106,6 +107,7 @@ function TaskRow({ task }: { task: Task }) {
       </TableCell>
       <TableCell>
         <Badge variant={state.variant}>{state.label}</Badge>
+        {task.evaluation && <Link className="mt-1 block whitespace-nowrap text-xs underline underline-offset-2" to={"/evaluations/" + encodeURIComponent(task.evaluation)}>查看过程</Link>}
       </TableCell>
       <TableCell className="text-right font-mono">{task.reward === undefined ? "—" : task.reward}</TableCell>
       <TableCell className="max-w-80">

@@ -28,7 +28,9 @@ describe("take", () => {
     const t = take(nothingTaken, "e1", ev(1, "e2"))
     expect(t.events).toEqual([])
     expect(t.foreign).toContain("e2")
-    expect(take(nothingTaken, "e1", ev(1, undefined)).events).toHaveLength(1)
+    const legacy: TraceEvent = { seq: 1, kind: "text", time: "" }
+    expect(legacy).not.toHaveProperty("evaluation")
+    expect(take(nothingTaken, "e1", legacy).events).toEqual([legacy])
   })
 })
 

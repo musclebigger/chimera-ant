@@ -37,7 +37,16 @@ import (
 // configures) answer it, and the task's verifier scores the answer, in
 // Docker. The board shows the task scored. The service's data is kept under
 // .runs/<test>/<time>/.
-func TestE2ETaskBoardEvaluates(t *testing.T) {
+func TestE2ETaskBoardEvaluates(t *testing.T) { testE2ETaskBoardEvaluates(t, false) }
+
+func TestE2ETaskBoardEvaluatesBrowser(t *testing.T) {
+	if os.Getenv("FUWALLS_BROWSER") == "" {
+		t.Skip("FUWALLS_BROWSER enables the real Edge browser test; build frontend first")
+	}
+	testE2ETaskBoardEvaluates(t, true)
+}
+
+func testE2ETaskBoardEvaluates(t *testing.T, browser bool) {
 	env := readEnvFile(t, "../.env")
 	for _, key := range []string{"CC_BASE_URL", "CC_MODEL", "CC_API_KEY", "CODEX_BASE_URL", "CODEX_MODEL", "CODEX_API_KEY"} {
 		if env[key] == "" {
@@ -129,7 +138,13 @@ func TestE2ETaskBoardEvaluates(t *testing.T) {
 	if !board.Evaluation {
 		t.Fatal("the board says it hands no task over")
 	}
-	sub := svc.submit(zipped(t, task, "task-5"))
+	var sub taskboard.Submission
+	var finishBrowser func()
+	if browser {
+		sub, finishBrowser = browserSubmit(t, svc, data, zipped(t, task, "task-5"))
+	} else {
+		sub = svc.submit(zipped(t, task, "task-5"))
+	}
 	started := time.Now()
 	deadline := started.Add(2 * time.Hour)
 	var watched chan watching
@@ -147,6 +162,9 @@ func TestE2ETaskBoardEvaluates(t *testing.T) {
 			t.Fatalf("the task is still %s after %s", sub.Tasks[0].State, time.Since(started).Round(time.Second))
 		}
 		time.Sleep(10 * time.Second)
+	}
+	if finishBrowser != nil {
+		finishBrowser()
 	}
 	got := sub.Tasks[0]
 	want, err := os.ReadFile(filepath.Join(task, "tests", "answer.txt"))
