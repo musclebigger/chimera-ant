@@ -61,6 +61,20 @@ func (s *server) handOver(ctx context.Context, e *evaluation.Evaluation) error {
 	return nil
 }
 
+// handedOver waits until the board stops handing its tasks over, or ctx is
+// done, saying so.
+func (s *server) handedOver(ctx context.Context) error {
+	if s.handing == nil {
+		return nil
+	}
+	select {
+	case <-s.handing:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the task board still hands a task over: %w", context.Cause(ctx))
+	}
+}
+
 // handingOver reports whether the board hands its tasks over now: it was
 // started with an Evaluation, and has not stopped.
 func (s *server) handingOver() bool {

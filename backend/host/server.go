@@ -121,14 +121,7 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 // shutdown cancels every test run still going and waits until each has wound
 // down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx))
-	if s.handing != nil {
-		select {
-		case <-s.handing:
-		case <-ctx.Done():
-			err = errors.Join(err, fmt.Errorf("the task board still hands a task over: %w", context.Cause(ctx)))
-		}
-	}
+	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx), s.handedOver(ctx))
 	if s.traceClose != nil {
 		err = errors.Join(err, s.traceClose())
 	}

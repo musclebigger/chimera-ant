@@ -287,8 +287,8 @@ func TestTheAgentsAreGivenAbsolutePaths(t *testing.T) {
 }
 
 // TestTheServiceWaitsForTheBoardToStop: shutting down, the service waits
-// until the board stops handing its tasks over, and says so if it does not
-// in time.
+// until the board stops handing its tasks over (handedOver, which shutdown
+// waits on), and says so if it does not in time.
 func TestTheServiceWaitsForTheBoardToStop(t *testing.T) {
 	_, s, cfg := evaluationFixture(t)
 	e, err := s.evaluation(cfg)
@@ -302,12 +302,12 @@ func TestTheServiceWaitsForTheBoardToStop(t *testing.T) {
 	}
 	late, end := context.WithCancel(context.Background())
 	end()
-	if err := s.shutdown(late); err == nil || !strings.Contains(err.Error(), "still hands a task over") {
-		t.Errorf("shutting down while the board hands over: %v", err)
+	if err := s.handedOver(late); err == nil || !strings.Contains(err.Error(), "still hands a task over") {
+		t.Errorf("waiting while the board hands over: %v", err)
 	}
 	cancel()
-	if err := s.shutdown(context.Background()); err != nil {
-		t.Errorf("shutting down once it stops: %v", err)
+	if err := s.handedOver(context.Background()); err != nil {
+		t.Errorf("waiting once it stops: %v", err)
 	}
 	if s.handingOver() {
 		t.Error("the board hands tasks over after the service shut down")
