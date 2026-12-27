@@ -70,58 +70,71 @@ func main() {
 	flag.IntVar(&evaluation.WorkerGroups, "worker-groups", 2, "how many Worker groups of the Evaluation work at once")
 	flag.StringVar(&evaluation.Harbor, "harbor", "", "the harbor command that scores an answer by its task's verifier; without it, a scored task fails")
 	flag.Parse()
-	if err := run(*addr, *data, *knowledge, origins, assistant, evaluation); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, *addr, *data, *knowledge, origins, assistant, evaluation); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// run serves until interrupted, handing the Task Board's tasks over to the
+// run serves until ctx is done, handing the Task Board's tasks over to the
 // Evaluation, if evaluation describes one, then stops taking requests and
-// lets every test run and Evaluation still going cancel and wind down.
-func run(addr, data, knowledge string, origins []string, assistant assistantConfig, evaluation evaluationConfig) error {
+// lets every test run and Evaluation still going cancel and wind down. The
+// data directory is the service's alone while it runs, and nothing in it is
+// opened before the service holds it and its address: another service on it
+// would take the tasks this one hands over for interrupted.
+func run(ctx context.Context, addr, data, knowledge string, origins []string, assistant assistantConfig, evaluation evaluationConfig) error {
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		return err
+	}
+	release, err := lockData(data)
+	if err != nil {
+		return err
+	}
+	defer release()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
 	s, err := newServer(data, knowledge, builtinKinds())
 	if err != nil {
 		return err
 	}
 	s.origins, s.assistantConfig = origins, assistant
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	e, err := s.evaluation(evaluation)
+	if err == nil {
+		err = s.handOver(ctx, e)
+	}
 	if err != nil {
 		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), s.shutdown(ctx))
-	}
-	// Bound before anything is handed over: a service that cannot serve
-	// leaves every task as it was.
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		return errors.Join(err, s.shutdown(ctx))
-	}
-	if err := s.handOver(ctx, e); err != nil {
-		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), l.Close(), s.shutdown(ctx))
 	}
 	srv := &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// Interrupting ends open event streams too.
+		// Stopping ends open event streams too.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	log.Printf("serving on http://%s with data in %s", addr, s.data)
 
+	var serveErr error
 	select {
-	case err := <-served:
+	case serveErr = <-served:
 		// What goes on winds down all the same.
 		stop()
-		wind, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		return errors.Join(err, s.shutdown(wind))
 	case <-ctx.Done():
+		log.Print("stopping")
 	}
-	log.Print("stopping")
 	wind, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return errors.Join(srv.Shutdown(wind), s.shutdown(wind))
+	if serveErr == nil {
+		serveErr = srv.Shutdown(wind)
+	}
+	return errors.Join(serveErr, s.shutdown(wind))
 }
 
 // serveTools serves the Knowledge Control Plane assistant's tools over MCP,
@@ -229,3 +242,11 @@ func serveLayer(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	defer rt.Close()
 	return semanticagents.ServeLayer(context.Background(), rt, *inherited, in, out)
 }
+
+// lockFile, in the data directory, is held by the service using it (see
+// lockData).
+const lockFile = ".lock"
+
+// errDataInUse is wrapped by the error of starting on a data directory
+// another service holds.
+var errDataInUse = errors.New("another service uses the data directory")

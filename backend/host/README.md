@@ -18,6 +18,8 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 - `-worker-groups`：Evaluation 里同时干活的 Worker 运行组数，默认 2。
 - `-harbor`：harbor 命令，按每道题自己的 verifier 判分（在 Docker 里）。不给时，带判分的题一律判失败，不判分的题照常回答；给了 `-harbor` 却没给三份组装，服务不启动。
 
+一个数据目录同一时间只给一个服务用：服务启动时先独占数据目录（持有其中的 `.lock`，进程退出时由操作系统释放），再绑定监听地址，两样都拿到之后才打开目录里的任何东西。另一个服务在用这个数据目录，或者地址被占用时，服务不启动，目录里的东西一个字节也不动。不独占的话，后起的服务打开看板时，会把前一个服务正在做的题记为中断。
+
 按 Ctrl+C 停止：不再接收请求，正在进行的测试运行和 Evaluation 会被取消并清理干净。
 
 ### 给 agent 的工具服务
@@ -33,6 +35,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 ```
 data/
+├── .lock                  正在用这个目录的服务持有它，见上文
 ├── credentials.json       凭证，只在服务器上手工维护
 ├── prompts/               prompt 片段，roles/reviewer.md 就是片段 "roles/reviewer"
 ├── assemblies/<id>.json   每个组装一个文件

@@ -64,6 +64,9 @@ type evaluator struct {
 	taskEntry, workerEntry, runner string
 	intake                         string
 	askers                         []string
+	// run runs a taskagents.Evaluation; nil runs it as it is
+	// (taskagents.Evaluation.Run). Tests script it.
+	run func(*taskagents.Evaluation, context.Context, taskagents.Task) (taskagents.Result, error)
 }
 
 var _ evaluation.Answerer = (*evaluator)(nil)
@@ -239,7 +242,11 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 		Gate:   &krunner.Gate{Runner: &krunner.Runner{Knowledge: rt, Space: sp.semantic, Budget: semanticBudget}, Builds: rt},
 		Rounds: taskRounds,
 	}
-	res, err := ev.Run(ctx, task)
+	run := e.run
+	if run == nil {
+		run = (*taskagents.Evaluation).Run
+	}
+	res, err := run(ev, ctx, task)
 	if err := errors.Join(err, saveJSON(filepath.Join(at.dir, "result.json"), res)); err != nil {
 		return "", nil, err
 	}
