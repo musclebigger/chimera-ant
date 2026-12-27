@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { type Board, changing, over, type State, stateOf, submitQuery, type Task } from "./board"
+import { type Board, changing, over, refreshEvery, type State, stateOf, submitQuery, type Task } from "./board"
 
 const task = (state: State): Task => ({ dir: ".", name: "dabstep/task-5", task_type: "数据分析", scored: true, state, updated: "" })
 const board = (evaluation: boolean, ...states: State[]): Board => ({
@@ -41,6 +41,13 @@ describe("changing", () => {
   it("ends once every task has ended", () => {
     expect(changing(board(true, "scored", "unscored", "failed"))).toBe(false)
     expect(changing({ evaluation: true, submissions: [] })).toBe(false)
+  })
+})
+
+describe("refreshEvery", () => {
+  it("reads the board often while it is to change, seldom else", () => {
+    expect(refreshEvery(board(true, "running"))).toBe(3000)
+    expect(refreshEvery(board(true, "scored"))).toBe(30000)
   })
 })
 

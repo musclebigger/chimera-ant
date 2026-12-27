@@ -33,10 +33,14 @@ export interface Submission {
 }
 
 export interface Board {
-  /** Whether the board hands its tasks over to an Evaluation. */
+  /** Whether the board hands its tasks over to an Evaluation now. */
   evaluation: boolean
+  /** In the order they came in, the earliest first. */
   submissions: Submission[]
 }
+
+/** The largest zip the board takes, in bytes. */
+export const maxUpload = 256 << 20
 
 const states: Record<State, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   registered: { label: "已登记", variant: "outline" },
@@ -62,6 +66,12 @@ export const changing = (board: Board) =>
   board.submissions.some((s) =>
     s.tasks.some((t) => (t.state === "registered" ? board.evaluation : !over(t.state))),
   )
+
+/**
+ * How often the board is read again, in milliseconds: often while it is to
+ * change on its own, seldom else, so that what another submits shows too.
+ */
+export const refreshEvery = (board: Board) => (changing(board) ? 3000 : 30000)
 
 /** The query a zip is submitted with: who submits it, and its name, if given. */
 export function submitQuery(by: string, name: string): string {

@@ -2,16 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { ApiError, request } from "@/api/client"
 
-import { type Board, changing, type Submission, submitQuery } from "./board"
+import { type Board, refreshEvery, type Submission, submitQuery } from "./board"
 
 const boardKey = ["taskboard"]
 
-// While a task is still to change, the board is read again every few seconds.
 export const useBoard = () =>
   useQuery({
     queryKey: boardKey,
     queryFn: () => request<Board>("GET", "/taskboard/submissions"),
-    refetchInterval: (query) => (query.state.data && changing(query.state.data) ? 3000 : false),
+    refetchInterval: (query) => (query.state.data ? refreshEvery(query.state.data) : false),
   })
 
 /** Submits a zip, a Harbor task or a dataset, as by, under name if given. */

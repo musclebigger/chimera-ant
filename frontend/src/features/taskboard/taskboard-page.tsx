@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/lib/format"
 
 import { useBoard, useSubmit } from "./api"
-import { type Submission, stateOf, type Task } from "./board"
+import { maxUpload, type Submission, stateOf, type Task } from "./board"
 
 /**
  * The Task Board: people submit Harbor tasks and datasets, zipped, and see
@@ -39,7 +39,7 @@ export function TaskBoardPage() {
             <>
               {!board.data.evaluation && (
                 <div className="rounded-lg border border-dashed bg-background px-4 py-3 text-sm text-muted-foreground">
-                  服务没有带着 Evaluation 启动：交来的题只登记，不转交，一直是「已登记」。
+                  看板现在不转交任务，交来的题一直是「已登记」：服务没有带着 Evaluation 启动，或者转交已经停止（原因在服务日志里）。
                 </div>
               )}
               {board.data.submissions.length === 0 ? (
@@ -123,12 +123,17 @@ function SubmitCard() {
   const [zip, setZip] = useState<File>()
   const [by, setBy] = useState("")
   const [name, setName] = useState("")
+  // Why the last submission was refused, kept until the form changes: one
+  // line for each task that did not pass.
+  const [refused, setRefused] = useState("")
   const file = useRef<HTMLInputElement>(null)
   const submit = useSubmit()
+  const tooLarge = !!zip && zip.size > maxUpload
 
   const send = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!zip) return
+    if (!zip || tooLarge) return
+    setRefused("")
     submit.mutate(
       { zip, by, name },
       {
@@ -138,9 +143,13 @@ function SubmitCard() {
           setName("")
           if (file.current) file.current.value = ""
         },
-        onError: (error) => toast.error("提交被拒", { description: error.message }),
+        onError: (error) => setRefused(error.message),
       },
     )
+  }
+  const changed = <T,>(set: (value: T) => void) => (value: T) => {
+    setRefused("")
+    set(value)
   }
 
   return (
@@ -153,22 +162,33 @@ function SubmitCard() {
       </CardHeader>
       <CardContent>
         <form onSubmit={send} className="space-y-4">
-          <Field label="zip" htmlFor="taskboard-zip" hint="一个 Harbor 任务或一个 dataset，可以套在一个目录里；最多 256 MiB。">
+          <Field
+            label="zip"
+            htmlFor="taskboard-zip"
+            hint="一个 Harbor 任务或一个 dataset，可以套在一个目录里；最多 256 MiB。"
+            error={tooLarge && "超过 256 MiB，看板不收。"}
+          >
             <Input
               id="taskboard-zip"
               ref={file}
               type="file"
               accept=".zip,application/zip"
-              onChange={(e) => setZip(e.target.files?.[0])}
+              onChange={(e) => changed(setZip)(e.target.files?.[0])}
             />
           </Field>
           <Field label="提交人" htmlFor="taskboard-by">
-            <Input id="taskboard-by" value={by} onChange={(e) => setBy(e.target.value)} />
+            <Input id="taskboard-by" value={by} onChange={(e) => changed(setBy)(e.target.value)} />
           </Field>
           <Field label="名称" htmlFor="taskboard-name" hint="可选：不填就用任务或 dataset 自己的名字。">
-            <Input id="taskboard-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="taskboard-name" value={name} onChange={(e) => changed(setName)(e.target.value)} />
           </Field>
-          <Button type="submit" className="w-full" disabled={!zip || !by.trim() || submit.isPending}>
+          {refused && (
+            <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+              <div className="mb-1 font-medium">提交被拒</div>
+              <div className="break-words whitespace-pre-wrap">{refused}</div>
+            </div>
+          )}
+          <Button type="submit" className="w-full" disabled={!zip || tooLarge || !by.trim() || submit.isPending}>
             <Upload />
             {submit.isPending ? "校验中…" : "提交"}
           </Button>
