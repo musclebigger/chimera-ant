@@ -86,19 +86,28 @@ func run(addr, data, knowledge string, origins []string, assistant assistantConf
 	s.origins, s.assistantConfig = origins, assistant
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := s.handOver(ctx, evaluation); err != nil {
+	e, err := s.evaluation(evaluation)
+	if err != nil {
 		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), s.shutdown(ctx))
 	}
+	// Bound before anything is handed over: a service that cannot serve
+	// leaves every task as it was.
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return errors.Join(err, s.shutdown(ctx))
+	}
+	if err := s.handOver(ctx, e); err != nil {
+		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), l.Close(), s.shutdown(ctx))
+	}
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Interrupting ends open event streams too.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	served := make(chan error, 1)
-	go func() { served <- srv.ListenAndServe() }()
-	log.Printf("serving on http://%s with data in %s", addr, data)
+	go func() { served <- srv.Serve(l) }()
+	log.Printf("serving on http://%s with data in %s", addr, s.data)
 
 	select {
 	case err := <-served:
@@ -188,23 +197,25 @@ func serveKnowledge(args []string, in io.ReadCloser, out io.WriteCloser) error {
 // serveLayer serves Semantic Agents the semantic layer to read over MCP,
 // reading in and answering on out: that of the knowledge database args name
 // with -knowledge, opened to read alone, each tool reading its latest
-// version, and the ontology package the run drafts its ontology from, read
-// on each call from the file -inherited names: the package may be written
-// there after the tools start, and no file there is no package, but the
-// file's directory must be. A member of Semantic Agents starts it on its
+// version, and, if -inherited names a file, the ontology package the run
+// drafts its ontology from, read from it on each call: the package may be
+// written there after the tools start, and no file there is no package, but
+// the file's directory must be. A member of Semantic Agents starts it on its
 // stdio, as the service's own executable, with "semantic-tools" first.
 func serveLayer(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	fs := flag.NewFlagSet("semantic-tools", flag.ContinueOnError)
 	knowledge := fs.String("knowledge", "", "the knowledge database")
-	inherited := fs.String("inherited", "", "the file the ontology package the run drafts from is written to, read on each call: none there is no package")
+	inherited := fs.String("inherited", "", "the file the ontology package the run drafts from is written to, read on each call: none there is no package (default: the run drafts from none)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *knowledge == "" || *inherited == "" {
-		return errors.New("semantic-tools: -knowledge names the knowledge database, -inherited the file of the ontology package the run drafts from")
+	if *knowledge == "" {
+		return errors.New("semantic-tools: -knowledge names the knowledge database")
 	}
-	if dir, err := os.Stat(filepath.Dir(*inherited)); err != nil || !dir.IsDir() {
-		return fmt.Errorf("semantic-tools: -inherited %s is in no directory", *inherited)
+	if *inherited != "" {
+		if dir, err := os.Stat(filepath.Dir(*inherited)); err != nil || !dir.IsDir() {
+			return fmt.Errorf("semantic-tools: -inherited %s is in no directory", *inherited)
+		}
 	}
 	store, err := knowledgesql.OpenReadOnly(*knowledge)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"entry/taskboard"
+	"evaluation"
 )
 
 // The Task Board (entry/taskboard): people submit Harbor tasks and datasets,
@@ -40,13 +41,11 @@ type boardLimits struct {
 
 var defaultBoardLimits = boardLimits{upload: 256 << 20, unzipped: taskboard.Limits{Bytes: 1 << 30, Entries: 100_000}}
 
-// handOver hands the board's tasks over, in turn, to the Evaluation cfg
-// describes, until ctx is done; it hands over nothing if cfg describes none.
-// It fails, handing over nothing, if the Evaluation cannot run.
-func (s *server) handOver(ctx context.Context, cfg evaluationConfig) error {
-	e, err := s.evaluation(cfg)
-	if err != nil || e == nil {
-		return err
+// handOver hands the board's tasks over, in turn, to e, until ctx is done;
+// it hands over nothing if e is nil.
+func (s *server) handOver(ctx context.Context, e *evaluation.Evaluation) error {
+	if e == nil {
+		return nil
 	}
 	b, err := s.taskBoard()
 	if err != nil {
@@ -60,6 +59,20 @@ func (s *server) handOver(ctx context.Context, cfg evaluationConfig) error {
 		}
 	}()
 	return nil
+}
+
+// handingOver reports whether the board hands its tasks over now: it was
+// started with an Evaluation, and has not stopped.
+func (s *server) handingOver() bool {
+	if s.handing == nil {
+		return false
+	}
+	select {
+	case <-s.handing:
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *server) taskBoard() (*taskboard.Board, error) {
@@ -81,7 +94,7 @@ func (s *server) listSubmissions(w http.ResponseWriter, _ *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, boardView{Evaluation: s.handing != nil, Submissions: append([]taskboard.Submission{}, b.Submissions()...)})
+	return writeJSON(w, http.StatusOK, boardView{Evaluation: s.handingOver(), Submissions: append([]taskboard.Submission{}, b.Submissions()...)})
 }
 
 func (s *server) getSubmission(w http.ResponseWriter, r *http.Request) error {

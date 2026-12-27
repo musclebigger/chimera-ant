@@ -42,7 +42,7 @@ runner := &krunner.Runner{Knowledge: runtime, Space: space, Budget: budget}
 
 不合约定（话题不是某项任务的、某项任务没有话题、任务话题或 `nodes.new` 不是只由入口发布、任务话题没有成员订阅、被派了任务的成员不发布到 `changes`、入口订阅了任何话题、入口实例订阅了任务话题、回执话题不是只由入口实例发布、成员订阅了多项任务的话题、入口不发布 `nodes.new`、`nodes.new` 没有订阅者或订阅者的任务不能加节点、入口实例不订阅 `changes`、别人也订阅 `changes`、成员的提示词里没有它那项任务的契约）时，每个问题只报一次，`Conventional` 拒绝并逐条写明。发布变更请求的成员是否都有回执话题，开跑前由 `Organize` 照常检查。
 
-成员读语义层用 `ServeLayer(ctx, rt, inherited, in, out)`：经 MCP 提供只读工具，每个工具都读 `rt` 的最新版本。
+成员读语义层用 `ServeLayer(ctx, rt, inherited, in, out)`：经 MCP 提供只读工具，每个工具都读 `rt` 的最新版本；`inherited` 是带入的本体包所在的文件，空字符串就是没有。
 
 | 工具 | 作用 |
 |---|---|

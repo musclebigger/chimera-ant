@@ -32,7 +32,7 @@ import (
 // semantic layer Semantic Agents organize, and the task's verifier, run by
 // Harbor, scores the answer. Each of the three spaces is an assembly
 // published here, named when the service starts; what each instance of a
-// space does is read from its names (see evaluationConfig).
+// space does is read from its names (see the evaluator's checks).
 
 // evaluationConfig names what the Evaluation runs on: the published
 // assemblies of the Task Agents, the Worker groups and Semantic Agents, how
@@ -248,14 +248,14 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (string, j
 }
 
 // evaluationPlaces are where an Evaluation keeps its data: dir its own, the
-// knowledge database and the ontology package its submission's tasks share.
+// knowledge database its submission's tasks share.
 type evaluationPlaces struct {
-	dir, knowledge, inherited string
+	dir, knowledge string
 }
 
 func (e *evaluator) placesOf(h taskboard.Handover) evaluationPlaces {
 	sub := filepath.Join(e.dir, h.Submission)
-	return evaluationPlaces{dir: filepath.Join(sub, h.ID), knowledge: filepath.Join(sub, "knowledge.db"), inherited: filepath.Join(sub, "inherited.json")}
+	return evaluationPlaces{dir: filepath.Join(sub, h.ID), knowledge: filepath.Join(sub, "knowledge.db")}
 }
 
 // evaluationSpaces are the three spaces of one Evaluation.
@@ -277,8 +277,7 @@ func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtim
 	}
 	taskpack := harness.Tool{Name: "taskpack", Command: e.self, Args: []string{
 		"taskpack-tools", "-package", h.Dir, "-grant", strings.Join(h.Sources, ","), "-usage", filepath.Join(at.dir, "taskpack-usage.json")}}
-	semanticTools := harness.Tool{Name: "semantic", Command: e.self, Args: []string{
-		"semantic-tools", "-knowledge", at.knowledge, "-inherited", at.inherited}}
+	semanticTools := harness.Tool{Name: "semantic", Command: e.self, Args: []string{"semantic-tools", "-knowledge", at.knowledge}}
 
 	semanticAssembly, err := e.spaceAssembly(e.semantic, at.dir, "semantic", func(_ string, h harnessSpec) []harness.Tool {
 		if slices.Contains(spaceKinds, h.Kind) {

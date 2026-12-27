@@ -26,7 +26,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 
 - `host kcp-tools -knowledge <知识库>`：语义面板助理的工具，见下文"语义面板助理"。
 - `host taskpack-tools -package <任务包目录> -grant <数据源,…> [-usage <文件>]`：一个任务的外部测试任务包（[entry/taskpack](../entry/)）。只授权 `-grant` 列出的数据源，只读，受任务包的计算配额约束；给了 `-usage` 时，查询次数记在这个文件里，工具服务重新启动后接着计数。
-- `host semantic-tools -knowledge <知识库> -inherited <本体包文件>`：Semantic Agents 读语义层用的工具（[agents/semanticagents](../agents/semanticagents/) 的 `ServeLayer`）。知识库以只读方式打开，每个工具都读最新版本；`-inherited` 是这次运行起草本体时参考的本体包写到的文件，每次调用时读：工具启动后才写进去也行，文件不在就是没有，但它所在的目录必须在。两个参数都必填。
+- `host semantic-tools -knowledge <知识库> [-inherited <本体包文件>]`：Semantic Agents 读语义层用的工具（[agents/semanticagents](../agents/semanticagents/) 的 `ServeLayer`）。知识库以只读方式打开，每个工具都读最新版本；`-inherited` 可选，是这次运行起草本体时参考的本体包写到的文件，每次调用时读：工具启动后才写进去也行，文件不在就是没有，但它所在的目录必须在；不给就是不参考本体包，Evaluation 现在就不给。
 - `host knowledge-tools -knowledge <知识库> -version <语义版本> -max-asks <次数> -usage <文件> -reads <文件>`：Task Agents 问数用的语义层（[agents/taskagents](../agents/taskagents/)）。知识库以只读方式打开：不建库、不迁移、拒绝写入，服务结束后数据库不变；没有现成的知识库就不启动。固定在 `-version` 这个语义版本上读；一次决定最多问 `-max-asks` 次，次数记在 `-usage` 文件里，这次决定的成员启动的每个工具服务一起计数，逐次加锁，同时问也不会超额；成功读到语义层的次数另记在 `-reads` 文件里，回答以此为依据。五个参数都必填。
 
 ## 数据目录
@@ -40,7 +40,7 @@ data/
 ├── trace.db               人类行为事件，见下文"人类行为记录"
 ├── knowledge.db           知识库（不用 -knowledge 另指时），见下文"语义面板"
 ├── taskboard/             Task Board：每份提交一个目录，加上下载缓存 .cache/，见下文"Task Board"
-├── evaluations/<提交>/    Evaluation：这份提交的题共用的 knowledge.db 和继承的本体包 inherited.json，每次 Evaluation 一个目录，见下文"Evaluation"
+├── evaluations/<提交>/    Evaluation：这份提交的题共用的 knowledge.db，每次 Evaluation 一个目录，见下文"Evaluation"
 ├── harbor/                Harbor 判分的 job，每个回答一个
 └── kcp-assistant/<id>/    语义面板助理的每段对话：conversation.json、events.jsonl、agent 自己的会话（home/）和空的工作目录（work/）
 ```
@@ -276,7 +276,7 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 - **大小限制**：zip 最多 256 MiB（超出返回 413），解压后最多 1 GiB、10 万个条目（超出返回 400）。任务按 url 下载的数据不算在内。
 - **跨站防护**：提交只接受 `Content-Type: application/zip`（否则 415）。浏览器带了 `Origin` 时，必须是受信任的来源（否则 403），和纠正一样。别的网站不经浏览器询问发不出 zip，所以不能借人的浏览器替人交任务。
 - **字段名**：按 Task Board 的记录返回，是 snake_case。
-- **转交**：服务带着 Evaluation 启动时（见下文“Evaluation”），看板按交来的顺序一题一题交给它，`evaluation` 为 true；没带时，`evaluation` 为 false，交来的题一直是「已登记」。
+- **转交**：服务带着 Evaluation 启动时（见下文“Evaluation”），看板按交来的顺序一题一题交给它，`evaluation` 为 true；没带时，`evaluation` 为 false，交来的题一直是「已登记」。看板中途停止转交（比如记录写不进去，原因记在服务日志里）时，`evaluation` 也变回 false。服务绑定监听地址之后才开始转交：端口被占用、起不来时，一道题也不会交出去。
 - **打不开时**：`taskboard/` 打不开（比如被同名文件占了、某份记录坏了）时，服务照常启动，只是看板不可用，`/api/taskboard/...` 返回 503 并写明原因。
 
 ### 语义面板助理

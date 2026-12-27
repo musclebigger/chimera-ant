@@ -64,6 +64,12 @@ type server struct {
 // Knowledge Control Plane over the knowledge database at knowledge, the one in
 // data if that is empty.
 func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
+	// Absolute, as the agents are given paths in it while they work
+	// elsewhere.
+	data, err := filepath.Abs(data)
+	if err != nil {
+		return nil, err
+	}
 	s := &server{
 		data:        data,
 		kinds:       kinds,

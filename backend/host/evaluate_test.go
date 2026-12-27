@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"entry/taskboard"
 	"harness"
@@ -136,19 +139,66 @@ func TestTheEvaluationRunsOnThreePublishedAssemblies(t *testing.T) {
 }
 
 // TestTheBoardHandsItsTasksOverToTheEvaluation: started with an Evaluation,
-// the board says it hands its tasks over; without one, it says it does not.
+// the board hands each task over to it, saying so while it does; a task its
+// agents cannot answer fails, saying why, and its Evaluation keeps what it
+// went through. Without an Evaluation, the board says it hands none over.
 func TestTheBoardHandsItsTasksOverToTheEvaluation(t *testing.T) {
 	_, s, cfg := evaluationFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := s.handOver(ctx, evaluationConfig{WorkerGroups: 2}); err != nil || s.handing != nil {
-		t.Fatalf("no Evaluation: %v, handing %v", err, s.handing)
+	if err := s.handOver(ctx, nil); err != nil || s.handingOver() {
+		t.Fatalf("no Evaluation: %v, handing over %v", err, s.handingOver())
 	}
-	if err := s.handOver(ctx, cfg); err != nil || s.handing == nil {
-		t.Fatalf("an Evaluation: %v, handing %v", err, s.handing)
+	sub, err := s.board.Submit(ctx, taskPack(t), "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.evaluation(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.handOver(ctx, e); err != nil || !s.handingOver() {
+		t.Fatalf("an Evaluation: %v, handing over %v", err, s.handingOver())
+	}
+	deadline := time.Now().Add(testTimeout)
+	for {
+		got, _ := s.board.Submission(sub.ID)
+		if task := got.Tasks[0]; task.State == taskboard.Failed {
+			if !strings.Contains(task.Reason, "answering") {
+				t.Errorf("the task failed for %q: want its answering said", task.Reason)
+			}
+			kept := filepath.Join(s.data, "evaluations", sub.ID, task.Evaluation)
+			for _, name := range []string{"result.json", eventsFile} {
+				if _, err := os.Stat(filepath.Join(kept, name)); err != nil {
+					t.Errorf("the Evaluation kept no %s: %v", name, err)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the task is still %s", got.Tasks[0].State)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
 	<-s.handing
+	if s.handingOver() {
+		t.Error("the board says it hands tasks over once it stopped")
+	}
+}
+
+// TestAnEvaluationRefusesAMemoryItCannotRead: what is handed over to remember
+// must be what an Evaluation left.
+func TestAnEvaluationRefusesAMemoryItCannotRead(t *testing.T) {
+	_, s, cfg := evaluationFixture(t)
+	e, err := s.evaluation(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := taskboard.Handover{ID: "s1-2", Submission: "s1", Dir: taskPack(t), Memory: json.RawMessage(`"not a memory"`)}
+	if _, _, err := e.Answerer.Answer(context.Background(), h); err == nil || !strings.Contains(err.Error(), "the memory handed over") {
+		t.Errorf("answering with %s: %v", h.Memory, err)
+	}
 }
 
 // TestAnEvaluationsSpacesAreLaidOutByConvention: each space of an Evaluation
@@ -207,7 +257,7 @@ func TestAnEvaluationsSpacesAreLaidOutByConvention(t *testing.T) {
 	if got := toolNames(tools["classifier"]); !slices.Equal(got, []string{"semantic", "taskpack"}) {
 		t.Errorf("a member of Semantic Agents is given %v", got)
 	}
-	if layer := strings.Join(tools["classifier"][0].Args, " "); layer != "semantic-tools -knowledge "+at.knowledge+" -inherited "+at.inherited {
+	if layer := strings.Join(tools["classifier"][0].Args, " "); layer != "semantic-tools -knowledge "+at.knowledge {
 		t.Errorf("the semantic layer is served as %q", layer)
 	}
 	if _, ok := tools["runner"]; ok {
@@ -215,5 +265,20 @@ func TestAnEvaluationsSpacesAreLaidOutByConvention(t *testing.T) {
 	}
 	if sp.semantic.Assembly.Descriptions["runner"] != "Knowledge Runner" {
 		t.Errorf("the entry is described as %q", sp.semantic.Assembly.Descriptions["runner"])
+	}
+}
+
+// TestTheAgentsAreGivenAbsolutePaths: started on a relative data directory,
+// as the service usually is, the service keeps its data at an absolute path,
+// so the paths in it it gives the agents hold wherever they work.
+func TestTheAgentsAreGivenAbsolutePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s, err := newServer("data", "", testKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.shutdown(context.Background())
+	if !filepath.IsAbs(s.data) {
+		t.Errorf("the data directory is %q: every path the agents are given is in it", s.data)
 	}
 }
