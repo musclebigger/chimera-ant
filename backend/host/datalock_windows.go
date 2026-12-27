@@ -28,7 +28,10 @@ func lockData(dir string) (release func() error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := syscall.CreateFile(path, syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+	// Read alone, which the lock needs, so that what opens the file sharing
+	// reads alone, as backup and antivirus tools may, keeps no service from
+	// starting either.
+	h, err := syscall.CreateFile(path, syscall.GENERIC_READ,
 		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, nil, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, err
