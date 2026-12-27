@@ -49,11 +49,14 @@ func namedPack(t *testing.T, name string, scored bool) string {
 }
 
 // TestASubmissionsTasksShareWhatTheyLearn: the board hands over the tasks of
-// a dataset in turn to the Evaluation, on Task Agents scripted to do what an
-// answer leaves behind: the first task of the submission writes work only it
-// could have found to Knowledge Runtime, which the second reads, and a task
-// of another submission cannot. The first task's score is on the board
-// alone: what the second inherits to remember holds none of it.
+// a dataset in turn to the Evaluation, its Task Agents' run scripted to do
+// what an answer leaves behind: the first task of the submission writes work
+// only it could have found to the Knowledge Runtime its Evaluation is given,
+// which the second task's Evaluation reads in its own, and a task of another
+// submission cannot. This is the knowledge database the submission's tasks
+// share; what the agents read of it is the semantic layer Knowledge Runner
+// builds from such work, which the real run does. The first task's score is
+// on the board alone: what the second inherits to remember holds none of it.
 func TestASubmissionsTasksShareWhatTheyLearn(t *testing.T) {
 	_, s, cfg := evaluationFixture(t)
 	e, err := s.evaluation(cfg)

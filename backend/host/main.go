@@ -119,7 +119,7 @@ func run(ctx context.Context, addr, data, knowledge string, origins []string, as
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	log.Printf("serving on http://%s with data in %s", addr, s.data)
+	log.Printf("serving on http://%s with data in %s", l.Addr(), s.data)
 
 	var serveErr error
 	select {
