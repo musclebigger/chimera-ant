@@ -10,7 +10,8 @@ export const useBoard = () =>
   useQuery({
     queryKey: boardKey,
     queryFn: () => request<Board>("GET", "/taskboard/submissions"),
-    refetchInterval: (query) => (query.state.data ? refreshEvery(query.state.data) : false),
+    // Read again even while it cannot be: a board down comes back.
+    refetchInterval: (query) => (query.state.data ? refreshEvery(query.state.data) : 30000),
   })
 
 /** Submits a zip, a Harbor task or a dataset, as by, under name if given. */

@@ -133,10 +133,12 @@ function SubmitCard() {
   const tooLarge = !!zip && zip.size > maxUpload
 
   // The form is held while a submission is checked, which takes the focus
-  // from it: given back once the check ends.
+  // from it: given back once the check ends, unless the person took it
+  // elsewhere meanwhile.
   const checking = useRef(false)
   useEffect(() => {
-    if (checking.current && !submit.isPending) file.current?.focus()
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (checking.current && !submit.isPending && lost) file.current?.focus()
     checking.current = submit.isPending
   }, [submit.isPending])
 
