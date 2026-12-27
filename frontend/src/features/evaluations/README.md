@@ -22,3 +22,5 @@ FUWALLS_BROWSER=1 FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates
 ```
 
 Windows PowerShell 先设置 `$env:FUWALLS_BROWSER='1'`，第二项另设置 `$env:FUWALLS_HARBOR` 为已准备的 Harbor 可执行程序。真模型验收使用 `backend/.env` 已配置的模型服务和 Docker，输出留在 `backend/host/.runs/<测试>/<时间>/`。浏览器测试上传真实任务、打开观察页、中途断开实际 SSE 响应及浏览器网络再续接，核对每个事件的序号、身份和代表性内容；刷新后的回放必须和后端一致。没有自然触发的分支在测试证据中标明，不虚报真模型覆盖。测试产物不进版本库。
+
+最终前端的真实历史回放复查（仅复制已完成运行的看板记录和事件日志，不复制凭证、任务包或 verifier，不调用模型）：设置 FUWALLS_REPLAY_RUN 为之前通过的 TestE2ETaskBoardEvaluatesBrowser 运行目录，再执行 go test -run '^TestE2EObservationBrowserHistoricalReplay$' -v -timeout 3m . 。

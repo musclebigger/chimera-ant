@@ -8,6 +8,7 @@ class FakeStream {
   onerror: ((event: Event) => void) | null = null
   onmessage: ((event: MessageEvent<string>) => void) | null = null
   endListener?: (event: MessageEvent<string>) => void
+  readyState = 0
   closed = false
   constructor(readonly url: string) {}
   addEventListener(_type: "end", listener: (event: MessageEvent<string>) => void) { this.endListener = listener }
@@ -42,7 +43,9 @@ describe("watchEvaluation", () => {
     h.streams[0].onopen?.(new Event("open"))
     h.streams[0].event(1, "e1")
     h.streams[0].event(2, "e1")
+    h.streams[0].readyState = 2
     h.streams[0].onerror?.(new Event("error"))
+    expect(h.current().streamError).toContain("异常关闭")
     expect(h.current().connection).toBe("reconnecting")
     expect(h.streams[0].closed).toBe(true)
     await vi.advanceTimersByTimeAsync(500)

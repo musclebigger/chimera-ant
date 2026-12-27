@@ -13,6 +13,7 @@ export interface WatchState {
   end?: RecordView
 }
 interface Stream {
+  readonly readyState: number
   onopen: ((event: Event) => void) | null
   onerror: ((event: Event) => void) | null
   onmessage: ((event: MessageEvent<string>) => void) | null
@@ -77,7 +78,7 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
 
   function noRecordReason(view: EvaluationView) {
     if (view.record.state === "unreadable") return view.record.problem || "记录不可读"
-    if (view.record.state === "none" && evaluationOver(view.state)) return "这次 answering 没有留下记录"
+    if (view.record.state === "none" && evaluationOver(view.state)) return "这次回答没有留下记录"
     return undefined
   }
 
@@ -140,7 +141,7 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
       // reports missing/unreadable logs; a network break is not a 404.
       const reason = state.overview && noRecordReason(state.overview)
       if (reason) failStream(reason)
-      else reconnect("事件流中断，尝试从最后连续序号续接")
+      else reconnect(current.readyState === 2 ? "事件流异常关闭，尝试从最后连续序号续接" : "事件流中断，尝试从最后连续序号续接")
     }
     current.onmessage = (message) => {
       if (!active()) return

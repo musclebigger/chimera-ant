@@ -226,7 +226,7 @@ export function EvaluationPage() {
           <div><dt className="text-xs text-muted-foreground">连接</dt><dd data-connection-state={watched.connection} className="mt-1">
             <Badge variant={watched.connection === "error" ? "destructive" : "secondary"}>{connectionLabels[watched.connection]}</Badge>
           </dd></div>
-          <div><dt className="text-xs text-muted-foreground">收到的连续事件</dt><dd data-event-count={count} className="mt-1 font-mono text-sm">{count}{record && " / " + record.events + "（记录）"}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">收到的连续事件</dt><dd data-event-count={count} className="mt-1 font-mono text-sm">{count} 条{record && <span className="ml-2 font-sans text-xs text-muted-foreground">记录快照 {record.events} 条</span>}</dd></div>
         </dl>
         {overview?.reason && <p className="break-words text-sm text-destructive">{overview.reason}</p>}
         {record?.problem && <p className="break-words text-sm text-destructive">{record.problem}</p>}

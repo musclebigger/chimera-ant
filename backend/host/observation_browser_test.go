@@ -29,7 +29,9 @@ func TestE2EObservationBrowserDelayedScoring(t *testing.T) {
 	scores := make(gatedScoring)
 	e.Verifier = scores
 	e.Answerer.(*evaluator).run = func(te *taskagents.Evaluation, _ context.Context, _ taskagents.Task) (taskagents.Result, error) {
-		te.Space.Emit(runner.Event{Collaboration: te.ID, Round: "r1", Agent: "lead", Kind: "text", Data: []byte("scripted answer")})
+		te.Space.Emit(runner.Event{Collaboration: te.ID + "-review", Round: "r1", Agent: "lead", Kind: "text", Data: []byte("scripted answer")})
+		te.Facts(taskagents.Fact{Kind: taskagents.FactReturned, Round: 1, Task: "t1", Worker: "w", Collaboration: te.ID + "-review", Detail: "scripted correction"})
+		te.Facts(taskagents.Fact{Kind: taskagents.FactAccepted, Round: 1, Task: "t1", Worker: "w", Collaboration: te.ID + "-review", Detail: "scripted accepted"})
 		return taskagents.Result{Answer: "test"}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

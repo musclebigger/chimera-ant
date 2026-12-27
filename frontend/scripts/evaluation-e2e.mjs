@@ -60,7 +60,41 @@ try {
     assert.equal(matches.length, 1, "expected exactly one matching submission")
     return matches[0]
   }
-  if (gateZip) {
+  if (gateZip === "--replay") {
+    const id = zip
+    await page.goto(base + "/evaluations/" + encodeURIComponent(id))
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
+    const overview = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
+    assert.equal(overview.state, "scored")
+    assert.equal(overview.record.state, "complete")
+    const stream = await fetch(backend + "/api/evaluations/" + encodeURIComponent(id) + "/events")
+    assert(stream.ok)
+    const events = (await stream.text()).split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6))).filter((event) => Number.isSafeInteger(event.seq))
+    const rows = await page.locator("[data-seq]").evaluateAll((nodes) => nodes.map((node) => ({
+      seq: Number(node.getAttribute("data-seq")),
+      kind: node.getAttribute("data-event-kind"),
+      space: node.getAttribute("data-event-space"),
+      collaboration: node.getAttribute("data-event-collaboration"),
+      round: node.getAttribute("data-event-round"),
+      agent: node.getAttribute("data-event-agent"),
+      evaluation: node.getAttribute("data-event-evaluation"),
+    })).sort((a, b) => a.seq - b.seq))
+    assert.equal(rows.length, overview.record.events)
+    assert.equal(rows.length, events.length)
+    for (let i = 0; i < events.length; i++) {
+      assert.equal(rows[i].seq, i + 1)
+      for (const key of ["kind", "space", "collaboration", "round", "agent", "evaluation"]) assert.equal(rows[i][key], events[i][key] ?? "", key + " at " + events[i].seq)
+    }
+    assert((await page.locator("[data-event-count]").textContent()).includes("记录快照 " + events.length + " 条"))
+    assert.equal(errors.length, 0, errors.join("\n"))
+    await page.locator("[data-space] > details").evaluateAll((nodes) => {
+      for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
+    })
+    await page.screenshot({ path: path.join(data, "browser-final-replay.png"), animations: "disabled" })
+    await writeFile(path.join(data, "browser-final-replay.json"), JSON.stringify({ evaluation: id, events: events.length, replayMatches: true, pageErrors: errors }, null, 2))
+    console.log("Final frontend replayed all " + events.length + " actual events.")
+  } else if (gateZip) {
+
     for (const test of [{ zip, name: "gated-success", terminal: "scored" }, { zip: gateZip, name: "gated-failure", terminal: "failed" }]) {
       await page.goto(base + "/taskboard")
       await page.locator("#taskboard-zip").setInputFiles(test.zip)
@@ -84,6 +118,14 @@ try {
           document.querySelector("[data-record-state]")?.getAttribute("data-record-state") === "complete"
       }, {}, { timeout: 30000 })
       assert((await page.locator("[data-evaluation-state]").textContent()).includes("判分中"))
+      const returned = page.locator('[data-event-kind="taskagents.returned"]')
+      assert((await returned.textContent()).includes("退回再做"))
+      assert((await returned.textContent()).includes("scripted correction"))
+      const sourceLink = returned.getByRole("link", { name: /协作 / })
+      await sourceLink.click()
+      const target = await sourceLink.getAttribute("href")
+      assert(await page.locator(target).evaluate((detail) => detail.open))
+      assert((await page.locator('[data-event-kind="taskagents.accepted"]').textContent()).includes("验收"))
       await writeFile(path.join(data, test.name), "observed answered with completed stream")
       await page.waitForFunction((terminal) => document.querySelector("[data-evaluation-state]")?.getAttribute("data-evaluation-state") === terminal, test.terminal, { timeout: 30000 })
       assert.equal(await page.locator("[data-record-state]").getAttribute("data-record-state"), "complete")
