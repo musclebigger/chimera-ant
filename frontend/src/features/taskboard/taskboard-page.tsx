@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/lib/format"
 
 import { useBoard, useSubmit } from "./api"
-import { maxUpload, type Submission, stateOf, type Task } from "./board"
+import { failureOf, maxUpload, type Submission, stateOf, type Task } from "./board"
 
 /**
  * The Task Board: people submit Harbor tasks and datasets, zipped, and see
@@ -124,9 +124,9 @@ function SubmitCard() {
   const [zip, setZip] = useState<File>()
   const [by, setBy] = useState("")
   const [name, setName] = useState("")
-  // Why the last submission did not go, kept until the form changes: the
-  // board's reasons, one line for each task that did not pass, or that the
-  // service did not answer.
+  // What came of the last submission that did not end in one, kept until the
+  // form changes: the board's reasons for refusing it, one line for each
+  // task that did not pass, or that whether it was registered is unknown.
   const [failure, setFailure] = useState<{ title: string; message: string }>()
   const file = useRef<HTMLInputElement>(null)
   const submit = useSubmit()
@@ -155,13 +155,14 @@ function SubmitCard() {
           setName("")
           if (file.current) file.current.value = ""
         },
-        // The board refuses a submission with a 4xx, saying why; anything else
-        // is the service not taking it, and nothing is registered.
         onError: (error) =>
           setFailure(
-            error instanceof ApiError && error.status < 500
+            failureOf(error instanceof ApiError ? error.status : undefined) === "refused"
               ? { title: "提交被拒", message: error.message }
-              : { title: "没有提交成功", message: `服务没有收下（${error.message}），看板上什么也没登记，可以再交一次。` },
+              : {
+                  title: "提交结果未知，请先刷新看板确认",
+                  message: `没有拿到看板确定的答复（${error.message}），这份提交可能已经登记了。看板已重新读取：先在左边找一找它，确认没有登记再交，免得同一份任务做两次。`,
+                },
           ),
       },
     )

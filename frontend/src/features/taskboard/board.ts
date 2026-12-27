@@ -73,6 +73,16 @@ export const changing = (board: Board) =>
  */
 export const refreshEvery = (board: Board) => (changing(board) ? 3000 : 30000)
 
+/**
+ * What a submission that did not end in a submission read back came to. The
+ * board refuses one with a 4xx, before registering anything, saying why.
+ * Anything else, a 5xx, a connection lost, an answer that cannot be read, may
+ * come after the board registered it, which it does before it answers: whether
+ * it did is unknown until the board is read.
+ */
+export const failureOf = (status: number | undefined): "refused" | "unknown" =>
+  status !== undefined && status >= 400 && status < 500 ? "refused" : "unknown"
+
 /** The query a zip is submitted with: who submits it, and its name, if given. */
 export function submitQuery(by: string, name: string): string {
   const query = new URLSearchParams({ by: by.trim() })
