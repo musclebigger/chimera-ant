@@ -399,6 +399,9 @@ func TestTasksAreHandedOverInOrderWithWhatToRemember(t *testing.T) {
 		if !slices.Equal(h.Sources, []string{"payments"}) {
 			t.Errorf("handover %d grants %v: every data source of the package", i, h.Sources)
 		}
+		if h.Submission != s.ID {
+			t.Errorf("handover %d is of submission %q, want %q", i, h.Submission, s.ID)
+		}
 		if _, err := os.Stat(filepath.Join(h.Dir, "task.toml")); err != nil {
 			t.Errorf("handover %d: its directory is not the task: %v", i, err)
 		}

@@ -45,10 +45,11 @@ func (s State) over() bool { return s == Scored || s == Unscored || s == Failed 
 
 // Handover is a task handed over to an Evaluation.
 type Handover struct {
-	ID      string           // the Evaluation's: one run's, never handed over again
-	Dir     string           // the task's directory, a Harbor task
-	Package taskpack.Package // what the task says of itself
-	Sources []string         // the data sources it may read: all of its package's
+	ID         string           // the Evaluation's: one run's, never handed over again
+	Submission string           // the ID of the submission the task is of: its tasks share it
+	Dir        string           // the task's directory, a Harbor task
+	Package    taskpack.Package // what the task says of itself
+	Sources    []string         // the data sources it may read: all of its package's
 	// Memory is what the Evaluation of the last task before it in its
 	// submission to end well left to remember, as it gave it; nil if none
 	// did, or it left nothing. The board keeps it and hands it on, and never
@@ -438,7 +439,7 @@ func (b *Board) next() (*Submission, int, bool) {
 
 func (b *Board) hand(ctx context.Context, e Evaluation, s *Submission, i int) {
 	dir := filepath.Join(b.dir, s.ID, tasksDir, s.Tasks[i].Dir)
-	h := Handover{ID: fmt.Sprintf("%s-%d", s.ID, i+1), Dir: dir}
+	h := Handover{ID: fmt.Sprintf("%s-%d", s.ID, i+1), Submission: s.ID, Dir: dir}
 	p, err := taskpack.Load(dir)
 	if err == nil {
 		h.Memory, err = b.memory(s, i)

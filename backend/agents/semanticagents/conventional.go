@@ -37,8 +37,8 @@ const (
 // as nodes; neither the entry nor the intake is a member; the members
 // publish their change requests to TopicChanges, which the intake alone
 // subscribes to, and hear what was rejected on TopicReceipts+<member>, which the intake
-// alone publishes to. Each layer's items are written to the members as rt
-// has them.
+// alone publishes to; each member's prompt holds the contract of its task.
+// Each layer's items are written to the members as rt has them.
 func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime) (*Space, error) {
 	s := &Space{Assembly: a, Entry: entry, Intake: intake, Changes: rt, Contracts: TaskContracts, Render: render(rt),
 		Topics: map[string]string{}, Tasks: map[string]string{}, Receipts: map[string]string{}}
@@ -107,6 +107,13 @@ func Conventional(a factory.Assembly, entry, intake string, rt *runtime.Runtime)
 	for _, task := range slices.Sorted(maps.Keys(TaskContracts)) {
 		if _, ok := a.Topics[TopicTasks+task]; !ok {
 			bad = append(bad, fmt.Errorf("no topic %q for task %s", TopicTasks+task, task))
+		}
+	}
+	for _, m := range slices.Sorted(maps.Keys(s.Tasks)) {
+		// The layer tells a member to keep to its task's contract, which its
+		// prompt holds.
+		if contract := TaskContracts[s.Tasks[m]].Prompt; !torn[m] && !slices.Contains(a.Bind[m], contract) {
+			bad = append(bad, fmt.Errorf("%s is given task %s, but its prompt has no %q", m, s.Tasks[m], contract))
 		}
 	}
 	if changes, ok := a.Topics[TopicChanges]; !ok || !slices.Contains(changes.Subscribers, intake) {
