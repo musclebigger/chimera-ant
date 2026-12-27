@@ -56,11 +56,11 @@ const objectProgress = {
   ],
   58: [
     ['入口', [
-      ['接收各类型的外部测试任务', 'partial', 'backend/entry/taskboard 接收一个 Harbor 任务或一个 dataset（目录或 zip），host 提供上传接口 /api/taskboard（#42）；前端还没有'],
+      ['接收各类型的外部测试任务', 'done', 'backend/entry/taskboard 接收一个 Harbor 任务或一个 dataset（目录或 zip），host 提供上传接口 /api/taskboard，前端 /taskboard 上传 zip，被拒时写明原因（#42）'],
       ['登记任务', 'done', '逐题下载列出的文件、校验，整份通过才登记，否则逐题说明原因、不留东西；记下名字、登记人、时间，每题的任务类型、难度、有没有 verifier（#42）'],
     ]],
     ['追踪', [
-      ['建立追踪看板', 'partial', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读（#42）；前端路由还没有；运行过程归人类监控域（#50）'],
+      ['建立追踪看板', 'done', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读，前端 /taskboard 按提交列出、题没结束时自动刷新（#42）；运行过程归人类监控域（#50）'],
       ['转交给 Task Agents', 'done', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 用启动时指定的三份已发布组装组装 Evaluation，同一份提交的题共用一个知识库（#53 PR 3b）'],
     ]],
   ],
