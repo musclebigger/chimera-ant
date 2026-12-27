@@ -12,6 +12,7 @@ import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
 import { PromptsPage } from "@/features/prompts/prompts-page"
+import { TaskBoardPage } from "@/features/taskboard/taskboard-page"
 import type { RouteHandle } from "@/lib/workspace"
 
 export const router = createBrowserRouter([
@@ -25,6 +26,7 @@ export const router = createBrowserRouter([
       { path: "assemblies/:id", element: <AssemblyPage /> },
       { path: "deployments", element: <DeploymentsPage /> },
       { path: "deployments/:id", element: <DeploymentPage /> },
+      { path: "taskboard", element: <TaskBoardPage /> },
       { path: "components", element: <ComponentsPage /> },
       { path: "components/prompts", element: <PromptsPage /> },
       { path: "components/:module", element: <ComponentsPage /> },

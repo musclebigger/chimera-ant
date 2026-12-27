@@ -1,4 +1,4 @@
-import { Blocks, Boxes, FileText, Folder, Network, Play, Server, Shield, Telescope } from "lucide-react"
+import { Blocks, Boxes, ClipboardList, FileText, Folder, Network, Play, Server, Shield, Telescope } from "lucide-react"
 import { NavLink, Outlet } from "react-router"
 
 import { cn } from "@/lib/utils"
@@ -8,6 +8,7 @@ const nav = [
   { to: "/assemblies", label: "组装", icon: Boxes },
   { to: "/deployments", label: "部署", icon: Server },
   { to: "/kcp", label: "语义面板", icon: Telescope },
+  { to: "/taskboard", label: "Task Board", icon: ClipboardList },
   { to: "/components", label: "组件", icon: Blocks, end: true },
   { to: "/components/collaboration", label: "协作", icon: Network, nested: true },
   { to: "/components/harness", label: "Agent 执行器", icon: Play, nested: true },

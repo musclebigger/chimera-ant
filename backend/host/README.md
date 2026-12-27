@@ -273,7 +273,7 @@ Knowledge Control Plane（#12）是人看语义层的面板，代码在 [oversig
 
 ### Task Board
 
-Task Board（#42）是人交外部测试任务、看每道题状态和分数的看板，代码在 [entry/taskboard](../entry/)，这里只是它的 HTTP 入口。
+Task Board（#42）是人交外部测试任务、看每道题状态和分数的看板，代码在 [entry/taskboard](../entry/)，这里只是它的 HTTP 入口；人用的页面是前端的 `/taskboard`（[frontend/src/features/taskboard](../../frontend/src/features/taskboard/)）。
 
 - **提交**：请求体是一个 zip，里面是一个 Harbor 任务或一个 dataset，可以套在一个目录里（压缩一个目录得到的就是这样）。看板先下载任务列出的数据、逐题校验，全部通过才登记；有一题不过就整份拒绝（400），逐题写明原因。
 - **大小限制**：zip 最多 256 MiB（超出返回 413），解压后最多 1 GiB、10 万个条目（超出返回 400）。任务按 url 下载的数据不算在内。
