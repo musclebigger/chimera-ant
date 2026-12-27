@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"factory"
+	"oversight/agenttrace"
 	"runner"
 )
 
@@ -23,16 +26,11 @@ import (
 // line, in the run's directory.
 const eventsFile = "events.jsonl"
 
-// event is something that happened in a run: Task is the run's ID for an
-// event of its collaboration, and a round's ID, with Agent the agent taking
-// the round, for an event of the round.
-type event struct {
-	Task  string    `json:"task"`
-	Agent string    `json:"agent,omitempty"`
-	Kind  string    `json:"kind"`
-	Data  string    `json:"data,omitempty"`
-	Time  time.Time `json:"time"`
-}
+// event is something that happened in a run, or an Evaluation (see
+// agenttrace.Event): a test run's Task is the run's ID for an event of its
+// collaboration, and a round's ID, with Agent the agent taking the round, for
+// an event of the round. Its log gives it its place, Seq, as it is added.
+type event = agenttrace.Event
 
 // collaborate runs the collaboration with the given ID on u, the input going
 // to instance, and records what happens in log: "state.running" as the run's
@@ -77,8 +75,30 @@ func runContext(parent context.Context, timeout time.Duration) (context.Context,
 }
 
 // streamEvents streams log as server-sent events: everything so far, then
-// each new one as it happens, then an "end" event once the log is closed.
+// each new one as it happens, then an "end" event once the log is closed,
+// its data {}. Each subscriber sees the log from the start, however it
+// reconnects.
 func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog) error {
+	return streamLog(w, r, log, 0, false, nil)
+}
+
+// resumeEvents streams log as server-sent events, each with its place as its
+// ID: those after the cursor the request gives (see eventsCursor), then each
+// new one as it happens, then an "end" event once the log is closed, its data
+// what end says then. A short log, closed with less than was streamed of it,
+// takes a cursor past its end as at its end (see eventsCursor).
+func resumeEvents(w http.ResponseWriter, r *http.Request, log *eventLog, short bool, end func() any) error {
+	next, err := eventsCursor(r, log, short)
+	if err != nil {
+		return err
+	}
+	return streamLog(w, r, log, next, true, end)
+}
+
+// streamLog streams the events of log from index next on, each with its
+// place as its ID if ids, then the end, its data what end says, {} if end is
+// nil.
+func streamLog(w http.ResponseWriter, r *http.Request, log *eventLog, next int, ids bool, end func() any) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return errors.New("streaming is not supported")
@@ -86,15 +106,26 @@ func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	for next := 0; ; {
+	for {
 		events, closed, changed := log.since(next)
 		for _, ev := range events {
 			data, _ := json.Marshal(ev) // an event always marshals
+			if ids {
+				fmt.Fprintf(w, "id: %d\n", ev.Seq)
+			}
 			fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		next += len(events)
 		if closed {
-			fmt.Fprint(w, "event: end\ndata: {}\n\n")
+			var said any = struct{}{}
+			if end != nil {
+				said = end()
+			}
+			data, err := json.Marshal(said)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "event: end\ndata: %s\n\n", data)
 		}
 		flusher.Flush()
 		if closed {
@@ -106,6 +137,31 @@ func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog) error {
 			return nil
 		}
 	}
+}
+
+// eventsCursor is the place of the last event of log the request has seen:
+// its Last-Event-ID, as a browser resumes a stream with, or else its query's
+// after, 0 if neither. A place log has not reached is no cursor of it,
+// unless log is short: closed with less than was streamed of it, as a
+// record whose writing failed is read from its file. Such a cursor is at its
+// end.
+func eventsCursor(r *http.Request, log *eventLog, short bool) (int, error) {
+	text := cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after"))
+	if text == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%w: the cursor %q is no event's place", errInvalid, text)
+	}
+	events, closed, _ := log.since(0)
+	if n > len(events) && closed && short {
+		return len(events), nil
+	}
+	if n > len(events) {
+		return 0, fmt.Errorf("%w: the cursor %d is past the %d events there are", errInvalid, n, len(events))
+	}
+	return n, nil
 }
 
 // eventLog keeps every event of a run, so a subscriber can join at any time
@@ -132,8 +188,7 @@ func newEventLog(path string) (*eventLog, error) {
 // loadEventLog returns the closed log of the events in the file at path; a
 // missing file holds none.
 func loadEventLog(path string) (*eventLog, error) {
-	l := &eventLog{closed: true, changed: make(chan struct{})}
-	close(l.changed)
+	l := closedEventLog(nil)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return l, nil
@@ -147,9 +202,19 @@ func loadEventLog(path string) (*eventLog, error) {
 		if err := dec.Decode(&e); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		// An event's place is its line's, whatever was written of it
+		// (events written before they had places have none).
+		e.Seq = len(l.events) + 1
 		l.events = append(l.events, e)
 	}
 	return l, nil
+}
+
+// closedEventLog returns the closed log of events.
+func closedEventLog(events []event) *eventLog {
+	l := &eventLog{events: events, closed: true, changed: make(chan struct{})}
+	close(l.changed)
+	return l
 }
 
 // appendEventLog returns the open log of the events in the file at path,
@@ -174,6 +239,7 @@ func (l *eventLog) add(e event) {
 	if l.closed {
 		return
 	}
+	e.Seq = len(l.events) + 1
 	l.events = append(l.events, e)
 	if l.err == nil {
 		data, _ := json.Marshal(e) // an event always marshals
@@ -200,6 +266,14 @@ func (l *eventLog) close() error {
 		return fmt.Errorf("write the events: %w", l.err)
 	}
 	return nil
+}
+
+// written returns the first failure to write the log's file, nil if there
+// was none so far.
+func (l *eventLog) written() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 // since returns the events from index i on, whether the log is closed, and a

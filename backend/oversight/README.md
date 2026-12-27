@@ -1,6 +1,16 @@
 # oversight
 
-人类监控域（蓝图里的 Agent 行为追踪、Knowledge Control Plane、人类行为记录层）的后端代码。目前有人类行为记录层和 Knowledge Control Plane。
+人类监控域（蓝图里的 Agent 行为追踪、Knowledge Control Plane、人类行为记录层）的后端代码。目前有 Agent 行为追踪的后端、人类行为记录层和 Knowledge Control Plane。
+
+## Agent 行为追踪（#50）
+
+[agenttrace](agenttrace/) 是 Evaluation 记录的事件契约和读法：人从这里看三个空间做了什么，只读，不推断。
+
+- **事件契约**：`Event` 带 Evaluation、空间、协作、轮次、Agent 实例、序号、种类、时间和内容。来源说不出的字段留空：回答过程自己的事件没有空间，协作自己的事件没有轮次。序号由写记录的一方按写入顺序给出，时间只供显示。Task Agents 的业务事实种类以 `taskagents.` 开头，内容是 `FactData`。
+- **读记录**：`Read` 逐行读，遇到截断、损坏或序号不对的行就停下，保留之前的部分并说明原因；读到 `answer.ended` 才算完整（`Record.Complete`）。旧记录里没有序号的事件按行号补上。
+- **组织**：`Summarize` 按事件自己说的空间、协作、轮次和题组织，说不出空间的单独放，不猜归属。
+
+HTTP 入口在 [host](../host/)（`/api/evaluations/...`）。
 
 ## Human Behavior Trace（#15）
 

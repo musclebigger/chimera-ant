@@ -143,7 +143,9 @@ func (w *workers) Do(ctx context.Context, a Assignment) (Report, error) {
 	case <-done:
 	}
 	w.log.add("do %s", a.Task)
-	return w.report(a), nil
+	rep := w.report(a)
+	rep.Collaboration = fmt.Sprintf("group-%s-%d", a.Task, len(a.Returns))
+	return rep, nil
 }
 
 func (w *workers) Write(_ context.Context, r Report, acc production.Acceptance) error {
@@ -589,6 +591,90 @@ func TestEachReportIsReviewedAlone(t *testing.T) {
 	if tr := byTask["eval-1-r1-t1"]; tr.State != Accepted || len(tr.Returns) != 0 {
 		t.Errorf("the other task's track: %+v", tr)
 	}
+}
+
+// TestTaskAgentsTellWhatTheyDo: each round's decision, the first build and
+// each task's dispatch, reports and their review are told as they happen, in
+// order, of the round and the task they are of; a task fails told so.
+func TestTaskAgentsTellWhatTheyDo(t *testing.T) {
+	returned := false
+	review := func(input string) string {
+		if strings.Contains(input, "ip countries") && !returned {
+			returned = true
+			return `<decision>{"verdict": "return", "reason": "count 2023 only"}</decision>`
+		}
+		return acceptIt
+	}
+	f := newFixture(t, reviewing(review, dispatchTwo, answer))
+	var facts []Fact
+	f.e.Facts = func(fact Fact) { facts = append(facts, fact) }
+	if _, err := f.e.Run(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	of := func(task string) []string {
+		var out []string
+		for _, fact := range facts {
+			if fact.Task == task {
+				out = append(out, fmt.Sprintf("%d %s %s %s", fact.Round, fact.Kind, fact.Worker, fact.Detail))
+			}
+		}
+		return out
+	}
+	for _, fact := range facts {
+		if fact.Time.IsZero() {
+			t.Errorf("fact %+v has no time", fact)
+		}
+	}
+	rounds := of("")
+	if len(rounds) != 4 || !strings.HasPrefix(rounds[0], "1 decided  第 1 轮") || rounds[1] != "2 building  " ||
+		!strings.HasPrefix(rounds[2], "2 built  ") || !strings.HasPrefix(rounds[3], "2 decided  第 2 轮") || !strings.Contains(rounds[3], "回答") {
+		t.Errorf("the rounds' facts: %q", rounds)
+	}
+	if got := of("eval-1-r1-t2"); len(got) != 5 || got[0] != "1 dispatched  " || !strings.HasPrefix(got[1], "1 reported worker-2 ") ||
+		got[2] != "1 returned worker-2 count 2023 only" || !strings.HasPrefix(got[3], "1 reported worker-2 ") || !strings.HasPrefix(got[4], "1 accepted worker-2 ") {
+		t.Errorf("the returned task's facts: %q", got)
+	}
+	if got := of("eval-1-r1-t1"); len(got) != 3 || got[0] != "1 dispatched  " || !strings.HasPrefix(got[2], "1 accepted worker-1 ") {
+		t.Errorf("the other task's facts: %q", got)
+	}
+	// Each fact names the collaboration it came of, as its source says.
+	for _, fact := range facts {
+		if want := fmt.Sprintf("eval-1-r%d-decide-1", fact.Round); fact.Kind == FactDecided && fact.Collaboration != want {
+			t.Errorf("the decision of round %d came of %q, want %q", fact.Round, fact.Collaboration, want)
+		}
+	}
+	t2 := slices.DeleteFunc(slices.Clone(facts), func(f Fact) bool { return f.Task != "eval-1-r1-t2" })
+	if got, want := collaborations(t2), []string{"", "group-eval-1-r1-t2-0", "eval-1-r1-eval-1-r1-t2-review1-1", "group-eval-1-r1-t2-1", "eval-1-r1-eval-1-r1-t2-review2-1"}; !slices.Equal(got, want) {
+		t.Errorf("the returned task's facts came of %q, want %q", got, want)
+	}
+	decided := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactDecided })
+	building := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactBuilding })
+	if last := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactAccepted && f.Task == "eval-1-r1-t2" }); !(decided < last && last < building) {
+		t.Errorf("facts out of order: %+v", facts)
+	}
+
+	failing := newFixture(t, reviewing(func(string) string { return acceptIt }, dispatchTwo, answer))
+	failing.workers.fail = []string{"eval-1-r1-t1"}
+	var told []Fact
+	failing.e.Facts = func(fact Fact) { told = append(told, fact) }
+	if _, err := failing.e.Run(ctx, task); err == nil {
+		t.Fatal("a task that failed did not fail the run")
+	}
+	for _, id := range []string{"eval-1-r1-t1", "eval-1-r1-t2"} {
+		i := slices.IndexFunc(told, func(f Fact) bool { return f.Task == id && f.Kind == FactFailed })
+		if i < 0 || told[i].Detail == "" {
+			t.Errorf("task %s was not told failed, with why: %+v", id, told)
+		}
+	}
+}
+
+// collaborations are the collaborations facts came of, in turn.
+func collaborations(facts []Fact) []string {
+	out := make([]string, len(facts))
+	for i, f := range facts {
+		out[i] = f.Collaboration
+	}
+	return out
 }
 
 // TestATaskIsReturnedAtMostTwice: past the returns a task may have, a return
@@ -1137,8 +1223,21 @@ func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
 		done++
 		return r
 	}
+	var facts []Fact
+	f.e.Facts = func(fact Fact) { facts = append(facts, fact) }
 	if _, err := f.e.Run(ctx, task); err != nil {
 		t.Fatal(err)
+	}
+	// Returned by the code, without the space, the work came of no
+	// collaboration of the space's; accepted, of the review's.
+	var verdicts []string
+	for _, fact := range facts {
+		if fact.Kind == FactReturned || fact.Kind == FactAccepted {
+			verdicts = append(verdicts, fmt.Sprintf("%s %q", fact.Kind, fact.Collaboration))
+		}
+	}
+	if want := []string{`returned ""`, `returned ""`, `accepted "eval-1-r1-eval-1-r1-t1-review3-1"`}; !slices.Equal(verdicts, want) {
+		t.Errorf("the verdicts told %q, want %q", verdicts, want)
 	}
 	if len(f.workers.done) != 3 || !strings.Contains(f.workers.done[1].Returns[0], "fees.rate") || !strings.Contains(f.workers.done[2].Returns[1], "context/fees-readme.md") {
 		t.Errorf("done: %+v", f.workers.done)

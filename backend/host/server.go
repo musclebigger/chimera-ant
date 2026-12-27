@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"entry/taskboard"
@@ -55,6 +56,10 @@ type server struct {
 	board       *taskboard.Board
 	boardDown   error
 	boardLimits boardLimits
+	// records holds, by its ID, the event log of each Evaluation answering
+	// now, which is watched as it is written (see evaluations.go).
+	recordsMu sync.Mutex
+	records   map[string]*eventLog
 	// handing, while the board hands its tasks over to an Evaluation, is
 	// closed once it stops; nil when it hands none over.
 	handing chan struct{}
@@ -168,6 +173,8 @@ func (s *server) routes() http.Handler {
 	handle("GET /api/taskboard/submissions", s.listSubmissions)
 	handle("POST /api/taskboard/submissions", s.submit)
 	handle("GET /api/taskboard/submissions/{id}", s.getSubmission)
+	handle("GET /api/evaluations/{id}", s.getEvaluation)
+	handle("GET /api/evaluations/{id}/events", s.evaluationEvents)
 
 	handle("POST /api/trace/events", s.recordEvent)
 	handle("GET /api/trace/events", s.listEvents)

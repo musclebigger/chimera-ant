@@ -173,6 +173,9 @@ func TestATaskIsWorkedOnAndItsWorkWritten(t *testing.T) {
 		rep.Candidates[0].Statement != want.Statement || rep.Candidates[0].Kind != want.Kind {
 		t.Fatalf("the report %+v", rep)
 	}
+	if rep.Collaboration != "worker-1-"+task.Task+"-r0-1" {
+		t.Errorf("the report says it is the reply of collaboration %q", rep.Collaboration)
+	}
 	if n, _ := f.g.Idle(ctx); n != 2 {
 		t.Errorf("idle %d after the task, want 2", n)
 	}

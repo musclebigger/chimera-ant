@@ -163,13 +163,16 @@ func (e *events) conversation(t *testing.T) []string {
 	return out
 }
 
+// collaborationID is the ID collaborate runs its collaboration with.
+const collaborationID = "c"
+
 // collaborate runs a collaboration of u starting at entry to its end.
 func collaborate(t *testing.T, u *factory.Unit, opts runner.Options, entry, input string) (string, *events, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	var evs events
-	answer, err := runner.Collaborate(ctx, u, "c", entry, input, opts, evs.add)
+	answer, err := runner.Collaborate(ctx, u, collaborationID, entry, input, opts, evs.add)
 	return answer, &evs, err
 }
 
@@ -199,6 +202,9 @@ func TestAgentAloneAnswersTheUser(t *testing.T) {
 	for _, ev := range evs.list() {
 		if ev.Time.IsZero() {
 			t.Errorf("event %s has no time", ev.Kind)
+		}
+		if ev.Collaboration != collaborationID {
+			t.Errorf("event %s of round %q names collaboration %q, want %q", ev.Kind, ev.Round, ev.Collaboration, collaborationID)
 		}
 		if (ev.Round == "") != (ev.Agent == "") || ev.Round == round && ev.Agent != "solo" {
 			t.Errorf("event %s of round %q names agent %q: want the round's agent", ev.Kind, ev.Round, ev.Agent)

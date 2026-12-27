@@ -122,6 +122,7 @@ func (g *Groups) Do(ctx context.Context, a taskagents.Assignment) (taskagents.Re
 		}
 		rep, err := g.report(a, name, reply)
 		if err == nil {
+			rep.Collaboration = id
 			g.mu.Lock()
 			if g.last == nil {
 				g.last = map[string]taskagents.Report{}

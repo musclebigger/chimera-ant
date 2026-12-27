@@ -255,8 +255,12 @@ const objectProgress = {
       ['运行事件记录（events.jsonl）', 'done', 'backend/host/runs.go'],
       ['实时推送（SSE），任何时候订阅都能回放全过程', 'done', 'backend/host/runs.go'],
       ['事件内容：轮次状态、模型文字、工具调用与结果、A2A 消息', 'done', ''],
-      ['查看界面', 'partial', 'frontend 能看测试运行的事件流。'],
-      ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'todo', ''],
+      ['查看界面', 'partial', 'frontend 能看测试运行的事件流；Evaluation 的观察页在 #50 PR B。'],
+      ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'partial', '后端已有（#50 PR A）：每次 Evaluation 一份记录，host 的 /api/evaluations/{id} 按空间、协作、轮次和题组织，/api/evaluations/{id}/events 实时推送；前端在 PR B'],
+      ['统一事件契约：Evaluation、空间、协作、轮次、Agent 实例、序号、种类、时间、内容；来源说不出的字段留空，不猜', 'done', '#50 PR A，backend/oversight/agenttrace；协作 ID 由 runner 给，空间和 Evaluation 由 host 给，序号由日志写入层按写入顺序给'],
+      ['Task Agents 的业务事实（决定、首次构建、派发、汇报、退回再做、验收、放弃、失败）单独上报，不混进协作的 A2A 消息，每条带出自哪次协作', 'done', '#50 PR A，taskagents.Evaluation.Facts；Worker 的协作由 workers 在 Report.Collaboration 里给出；真模型跑通：backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-165808（派发、汇报、退回、再汇报、验收、首次构建、第 2 轮回答，每条都带出自哪次协作）'],
+      ['断线按序号续接不重不漏，结束后从文件完整回放；记录被截断、损坏、缺失或没写全时如实标明不完整，不声称完整', 'done', '#50 PR A'],
+      ['状态分层：Agent 轮次状态、Task Agents 的题处置、Evaluation 状态分开；Evaluation 状态以 Task Board 为准，回答结束不等于成功', 'done', '#50 PR A'],
     ]],
     ['纠正', [
       ['发回纠正动作', 'todo', '目前只能取消；纠正写进记忆归 Agent harness。'],
@@ -431,6 +435,8 @@ const harborRun = '2026-12-25 #42 用 Harbor 0.25 实跑 DABstep dataset：oracl
 const harborTaskAgentsRun = '2026-12-25 #42 题面改为 Harbor 任务的 instruction.md 后重跑 Task Agents，backend/testbed/.runs/TestE2ETaskAgents/20261225-020359'
 const krOutcomeRun = '2026-12-25 #53 PR 1 功能测试：Knowledge Runner 在真模型的语义空间上，每层的结果改由正式的 runtime.Runtime.Outcome 给出，backend/testbed/.runs/TestE2EKnowledgeRunner/20261225-170222'
 const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一个 dataset 交给 Task Board，按顺序转交给 Evaluation（testbed 组装的 Task Agents 在真模型上作答），harbor 在 Docker 里用任务的 verifier 判分，backend/testbed/.runs/TestE2ETaskBoard/20261225-144137'
+const pr50Run = '2026-12-27 #50 PR A 真模型功能测试：DABstep 第 5 题经 Task Board 转交、作答（NL，判 1 分），运行中订阅记录、第 20 条后断开再续接，backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-161203'
+const pr50Tests = '2026-12-27 #50 PR A 经 host API 的脚本化回归（backend/host/evaluations_test.go）'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const entryRun = '2026-12-26 #53 PR 2 功能测试：Semantic Agents 按 Runtime 的操作编码交变更请求，经语义空间里 Knowledge Runtime 的入口实例提交，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-003721'
@@ -500,6 +506,15 @@ export const sediment = {
       ['Agent 结束不等于语义层可用，Runner 的「完成」也不等于：首次构建的一次真实运行 57 秒、2 层就以完成结束，分类成员建了 3 个域、7 个概念并归类了全部 13 个节点，但没有人做抽象，语义层没有索引；Gate 按最低可用语义状态拒绝放行，写明「没有索引组织语义层」。缺的组织要由语义层的状态要出来：替身原来只对未分类节点和跨概念关系发信号，加上「没有索引组织的节点」之后，重跑时第 2 层就把它交给抽象，成员建了 4 个索引，3 层用完时语义层已可用，在 v64 放行。', '2026-12-22 #9 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerReleasesTheSecondRound/20261222-020226 与 20261222-020518'],
       ['没有新增节点时，知识变更照样要触发整理，而且只能触发一次：首轮之后人纠正了一个概念的定义，17 个归在它下面的对象列为待复核，新增节点为 0；Bypass 按变更达量启动一次旁路运行，成员逐个复核，17 个都记为仍成立，结算后不再等待，再次通知也没有重跑。待复核开着不等于还在等：被旁路运行领取过、之后没再变化的，就不再领取，否则没解决的复核会让旁路一轮接一轮地跑。', '2026-12-22 #10 功能测试，backend/testbed/.runs/TestE2EKnowledgeRunnerOrganizesBesideTheMainLine/20261222-114730'],
       ['Token 预算要按百万级来设，并且要能在层中途停下：13 个候选节点的一次运行用了 214 万 token（4 层、28 轮），第 1 层就占 120 万，其中多数是缓存读取。10 万 token 的预算在第一波的 3 轮里就被超过（用了 22 万），语义空间立即取消协作，13 个对象全部留给以后。如果只在层与层之间检查，超出会大得多。', krRun2 + '；' + krTokensRun],
+    ],
+  },
+  36: {
+    space: 'Evaluation 的观测（#50 PR A）：host 把三个空间的协作事件和 Task Agents 的业务事实写进每次 Evaluation 的 events.jsonl，oversight/agenttrace 只读地组织，host 提供实时推送和回放',
+    prompts: [],
+    lessons: [
+      ['看板把题记为「进行中」时，Answerer 可能还没建好这次 Evaluation 的记录（先建目录、打开知识库）。观察者这时订阅不能当成「没有记录」直接报错，要在看板说 Evaluation 没结束期间等记录出现；看板说已结束仍没有记录，才是这次回答没有留下记录。', pr50Tests],
+      ['真模型跑下来，一道题会牵出好几次协作：Worker 每次交回（含退回再做）是一次新协作，Task Agents 每次复核又是一次。协作 ID 虽然按规律拼成（如 worker-2-<题>-r1-1），但观测不能靠拆字符串把它们和题对上；要由来源在业务事实里直接说出自哪次协作：Worker 运行组在汇报里给出，复核结论由 Task Agents 给出。另外首次构建在 Semantic Agents 里只是一次协作，却占了整份记录的一半以上（768 条里约 410 条），观察页要能在这一次协作里按轮次和成员展开。', pr50Run],
+      ['Answerer 返回后 Harbor 还在判分，判分也可能失败：记录写完只说明回答过程结束了，Evaluation 的状态必须读看板。记录本身是否完整，要看它是否读到了回答结束的那条事件，而不是看文件是否存在：写盘失败后日志只留前缀，服务中断留下的记录没有结尾，旧记录没有结尾也不能当成完整。', pr50Tests],
     ],
   },
   58: {
@@ -649,7 +664,7 @@ export const promptStates = {
 
 // Relations: [status, what exists, what is missing].
 const relationProgress = {
-  2: ['partial', '测试运行的事件流就是运行观测（backend/host/runs.go）。', '观测还只覆盖单个组装的一次测试运行。'],
+  2: ['partial', '测试运行的事件流是单个组装的运行观测（backend/host/runs.go）；Evaluation 的三个空间由 host 的 /api/evaluations 观测，只读（#50 PR A）。', 'Evaluation 的观察页（#50 PR B）。'],
   4: ['todo', '只有取消。', '纠正动作发回 Agent Runtime、写进 Agent 记忆。'],
   6: ['todo', '运行记录已保留在测试运行目录里。', '交给 Producer。'],
   8: ['todo', '', '人类行为记录交给 Producer。'],
