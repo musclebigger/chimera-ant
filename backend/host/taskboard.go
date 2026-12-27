@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 
@@ -11,10 +13,9 @@ import (
 )
 
 // The Task Board (entry/taskboard): people submit Harbor tasks and datasets,
-// zipped, and see every task's state and score. The service gives the board
-// no Evaluation yet: the Knowledge Runtime the Task Agents need does not have
-// all it takes to run one outside the temporary test bed. Until it does, what
-// is submitted is registered and stays so.
+// zipped, and see every task's state and score. The board hands each task
+// over to the Evaluation (see evaluate.go) when the service is started with
+// one; without one, what is submitted is registered and stays so.
 
 // errBoardUnavailable is wrapped by the error of using the board while it
 // could not be opened.
@@ -39,6 +40,28 @@ type boardLimits struct {
 
 var defaultBoardLimits = boardLimits{upload: 256 << 20, unzipped: taskboard.Limits{Bytes: 1 << 30, Entries: 100_000}}
 
+// handOver hands the board's tasks over, in turn, to the Evaluation cfg
+// describes, until ctx is done; it hands over nothing if cfg describes none.
+// It fails, handing over nothing, if the Evaluation cannot run.
+func (s *server) handOver(ctx context.Context, cfg evaluationConfig) error {
+	e, err := s.evaluation(cfg)
+	if err != nil || e == nil {
+		return err
+	}
+	b, err := s.taskBoard()
+	if err != nil {
+		return err
+	}
+	s.handing = make(chan struct{})
+	go func() {
+		defer close(s.handing)
+		if err := b.Run(ctx, *e); ctx.Err() == nil {
+			log.Printf("the task board stopped handing tasks over: %v", err)
+		}
+	}()
+	return nil
+}
+
 func (s *server) taskBoard() (*taskboard.Board, error) {
 	if s.board == nil {
 		return nil, fmt.Errorf("%w: %v", errBoardUnavailable, s.boardDown)
@@ -58,7 +81,7 @@ func (s *server) listSubmissions(w http.ResponseWriter, _ *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, boardView{Submissions: append([]taskboard.Submission{}, b.Submissions()...)})
+	return writeJSON(w, http.StatusOK, boardView{Evaluation: s.handing != nil, Submissions: append([]taskboard.Submission{}, b.Submissions()...)})
 }
 
 func (s *server) getSubmission(w http.ResponseWriter, r *http.Request) error {

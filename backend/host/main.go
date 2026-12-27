@@ -63,15 +63,22 @@ func main() {
 	var assistant assistantConfig
 	flag.StringVar(&assistant.Credential, "assistant-credential", "", "the credential, in credentials.json, the Knowledge Control Plane assistant runs with (Claude Code)")
 	flag.StringVar(&assistant.Model, "assistant-model", "", "the model the Knowledge Control Plane assistant runs on, through its credential")
+	var evaluation evaluationConfig
+	flag.StringVar(&evaluation.TaskAgents, "task-agents", "", "the published assembly the Task Agents of the Evaluation run on; with -workers and -semantic, the Task Board hands its tasks over")
+	flag.StringVar(&evaluation.Workers, "workers", "", "the published assembly the Worker groups of the Evaluation run on")
+	flag.StringVar(&evaluation.Semantic, "semantic", "", "the published assembly Semantic Agents of the Evaluation run on")
+	flag.IntVar(&evaluation.WorkerGroups, "worker-groups", 2, "how many Worker groups of the Evaluation work at once")
+	flag.StringVar(&evaluation.Harbor, "harbor", "", "the harbor command that scores an answer by its task's verifier; without it, a scored task fails")
 	flag.Parse()
-	if err := run(*addr, *data, *knowledge, origins, assistant); err != nil {
+	if err := run(*addr, *data, *knowledge, origins, assistant, evaluation); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// run serves until interrupted, then stops taking requests and lets every
-// test run still going cancel and wind down.
-func run(addr, data, knowledge string, origins []string, assistant assistantConfig) error {
+// run serves until interrupted, handing the Task Board's tasks over to the
+// Evaluation, if evaluation describes one, then stops taking requests and
+// lets every test run and Evaluation still going cancel and wind down.
+func run(addr, data, knowledge string, origins []string, assistant assistantConfig, evaluation evaluationConfig) error {
 	s, err := newServer(data, knowledge, builtinKinds())
 	if err != nil {
 		return err
@@ -79,6 +86,9 @@ func run(addr, data, knowledge string, origins []string, assistant assistantConf
 	s.origins, s.assistantConfig = origins, assistant
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if err := s.handOver(ctx, evaluation); err != nil {
+		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), s.shutdown(ctx))
+	}
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           s.routes(),

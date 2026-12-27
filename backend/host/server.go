@@ -55,6 +55,9 @@ type server struct {
 	board       *taskboard.Board
 	boardDown   error
 	boardLimits boardLimits
+	// handing, while the board hands its tasks over to an Evaluation, is
+	// closed once it stops; nil when it hands none over.
+	handing chan struct{}
 }
 
 // newServer returns the service keeping its data in data and serving
@@ -113,6 +116,13 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 // down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
 	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx))
+	if s.handing != nil {
+		select {
+		case <-s.handing:
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("the task board still hands a task over: %w", context.Cause(ctx)))
+		}
+	}
 	if s.traceClose != nil {
 		err = errors.Join(err, s.traceClose())
 	}
