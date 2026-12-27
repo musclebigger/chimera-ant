@@ -514,11 +514,11 @@ export const sediment = {
   },
   48: {
     space: '真的 Task Agents（agents/taskagents）运行 testbed 组装的群聊（task-lead 主持 asker、tracker、dispatcher，以及跑在 Codex 上、交回前复核方向的 reviewer）；asker 经 host knowledge-tools 按版本问语义层；Worker 是 testbed 的临时 Worker',
-    prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified'], ['task/reviewer.md', 'revised']],
+    prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified'], ['task/reviewer.md', 'verified']],
     lessons: [
       ['交回之前的复核光靠提示词保证不了：之前的运行里，主持人会跳过成员独自拍板（第 1 轮的决定和验收都只有 task-lead 发言）。加了 reviewer（方向复核，跑在 Codex 上，其余成员是 Claude Code）后，功能测试按协作逐次核对 reviewer 发过言，没发过就算失败；这次 4 次协作 reviewer 都发了言，意见都对准题目原文：没有限定期间、状态就不过滤，对照口径只作诊断，交付只写国家代码。', reviewerRun],
       ['复核者拿到的必须是原样的决定，不能是转述：第 1 轮第 1 次派发把文档 context/manual.md 写进 sources，被代码拒了，reviewer 当时却判「合规」。一是主持人交给它的是一段转述、没有完整字段，二是提示词没说文档不是数据源。reviewer 提示词改为先要完整决定再复核，并写明文档不是数据源；重跑时它在代码检查之前就指出了这一点，主持人只交来修改摘要时它要了完整决定才放行，第 1 轮一次通过代码检查。真组件的复核环节应由代码把拟定的决定原样交给复核者，不靠主持人转述；格式与权限这类硬约束仍由代码检查，复核者管方向，两者不互相替代。', reviewerRun + '；' + reviewerRunAfter],
-      ['复核者每次决定都是新的协作，看不到前几轮自己说过的话，只能看局面：要持续盯住方向，需要固定 session（#52）。另有一个小问题：第一次回复提了必须改的地方，结论却写「方向正确」，提示词补上「有任何一处要改，就是需要调整」，这一改还没在真模型上跑过。', reviewerRunAfter],
+      ['复核者每次决定都是新的协作，看不到前几轮自己说过的话，只能看局面：要持续盯住方向，需要固定 session（#52）。另有一个小问题：第一次回复提了必须改的地方，结论却写「方向正确」，提示词补上「有任何一处要改，就是需要调整」；host 的正式组装用改后的提示词跑过，reviewer 退回时结论就写需要调整。', reviewerRunAfter + '；' + hostRun],
       ['语义层里有了文档定义的口径，回答时仍会按自己的理解另选：第 49 题问「欺诈最多的国家」，语义层里两种口径都有节点和综合结论（按笔数 NL 最多，按手册定义的欺诈金额占比 BE 最高），Task Agents 在依据里把两者都写了，却按自己对 top country for fraud 的理解选了笔数，答错。光让 Worker 读手册不够，入口的提示词要讲明：题目里的术语有文档定义时，按文档的定义作答。', boardRun],
       ['派发的 sources 只能写数据源，文档本来就都能用：第 5 题第一次派发把 context/manual.md 写进了 sources，被代码拒绝后才改掉。代码拦住了，但提示词应当直接说清 sources 和文档的分别，省掉这一次重来。', boardRun],
       ['回答必须以语义层为依据，不能靠局面里 Worker 的产出：第 2 次运行，第 2 轮局面里的任务追踪带着 Worker 的工作总结（NL 29,622 笔就写在里面），主持人没请 asker 问语义层就直接回答，答对了但绕过了语义层。已改为：局面里的任务追踪只写覆盖了什么、做到哪一步，不写查到了什么；语义层里有知识时，这次决定一次都没问过就回答，代码拒绝。第 3 次运行，asker 在语义版本 9 上问了 7 次（概况、查找、节点），回答的依据是语义层里的节点和综合节点。', taskAgentsRun2 + '；' + taskAgentsRun3],
