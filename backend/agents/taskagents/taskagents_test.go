@@ -1223,8 +1223,21 @@ func TestWorkOnDataNotGrantedIsReturnedAsItIs(t *testing.T) {
 		done++
 		return r
 	}
+	var facts []Fact
+	f.e.Facts = func(fact Fact) { facts = append(facts, fact) }
 	if _, err := f.e.Run(ctx, task); err != nil {
 		t.Fatal(err)
+	}
+	// Returned by the code, without the space, the work came of no
+	// collaboration of the space's; accepted, of the review's.
+	var verdicts []string
+	for _, fact := range facts {
+		if fact.Kind == FactReturned || fact.Kind == FactAccepted {
+			verdicts = append(verdicts, fmt.Sprintf("%s %q", fact.Kind, fact.Collaboration))
+		}
+	}
+	if want := []string{`returned ""`, `returned ""`, `accepted "eval-1-r1-eval-1-r1-t1-review3-1"`}; !slices.Equal(verdicts, want) {
+		t.Errorf("the verdicts told %q, want %q", verdicts, want)
 	}
 	if len(f.workers.done) != 3 || !strings.Contains(f.workers.done[1].Returns[0], "fees.rate") || !strings.Contains(f.workers.done[2].Returns[1], "context/fees-readme.md") {
 		t.Errorf("done: %+v", f.workers.done)

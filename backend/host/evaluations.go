@@ -101,7 +101,7 @@ func (s *server) evaluationEvents(w http.ResponseWriter, r *http.Request) error 
 	case log == nil:
 		return fmt.Errorf("%w: the Evaluation %s has no record", errNotFound, id)
 	}
-	return resumeEvents(w, r, log, func() any {
+	return resumeEvents(w, r, log, rec.State == recordIncomplete, func() any {
 		if rec.State == recordLive {
 			rec = liveRecordView(log)
 		}

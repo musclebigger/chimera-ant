@@ -85,9 +85,10 @@ func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog) error {
 // resumeEvents streams log as server-sent events, each with its place as its
 // ID: those after the cursor the request gives (see eventsCursor), then each
 // new one as it happens, then an "end" event once the log is closed, its data
-// what end says then.
-func resumeEvents(w http.ResponseWriter, r *http.Request, log *eventLog, end func() any) error {
-	next, err := eventsCursor(r, log)
+// what end says then. A short log, closed with less than was streamed of it,
+// takes a cursor past its end as at its end (see eventsCursor).
+func resumeEvents(w http.ResponseWriter, r *http.Request, log *eventLog, short bool, end func() any) error {
+	next, err := eventsCursor(r, log, short)
 	if err != nil {
 		return err
 	}
@@ -140,8 +141,11 @@ func streamLog(w http.ResponseWriter, r *http.Request, log *eventLog, next int, 
 
 // eventsCursor is the place of the last event of log the request has seen:
 // its Last-Event-ID, as a browser resumes a stream with, or else its query's
-// after, 0 if neither. A place log has not reached is no cursor of it.
-func eventsCursor(r *http.Request, log *eventLog) (int, error) {
+// after, 0 if neither. A place log has not reached is no cursor of it,
+// unless log is short: closed with less than was streamed of it, as a
+// record whose writing failed is read from its file. Such a cursor is at its
+// end.
+func eventsCursor(r *http.Request, log *eventLog, short bool) (int, error) {
 	text := cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after"))
 	if text == "" {
 		return 0, nil
@@ -150,7 +154,11 @@ func eventsCursor(r *http.Request, log *eventLog) (int, error) {
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("%w: the cursor %q is no event's place", errInvalid, text)
 	}
-	if events, _, _ := log.since(0); n > len(events) {
+	events, closed, _ := log.since(0)
+	if n > len(events) && closed && short {
+		return len(events), nil
+	}
+	if n > len(events) {
 		return 0, fmt.Errorf("%w: the cursor %d is past the %d events there are", errInvalid, n, len(events))
 	}
 	return n, nil

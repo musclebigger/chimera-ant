@@ -411,6 +411,12 @@ func TestAnEvaluationIsWatchedAsItIsAnsweredAndAfter(t *testing.T) {
 		end != v.Record || !sameEvents(cut, watched[:len(watched)-1]) {
 		t.Errorf("cut short: %+v, stream ended %+v with %d events", v.Record, end, len(cut))
 	}
+	// Resumed past what is left of it, as a watcher who saw more resumes, the
+	// stream ends at once, saying the record is incomplete.
+	past, end := ending(t, stream(t, ctx, srv.URL, id, strconv.Itoa(len(watched))))
+	if len(past) != 0 || end.State != recordIncomplete {
+		t.Errorf("resumed past what is left: %d events, %+v", len(past), end)
+	}
 	// Written before events said whose they were, nor that the answering
 	// ended.
 	old := `{"task":"r1","agent":"lead","kind":"state.running","time":"2026-01-01T00:00:00Z"}` + "\n"
