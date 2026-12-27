@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -109,19 +110,30 @@ func TestASecondServiceLeavesTheFirstsTasksAsTheyAre(t *testing.T) {
 	}
 	unchanged("a service at an address taken")
 
-	// Started where it died, a service takes the task for interrupted.
+	// Started where it died, a service takes the task for interrupted. Asked
+	// over its API, not read from its files, which it replaces as it writes.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	free.Close()
 	ctx, cancel = context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- start(ctx, "127.0.0.1:0") }()
-	interrupted := []byte(`"reason": "the Task Board stopped while the task was at its Evaluation, which did not end"`)
+	go func() { served <- start(ctx, addr) }()
+	id := filepath.Base(filepath.Dir(record))
 	deadline := time.Now().Add(testTimeout)
 	for {
-		after, _ := os.ReadFile(record)
-		if bytes.Contains(after, []byte(`"state": "failed"`)) {
-			if !bytes.Contains(after, interrupted) {
-				t.Errorf("a service started where one died wrote the task off as\n%s\nwant it interrupted", after)
+		var sub taskboard.Submission
+		if resp, err := http.Get("http://" + addr + "/api/taskboard/submissions/" + id); err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&sub)
+			resp.Body.Close()
+			if err == nil && len(sub.Tasks) == 1 {
+				if task := sub.Tasks[0]; task.State != taskboard.Failed || task.Reason != "the Task Board stopped while the task was at its Evaluation, which did not end" {
+					t.Errorf("a service started where one died shows the task %s: %s; want it interrupted", task.State, task.Reason)
+				}
+				break
 			}
-			break
 		}
 		select {
 		case err := <-served:
@@ -129,7 +141,7 @@ func TestASecondServiceLeavesTheFirstsTasksAsTheyAre(t *testing.T) {
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("a service started where one died left the task at its Evaluation")
+			t.Fatal("a service started where one died did not serve")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -137,4 +149,31 @@ func TestASecondServiceLeavesTheFirstsTasksAsTheyAre(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Errorf("the service stopped with %v", err)
 	}
+}
+
+// TestTheDataDirectoryIsHeldByOneService: a service holds its data directory
+// until it lets go, while what merely opens the lock file, such as a sync
+// client, keeps no service from holding it.
+func TestTheDataDirectoryIsHeldByOneService(t *testing.T) {
+	dir := t.TempDir()
+	opened, err := os.Create(filepath.Join(dir, lockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	release, err := lockData(dir)
+	if err != nil {
+		t.Fatalf("the lock file open elsewhere: %v", err)
+	}
+	if _, err := lockData(dir); !errors.Is(err, errDataInUse) {
+		t.Errorf("held: %v, want it in use", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := lockData(dir)
+	if err != nil {
+		t.Fatalf("let go: %v", err)
+	}
+	again()
 }
