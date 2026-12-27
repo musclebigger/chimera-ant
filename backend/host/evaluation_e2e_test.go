@@ -164,8 +164,8 @@ func TestE2ETaskBoardEvaluates(t *testing.T) {
 }
 
 // semanticAgents lays Semantic Agents out by their convention
-// (semanticagents.Conventional), as the temporary test bed ran them: one
-// Semantic Agent, its prompt the protocol and every task's contract, each
+// (semanticagents.Conventional), as they were run on real models before:
+// one Semantic Agent, its prompt the protocol and every task's contract, each
 // member given its task by the topic it subscribes to; what a member finds
 // wakes the next.
 func semanticAgents(claude func(...string) harnessSpec, described func(harnessSpec, string) harnessSpec) spec {
@@ -203,9 +203,10 @@ func semanticAgents(claude func(...string) harnessSpec, described func(harnessSp
 
 // service is the service, started as its executable.
 type service struct {
-	t   *testing.T
-	url string
-	cmd *exec.Cmd
+	t      *testing.T
+	url    string
+	cmd    *exec.Cmd
+	exited chan error // gets how it exited, once it has
 }
 
 // startService starts the service's executable bin with args, and waits until
@@ -237,28 +238,33 @@ func startService(t *testing.T, bin, data string, args ...string) *service {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	s := &service{t: t, url: "http://" + addr, cmd: cmd}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	s := &service{t: t, url: "http://" + addr, cmd: cmd, exited: make(chan error, 1)}
+	go func() { s.exited <- cmd.Wait() }()
+	deadline := time.After(time.Minute)
 	for {
 		if resp, err := http.Get(s.url + "/api/kinds"); err == nil {
 			resp.Body.Close()
 			return s
 		}
 		select {
-		case err := <-exited:
+		case err := <-s.exited:
 			t.Fatalf("the service exited: %v (see %s)", err, logFile.Name())
+		case <-deadline:
+			s.stop()
+			t.Fatalf("the service did not serve within a minute (see %s)", logFile.Name())
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
-// stop ends the service.
+// stop ends the service, once.
 func (s *service) stop() {
-	if s.cmd.ProcessState == nil {
-		s.cmd.Process.Kill()
-		s.cmd.Process.Wait()
+	if s.exited == nil {
+		return
 	}
+	s.cmd.Process.Kill()
+	<-s.exited
+	s.exited = nil
 }
 
 // call sends a JSON request, fails unless it succeeds, and decodes the JSON

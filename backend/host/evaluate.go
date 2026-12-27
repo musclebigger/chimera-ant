@@ -45,8 +45,8 @@ type evaluationConfig struct {
 	Harbor                        string
 }
 
-// The Evaluation's budgets, those its spaces ran well within on the temporary
-// test bed.
+// The Evaluation's budgets, those its spaces were seen to run well within on
+// real models (the blueprint keeps those runs' lessons).
 var (
 	semanticBudget = krunner.Budget{Layers: 3, Rounds: 60, Duration: 30 * time.Minute, Stall: 2, Tokens: 20_000_000}
 	maxAsks        = 20 // asks of the semantic layer one decision of the Task Agents may make
@@ -74,6 +74,8 @@ var _ evaluation.Answerer = (*evaluator)(nil)
 func (s *server) evaluation(cfg evaluationConfig) (*evaluation.Evaluation, error) {
 	named := []string{cfg.TaskAgents, cfg.Workers, cfg.Semantic}
 	switch {
+	case !slices.ContainsFunc(named, func(id string) bool { return id != "" }) && cfg.Harbor != "":
+		return nil, errors.New("-harbor scores the Evaluation's answers: name its assemblies, -task-agents, -workers and -semantic, too")
 	case !slices.ContainsFunc(named, func(id string) bool { return id != "" }):
 		return nil, nil
 	case slices.Contains(named, ""):
@@ -189,7 +191,7 @@ func (e *evaluator) checkSemantic(a assembly) error {
 // Worker groups and Semantic Agents, over the knowledge database of its
 // submission, which its tasks share. What is left to remember is what the
 // Task Agents went through, never how the answer scored.
-func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (string, json.RawMessage, error) {
+func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string, _ json.RawMessage, err error) {
 	var memory *taskagents.Memory
 	if h.Memory != nil {
 		memory = new(taskagents.Memory)
@@ -211,7 +213,11 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (string, j
 	if err != nil {
 		return "", nil, err
 	}
-	defer events.close()
+	defer func() {
+		if cerr := events.close(); err == nil {
+			err = cerr
+		}
+	}()
 	sp, err := e.spaces(h, at, rt, func(ev event) { events.add(ev) })
 	if err != nil {
 		return "", nil, err

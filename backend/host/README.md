@@ -16,7 +16,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 - `-knowledge`：Knowledge Control Plane 观测的知识库（Knowledge Runtime 的 SQLite 数据库），默认是数据目录下的 `knowledge.db`，没有就建一个空的。可以指向别处的库，比如一次运行留下的 `knowledge.db`。
 - `-task-agents`、`-workers`、`-semantic`：Evaluation 运行用的三份**已发布**组装的 ID，分别是 Task Agents、Worker 运行组和 Semantic Agents，见下文“Evaluation”。三个都给，Task Board 才把题交给 Evaluation；都不给，交来的题只登记。只给一部分，或者组装没发布、不就绪、不合它那个空间的约定，或者 Task Board 打不开，服务不启动，并写明原因。
 - `-worker-groups`：Evaluation 里同时干活的 Worker 运行组数，默认 2。
-- `-harbor`：harbor 命令，按每道题自己的 verifier 判分（在 Docker 里）。不给时，带判分的题一律判失败，不判分的题照常回答。
+- `-harbor`：harbor 命令，按每道题自己的 verifier 判分（在 Docker 里）。不给时，带判分的题一律判失败，不判分的题照常回答；给了 `-harbor` 却没给三份组装，服务不启动。
 
 按 Ctrl+C 停止：不再接收请求，正在进行的测试运行和 Evaluation 会被取消并清理干净。
 
@@ -315,7 +315,7 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
   - Task Agents 的问数实例：每次提问时给 `knowledge`（`host knowledge-tools`，固定在这次决定的语义版本上）。
 - **同一份提交的题共用一个知识库**：`evaluations/<提交>/knowledge.db`，前一题组织出来的语义层后一题接着用；每次 Evaluation 在 `evaluations/<提交>/<Evaluation ID>/` 下有各空间的工作区和对话、事件记录 `events.jsonl` 和结果 `result.json`。
 - **组装每题都再检查一次就绪**：服务运行期间凭证被删掉的话，这道题以失败结束并写明原因，不会带着空凭证去跑。
-- **预算**取临时测试底座跑通的值：Semantic Run 3 层、60 轮、30 分钟、2000 万 token；Task Agents 每次决定最多问 20 次语义层，最多 3 轮。
+- **预算**取真模型运行里够用的值（这些运行的经验记在蓝图里）：Semantic Run 3 层、60 轮、30 分钟、2000 万 token；Task Agents 每次决定最多问 20 次语义层，最多 3 轮。
 - **记忆**：交回给看板的记忆是这一题 Task Agents 经历的（`taskagents.Result.Memory`），不写判分结果，下一题仍是盲测。
 
 ## 测试

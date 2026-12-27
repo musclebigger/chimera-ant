@@ -124,6 +124,7 @@ func TestTheEvaluationRunsOnThreePublishedAssemblies(t *testing.T) {
 		says   string
 	}{
 		"one named":      {func(c *evaluationConfig) { c.Workers, c.Semantic = "", "" }, "name each of -task-agents, -workers and -semantic, or none"},
+		"harbor alone":   {func(c *evaluationConfig) { *c = evaluationConfig{WorkerGroups: 2, Harbor: "harbor"} }, "-harbor scores the Evaluation's answers"},
 		"no group":       {func(c *evaluationConfig) { c.WorkerGroups = 0 }, "-worker-groups"},
 		"no such":        {func(c *evaluationConfig) { c.Workers = "0123456789abcdef" }, "-workers 0123456789abcdef"},
 		"a draft":        {func(c *evaluationConfig) { c.Workers = draft }, "-workers " + draft + ": not published"},
@@ -327,5 +328,23 @@ func TestNothingIsHandedOverWithoutABoard(t *testing.T) {
 	defer s.shutdown(context.Background())
 	if err := s.handOver(context.Background(), &evaluation.Evaluation{}); !errors.Is(err, errBoardUnavailable) || s.handingOver() {
 		t.Errorf("handing over with no board: %v", err)
+	}
+}
+
+// TestATaskRunsOnSpacesStillReady: a credential taken out while the service
+// runs fails the next task, saying which space lacks it.
+func TestATaskRunsOnSpacesStillReady(t *testing.T) {
+	f, s, cfg := evaluationFixture(t)
+	e, err := s.evaluation(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.data, "credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev := e.Answerer.(*evaluator)
+	h := taskboard.Handover{ID: "s1-1", Submission: "s1", Dir: t.TempDir()}
+	if _, err := ev.spaces(h, ev.placesOf(h), nil, func(event) {}); err == nil || !strings.Contains(err.Error(), "the semantic") || !strings.Contains(err.Error(), `unknown credential "local"`) {
+		t.Errorf("assembling the spaces with no credential: %v", err)
 	}
 }
