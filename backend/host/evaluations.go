@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -96,10 +95,13 @@ func (s *server) evaluationEvents(w http.ResponseWriter, r *http.Request) error 
 		}
 		log, rec = s.record(sub.ID, id)
 	}
-	if log == nil {
-		return fmt.Errorf("%w: the Evaluation %s has no record: %s", errNotFound, id, cmp.Or(rec.Problem, rec.State))
+	switch {
+	case rec.State == recordUnreadable:
+		return fmt.Errorf("the record of the Evaluation %s cannot be read: %s", id, rec.Problem)
+	case log == nil:
+		return fmt.Errorf("%w: the Evaluation %s has no record", errNotFound, id)
 	}
-	return streamEvents(w, r, log, func() any {
+	return resumeEvents(w, r, log, func() any {
 		if rec.State == recordLive {
 			rec = liveRecordView(log)
 		}
@@ -130,22 +132,49 @@ func (s *server) evaluationTask(id string) (taskboard.Submission, taskboard.Task
 	return taskboard.Submission{}, taskboard.Task{}, fmt.Errorf("%w: no task was handed over to an Evaluation %q", errNotFound, id)
 }
 
-// record returns the log of the record of the Evaluation with id, of the
-// submission sub, nil if there is none to read, and how the record stands.
-// A record being written is its live log; else it is read from its file,
-// which, as the Evaluation closes the log before letting it go, holds all
-// the log did: looked for again after the file is read, a log that began
-// meanwhile is taken instead.
-func (s *server) record(sub, id string) (*eventLog, recordView) {
-	if log, ok := s.records.Load(id); ok {
-		return log.(*eventLog), liveRecordView(log.(*eventLog))
+// beginRecord begins the record of the Evaluation with id, its file at
+// path, which is watched as it is written until endRecord: the file is made
+// and the log taken as live at once, as those watching see it.
+func (s *server) beginRecord(id, path string) (*eventLog, error) {
+	s.recordsMu.Lock()
+	defer s.recordsMu.Unlock()
+	log, err := newEventLog(path)
+	if err != nil {
+		return nil, err
 	}
-	data, err := os.Open(filepath.Join(s.evaluationsDir(), sub, id, eventsFile))
-	if log, ok := s.records.Load(id); ok {
-		if err == nil {
-			data.Close()
-		}
-		return log.(*eventLog), liveRecordView(log.(*eventLog))
+	if s.records == nil {
+		s.records = map[string]*eventLog{}
+	}
+	s.records[id] = log
+	return log, nil
+}
+
+// endRecord lets go of the record of the Evaluation with id, once its log is
+// closed: it is read from its file after, which holds all the log did.
+func (s *server) endRecord(id string) {
+	s.recordsMu.Lock()
+	defer s.recordsMu.Unlock()
+	delete(s.records, id)
+}
+
+// record returns the log of the record of the Evaluation with id, of the
+// submission sub, nil if there is none to read, and how the record stands:
+// a record begun and not let go is its live log; else it is read from its
+// file, opened as the records are looked at, so that it is there only once
+// the record began.
+func (s *server) record(sub, id string) (*eventLog, recordView) {
+	s.recordsMu.Lock()
+	log, live := s.records[id]
+	var (
+		data *os.File
+		err  error
+	)
+	if !live {
+		data, err = os.Open(filepath.Join(s.evaluationsDir(), sub, id, eventsFile))
+	}
+	s.recordsMu.Unlock()
+	if live {
+		return log, liveRecordView(log)
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -178,7 +207,7 @@ func liveRecordView(log *eventLog) recordView {
 	switch err := log.written(); {
 	case err != nil:
 		view.State, view.Problem = recordIncomplete, "the record was not all kept: "+err.Error()
-	case len(events) == 0 || events[len(events)-1].Kind != agenttrace.AnswerEnded:
+	case !agenttrace.Ends(events):
 		view.State, view.Problem = recordIncomplete, "the record does not say the answering ended"
 	}
 	return view

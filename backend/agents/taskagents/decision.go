@@ -38,6 +38,9 @@ type dispatched struct {
 type verdict struct {
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason"`
+	// By is the ID of the collaboration of the space that gave it, ""
+	// for one the code gave without the space.
+	By string `json:"-"`
 }
 
 // The verdicts.

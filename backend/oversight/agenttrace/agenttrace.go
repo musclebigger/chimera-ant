@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,9 +19,9 @@ import (
 // Event is one entry of the record. Seq is its place in the record, from 1,
 // given by whoever writes the record in the order it writes; Time is when it
 // happened, for people to read, never to order by. Evaluation, Space,
-// Collaboration, Round and Agent say whose it is, those its source does not say left "": an
-// Evaluation's own event is of no collaboration, round or agent; a
-// collaboration's own, of no round or agent. Task is a test run's way of
+// Collaboration, Round and Agent say whose it is, those its source does
+// not say left "": an Evaluation's own event is of no collaboration, round
+// or agent; a collaboration's own, of no round or agent. Task is a test run's way of
 // saying whose an event is (the run's ID, or the round's), unused by an
 // Evaluation's record.
 type Event struct {
@@ -48,19 +49,32 @@ const (
 // (taskagents.Fact): FactPrefix + the fact's kind, its data a FactData.
 const FactPrefix = "taskagents."
 
-// FactData is what a fact of Task Agents' work says, besides its kind.
+// FactData is what a fact of Task Agents' work says, besides its kind: of
+// what round and task, by which Worker group, the collaboration it came of
+// (a Worker group's or Task Agents', in its space), and its detail.
 type FactData struct {
-	Round  int    `json:"round"`
-	Task   string `json:"task,omitempty"`
-	Worker string `json:"worker,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Round         int    `json:"round"`
+	Task          string `json:"task,omitempty"`
+	Worker        string `json:"worker,omitempty"`
+	Collaboration string `json:"collaboration,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+}
+
+// Ends reports whether events end with the end of the answering: the last
+// of them is the Evaluation's own AnswerEnded.
+func Ends(events []Event) bool {
+	if len(events) == 0 {
+		return false
+	}
+	last := events[len(events)-1]
+	return last.Kind == AnswerEnded && last.Space == ""
 }
 
 // Record is a record as read: its events, in order, whether it says the
 // answering ended, and if it could not be read through, what stopped it.
 type Record struct {
 	Events []Event
-	// Ended: the record holds AnswerEnded, and was read through to it.
+	// Ended: the record ends with AnswerEnded (see Ends).
 	Ended bool
 	// Problem says why the record could not be read past its Events, ""
 	// if it could.
@@ -101,10 +115,8 @@ func Read(r io.Reader) Record {
 			return rec
 		}
 		rec.Events = append(rec.Events, e)
-		if e.Kind == AnswerEnded && e.Space == "" {
-			rec.Ended = true
-		}
 	}
+	rec.Ended = Ends(rec.Events)
 	return rec
 }
 
@@ -115,11 +127,24 @@ type Summary struct {
 }
 
 // Space is what a record holds of one space: its collaborations, in the
-// order each first appears, and the tasks Task Agents told facts of.
+// order each first appears; and of Task Agents, the facts of their rounds,
+// such as decisions and the first build, and the tasks they told facts of.
 type Space struct {
 	Space          string          `json:"space"`
 	Collaborations []Collaboration `json:"collaborations"`
+	Stages         []Stage         `json:"stages,omitempty"`
 	Tasks          []Task          `json:"tasks,omitempty"`
+}
+
+// Stage is a fact of a round of Task Agents': its kind (such as "decided",
+// "building" or "built"), the collaboration it came of, if any, what it
+// says, and its place in the record.
+type Stage struct {
+	Round         int    `json:"round"`
+	Kind          string `json:"kind"`
+	Collaboration string `json:"collaboration,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	Seq           int    `json:"seq"`
 }
 
 // Collaboration is one collaboration as the record holds it: its rounds,
@@ -145,15 +170,18 @@ type Round struct {
 
 // Task is a task of Task Agents' as their facts told it: the round it is
 // of, the Worker group that last reported on it, the latest fact told of it
-// (its kind, such as "dispatched", "returned" or "accepted"), and where its
-// facts come first and last.
+// (its kind, such as "dispatched", "returned" or "accepted"), the
+// collaborations its facts came of, in the order they first did (the Worker
+// groups' that reported, Task Agents' that reviewed), and where its facts
+// come first and last.
 type Task struct {
-	Task   string `json:"task"`
-	Round  int    `json:"round"`
-	Worker string `json:"worker,omitempty"`
-	Latest string `json:"latest"`
-	First  int    `json:"first"`
-	Last   int    `json:"last"`
+	Task           string   `json:"task"`
+	Round          int      `json:"round"`
+	Worker         string   `json:"worker,omitempty"`
+	Latest         string   `json:"latest"`
+	Collaborations []string `json:"collaborations"`
+	First          int      `json:"first"`
+	Last           int      `json:"last"`
 }
 
 // Summarize organizes events by whose they are. The Evaluation's own events,
@@ -174,8 +202,12 @@ func Summarize(events []Event) Summary {
 		sp := &sum.Spaces[si]
 		if kind, ok := strings.CutPrefix(e.Kind, FactPrefix); ok && e.Collaboration == "" {
 			var f FactData
-			if json.Unmarshal([]byte(e.Data), &f) == nil && f.Task != "" {
-				sp.task(f, kind, e.Seq)
+			if json.Unmarshal([]byte(e.Data), &f) == nil {
+				if f.Task == "" {
+					sp.Stages = append(sp.Stages, Stage{Round: f.Round, Kind: kind, Collaboration: f.Collaboration, Detail: f.Detail, Seq: e.Seq})
+				} else {
+					sp.task(f, kind, e.Seq)
+				}
 				continue
 			}
 		}
@@ -214,14 +246,17 @@ func (c *Collaboration) round(id, agent string, seq int) *Round {
 }
 
 func (s *Space) task(f FactData, kind string, seq int) {
-	for i := range s.Tasks {
-		if t := &s.Tasks[i]; t.Task == f.Task {
-			t.Latest, t.Last = kind, seq
-			if f.Worker != "" {
-				t.Worker = f.Worker
-			}
-			return
-		}
+	i := slices.IndexFunc(s.Tasks, func(t Task) bool { return t.Task == f.Task })
+	if i < 0 {
+		i = len(s.Tasks)
+		s.Tasks = append(s.Tasks, Task{Task: f.Task, Round: f.Round, Collaborations: []string{}, First: seq})
 	}
-	s.Tasks = append(s.Tasks, Task{Task: f.Task, Round: f.Round, Worker: f.Worker, Latest: kind, First: seq, Last: seq})
+	t := &s.Tasks[i]
+	t.Latest, t.Last = kind, seq
+	if f.Worker != "" {
+		t.Worker = f.Worker
+	}
+	if f.Collaboration != "" && !slices.Contains(t.Collaborations, f.Collaboration) {
+		t.Collaborations = append(t.Collaborations, f.Collaboration)
+	}
 }

@@ -212,13 +212,10 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 	}
 	rt := runtime.New(store)
 	defer rt.Close()
-	events, err := newEventLog(filepath.Join(at.dir, eventsFile))
+	events, err := e.s.beginRecord(h.ID, filepath.Join(at.dir, eventsFile))
 	if err != nil {
 		return "", nil, err
 	}
-	// The record is watched while it is written, and read from its file
-	// once it is closed: the file holds all it held by then.
-	e.s.records.Store(h.ID, events)
 	record := func(ev event) {
 		ev.Evaluation = h.ID
 		events.add(ev)
@@ -233,7 +230,7 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 		if cerr := events.close(); err == nil {
 			err = cerr
 		}
-		e.s.records.Delete(h.ID)
+		e.s.endRecord(h.ID)
 	}()
 	sp, err := e.spaces(h, at, rt, record)
 	if err != nil {
@@ -256,7 +253,7 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 		Gate:   &krunner.Gate{Runner: &krunner.Runner{Knowledge: rt, Space: sp.semantic, Budget: semanticBudget}, Builds: rt},
 		Rounds: taskRounds,
 		Facts: func(f taskagents.Fact) {
-			data, _ := json.Marshal(agenttrace.FactData{Round: f.Round, Task: f.Task, Worker: f.Worker, Detail: f.Detail}) // it always marshals
+			data, _ := json.Marshal(agenttrace.FactData{Round: f.Round, Task: f.Task, Worker: f.Worker, Collaboration: f.Collaboration, Detail: f.Detail}) // it always marshals
 			record(event{Space: spaceTaskAgents, Kind: agenttrace.FactPrefix + string(f.Kind), Data: string(data), Time: f.Time})
 		},
 	}

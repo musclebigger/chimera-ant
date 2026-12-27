@@ -27,6 +27,7 @@ func TestARecordReadsWhatItSaysAndNoMore(t *testing.T) {
 	}{
 		{"empty", "", "", 0, false},
 		{"not ended", ok, "", 1, false},
+		{"ended, then more", ok + end + "\n" + strings.Replace(ok, `"seq":1`, `"seq":3`, 1), "", 3, false},
 		{"cut short", ok + end, "line 2 is cut short", 1, false},
 		{"cut mid-line", ok + `{"seq":2,"kin`, "line 2 is cut short", 1, false},
 		{"broken line", ok + "garbage\n" + end + "\n", "line 2 is no event", 1, false},
@@ -51,21 +52,22 @@ func TestARecordReadsWhatItSaysAndNoMore(t *testing.T) {
 // apart from those that do; facts of Task Agents are by task, not
 // collaborations; an Evaluation's own events are left out.
 func TestASummaryKeepsWhoseEachEventIs(t *testing.T) {
-	fact := func(kind, task, worker string) Event {
-		return Event{Space: "task-agents", Kind: FactPrefix + kind, Data: fmt.Sprintf(`{"round":1,"task":%q,"worker":%q}`, task, worker)}
+	fact := func(kind, task, worker, by string) Event {
+		return Event{Space: "task-agents", Kind: FactPrefix + kind,
+			Data: fmt.Sprintf(`{"round":1,"task":%q,"worker":%q,"collaboration":%q,"detail":"why"}`, task, worker, by)}
 	}
 	events := []Event{
 		{Kind: AnswerStarted},
 		{Space: "task-agents", Collaboration: "e-r1-decide-1", Round: "x1", Agent: "lead", Kind: "state.running"},
-		fact("decided", "", ""),
-		fact("dispatched", "e-r1-t1", ""),
+		fact("decided", "", "", "e-r1-decide-1"),
+		fact("dispatched", "e-r1-t1", "", ""),
 		{Space: "workers", Collaboration: "e-r1-t1-1", Round: "y1", Agent: "lead", Kind: "state.running"},
 		{Space: "workers", Collaboration: "e-r1-t1-1", Kind: "a2a"},
 		{Space: "workers", Collaboration: "e-r1-t1-2", Round: "y2", Agent: "lead", Kind: "state.running"},
 		{Space: "workers", Collaboration: "e-r1-t1-1", Round: "y1", Agent: "lead", Kind: "state.succeeded"},
-		fact("reported", "e-r1-t1", "worker-1"),
-		fact("returned", "e-r1-t1", "worker-1"),
-		fact("accepted", "e-r1-t1", "worker-1"),
+		fact("reported", "e-r1-t1", "worker-1", "e-r1-t1-1"),
+		fact("returned", "e-r1-t1", "worker-1", "e-r1-review1-1"),
+		fact("accepted", "e-r1-t1", "worker-1", "e-r1-review1-1"),
 		{Space: "task-agents", Collaboration: "e-r1-decide-1", Round: "x1", Agent: "lead", Kind: "state.succeeded"},
 		{Kind: "text", Round: "old"},
 		{Kind: AnswerEnded},
@@ -77,9 +79,10 @@ func TestASummaryKeepsWhoseEachEventIs(t *testing.T) {
 		{Space: "task-agents",
 			Collaborations: []Collaboration{
 				{ID: "e-r1-decide-1", First: 2, Last: 12, Rounds: []Round{{ID: "x1", Agent: "lead", State: "succeeded", First: 2, Last: 12}}},
-				{ID: "", First: 3, Last: 3, Rounds: []Round{}},
 			},
-			Tasks: []Task{{Task: "e-r1-t1", Round: 1, Worker: "worker-1", Latest: "accepted", First: 4, Last: 11}}},
+			Stages: []Stage{{Round: 1, Kind: "decided", Collaboration: "e-r1-decide-1", Detail: "why", Seq: 3}},
+			Tasks: []Task{{Task: "e-r1-t1", Round: 1, Worker: "worker-1", Latest: "accepted",
+				Collaborations: []string{"e-r1-t1-1", "e-r1-review1-1"}, First: 4, Last: 11}}},
 		{Space: "workers", Collaborations: []Collaboration{
 			{ID: "e-r1-t1-1", First: 5, Last: 8, Rounds: []Round{{ID: "y1", Agent: "lead", State: "succeeded", First: 5, Last: 8}}},
 			{ID: "e-r1-t1-2", First: 7, Last: 7, Rounds: []Round{{ID: "y2", Agent: "lead", State: "running", First: 7, Last: 7}}},

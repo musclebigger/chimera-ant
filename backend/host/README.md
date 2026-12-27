@@ -231,7 +231,7 @@ test-runs/<id>/
 
 ### 实时事件
 
-`/api/test-runs/{id}/events` 是 SSE 流：先补发这次测试运行已经发生的所有事件，再实时推送新事件；运行结束后发送 `event: end` 并关闭连接。所以任何时候订阅，都能看到完整过程。每条事件带 `id: <序号>`，断线后可以带 `Last-Event-ID` 或 `?after=<序号>` 续接（同"观察 Evaluation"）。每条事件是：
+`/api/test-runs/{id}/events` 是 SSE 流：先补发这次测试运行已经发生的所有事件，再实时推送新事件；运行结束后发送 `event: end` 并关闭连接。所以任何时候订阅，都能看到完整过程；重连也从头补发。每条事件是：
 
 ```json
 { "seq": 3, "task": "轮次 id", "agent": "collector-1", "kind": "tool", "data": "{\"id\":\"call_1\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}", "time": "..." }
@@ -328,7 +328,7 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 每次 Evaluation 的 `events.jsonl` 是它的记录（事件契约见 [oversight/agenttrace](../oversight/agenttrace/)），人从这里只读地看它的三个空间做了什么。观察不阻塞、不改变、不写入 Evaluation 的任何东西。
 
 - **每条事件说明是谁的**：`evaluation`（Evaluation ID）、`space`（`task-agents`、`workers`、`semantic`）、`collaboration`（协作 ID，由 runner 给出）、`round` 和 `agent`（轮次 ID 和跑这一轮的实例），加上 `seq`（这份记录里的序号，写入时按顺序给出）、`kind`、`data`、`time`（只供显示，不用来排序）。来源说不出的就留空：回答过程自己的事件没有空间，协作自己的事件没有轮次。
-- **Task Agents 的业务事实**单独上报，种类以 `taskagents.` 开头：`decided`（这一轮的决定）、`building` / `built`（首次构建）、`dispatched`、`reported`、`returned`（退回，同一运行组再做）、`accepted`、`dropped`、`failed`；`data` 是 `{"round", "task", "worker", "detail"}`。它们不属于任何协作，和协作里的 A2A 消息分开。
+- **Task Agents 的业务事实**单独上报，种类以 `taskagents.` 开头：`decided`（这一轮的决定）、`building` / `built`（首次构建）、`dispatched`、`reported`、`returned`（退回，同一运行组再做）、`accepted`、`dropped`、`failed`；`data` 是 `{"round", "task", "worker", "collaboration", "detail"}`，`collaboration` 是这件事出自哪次协作（汇报出自 Worker 运行组的协作，决定和复核结论出自 Task Agents 的协作，由来源给出；代码不经空间直接退回的没有）。它们本身不属于任何协作，和协作里的 A2A 消息分开；摘要里每道题列在 `tasks`（带它涉及的各次协作），没有题的（决定、首次构建）按轮列在 `stages`。
 - **回答过程的首尾**：`answer.started` 和 `answer.ended`（失败时 `data` 是原因）。
 - **状态分三层**：轮次的状态在事件里；Task Agents 每道题的处置在业务事实里；Evaluation 的状态以 Task Board 为准（`state`、`reason`）。回答结束后还要判分，判分可能失败，所以记录完整不等于 Evaluation 成功。
 - **记录的状态**（`record.state`）：`live` 正在写；`complete` 读到了 `answer.ended`；`incomplete` 读到的不全，`problem` 写明原因（某行被截断或损坏、没有写到回答结束、写盘失败）；`none` 还没有记录（看板说还没结束），或这次回答没有留下记录；`unreadable` 文件读不出来。

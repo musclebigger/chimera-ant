@@ -15,6 +15,12 @@ type Fact struct {
 	// Worker is the Worker group that reported, for a task's fact once one
 	// has.
 	Worker string
+	// Collaboration is the ID of the collaboration the fact came of: the
+	// space's that decided, for FactDecided; the Worker group's that
+	// reported, for FactReported, as the group says; the space's that
+	// reviewed the report, for FactReturned, FactAccepted and FactDropped,
+	// "" when the code returned or dropped it without the space.
+	Collaboration string
 	// Detail is what the decision was, for FactDecided; the semantic version
 	// released, for FactBuilt; the report's summary, for FactReported; why,
 	// for FactReturned, FactAccepted, FactDropped and FactFailed.

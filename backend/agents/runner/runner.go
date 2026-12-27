@@ -26,8 +26,7 @@ const defaultConcurrency = 4
 
 // Event is something that happened in a collaboration. Collaboration is the
 // ID of the collaboration it happened in, for each of its events. Round and
-// Agent are
-// "" for the collaboration's own events, its A2A events
+// Agent are "" for the collaboration's own events, its A2A events
 // (collaboration.EventA2A), and name the round and the agent taking it for a
 // round's: "blocked" when it has to wait for write access (the data says for
 // whom), "state.running" when it starts, "state.succeeded", "state.failed" or

@@ -143,7 +143,9 @@ func (w *workers) Do(ctx context.Context, a Assignment) (Report, error) {
 	case <-done:
 	}
 	w.log.add("do %s", a.Task)
-	return w.report(a), nil
+	rep := w.report(a)
+	rep.Collaboration = fmt.Sprintf("group-%s-%d", a.Task, len(a.Returns))
+	return rep, nil
 }
 
 func (w *workers) Write(_ context.Context, r Report, acc production.Acceptance) error {
@@ -635,6 +637,16 @@ func TestTaskAgentsTellWhatTheyDo(t *testing.T) {
 	if got := of("eval-1-r1-t1"); len(got) != 3 || got[0] != "1 dispatched  " || !strings.HasPrefix(got[2], "1 accepted worker-1 ") {
 		t.Errorf("the other task's facts: %q", got)
 	}
+	// Each fact names the collaboration it came of, as its source says.
+	for _, fact := range facts {
+		if want := fmt.Sprintf("eval-1-r%d-decide-1", fact.Round); fact.Kind == FactDecided && fact.Collaboration != want {
+			t.Errorf("the decision of round %d came of %q, want %q", fact.Round, fact.Collaboration, want)
+		}
+	}
+	t2 := slices.DeleteFunc(slices.Clone(facts), func(f Fact) bool { return f.Task != "eval-1-r1-t2" })
+	if got, want := collaborations(t2), []string{"", "group-eval-1-r1-t2-0", "eval-1-r1-eval-1-r1-t2-review1-1", "group-eval-1-r1-t2-1", "eval-1-r1-eval-1-r1-t2-review2-1"}; !slices.Equal(got, want) {
+		t.Errorf("the returned task's facts came of %q, want %q", got, want)
+	}
 	decided := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactDecided })
 	building := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactBuilding })
 	if last := slices.IndexFunc(facts, func(f Fact) bool { return f.Kind == FactAccepted && f.Task == "eval-1-r1-t2" }); !(decided < last && last < building) {
@@ -654,6 +666,15 @@ func TestTaskAgentsTellWhatTheyDo(t *testing.T) {
 			t.Errorf("task %s was not told failed, with why: %+v", id, told)
 		}
 	}
+}
+
+// collaborations are the collaborations facts came of, in turn.
+func collaborations(facts []Fact) []string {
+	out := make([]string, len(facts))
+	for i, f := range facts {
+		out[i] = f.Collaboration
+	}
+	return out
 }
 
 // TestATaskIsReturnedAtMostTwice: past the returns a task may have, a return

@@ -58,7 +58,8 @@ type server struct {
 	boardLimits boardLimits
 	// records holds, by its ID, the event log of each Evaluation answering
 	// now, which is watched as it is written (see evaluations.go).
-	records sync.Map
+	recordsMu sync.Mutex
+	records   map[string]*eventLog
 	// handing, while the board hands its tasks over to an Evaluation, is
 	// closed once it stops; nil when it hands none over.
 	handing chan struct{}
@@ -416,7 +417,7 @@ func (s *server) testEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return streamEvents(w, r, log, nil)
+	return streamEvents(w, r, log)
 }
 
 // Helpers.

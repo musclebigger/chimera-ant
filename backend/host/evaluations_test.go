@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"entry/taskboard"
+	"evaluation"
 	krunner "knowledge/runner"
 	"oversight/agenttrace"
 	"runner"
@@ -247,8 +248,8 @@ func TestAnEvaluationIsWatchedAsItIsAnsweredAndAfter(t *testing.T) {
 		if err := wait(gates[0]); err != nil {
 			return taskagents.Result{}, err
 		}
-		te.Facts(taskagents.Fact{Kind: taskagents.FactReported, Round: 1, Task: t1, Worker: "worker-1", Detail: "x is 3"})
-		te.Facts(taskagents.Fact{Kind: taskagents.FactReturned, Round: 1, Task: t1, Worker: "worker-1", Detail: "count 2023 only"})
+		te.Facts(taskagents.Fact{Kind: taskagents.FactReported, Round: 1, Task: t1, Worker: "worker-1", Collaboration: t1 + "-1", Detail: "x is 3"})
+		te.Facts(taskagents.Fact{Kind: taskagents.FactReturned, Round: 1, Task: t1, Worker: "worker-1", Collaboration: t1 + "-review1", Detail: "count 2023 only"})
 		te.Facts(taskagents.Fact{Kind: taskagents.FactReported, Round: 1, Task: t1, Worker: "worker-1", Detail: "x is 3 in 2023"})
 		te.Facts(taskagents.Fact{Kind: taskagents.FactAccepted, Round: 1, Task: t1, Worker: "worker-1", Detail: "it holds"})
 		if err := wait(gates[1]); err != nil {
@@ -308,7 +309,7 @@ func TestAnEvaluationIsWatchedAsItIsAnsweredAndAfter(t *testing.T) {
 		t.Errorf("a Worker round's event: %+v", w)
 	}
 	if f := watched[7]; f.Space != spaceTaskAgents || f.Collaboration != "" || f.Kind != agenttrace.FactPrefix+"returned" ||
-		f.Data != fmt.Sprintf(`{"round":1,"task":%q,"worker":"worker-1","detail":"count 2023 only"}`, id+"-r1-t1") {
+		f.Data != fmt.Sprintf(`{"round":1,"task":%q,"worker":"worker-1","collaboration":%q,"detail":"count 2023 only"}`, id+"-r1-t1", id+"-r1-t1-review1") {
 		t.Errorf("a fact of Task Agents: %+v", f)
 	}
 
@@ -323,11 +324,18 @@ func TestAnEvaluationIsWatchedAsItIsAnsweredAndAfter(t *testing.T) {
 	if len(sum) != 3 || sum[0].Space != spaceTaskAgents || sum[1].Space != spaceWorkers || sum[2].Space != spaceSemantic {
 		t.Fatalf("the summary's spaces: %+v", sum)
 	}
+	if ss := sum[2].Collaborations; len(ss) != 1 || ss[0].ID != "organize-1" || len(ss[0].Rounds) != 1 || ss[0].Rounds[0].Agent != "lead" {
+		t.Errorf("Semantic Agents' collaborations, their lead apart from the Worker groups': %+v", ss)
+	}
+	if st := sum[0].Stages; len(st) != 1 || st[0].Kind != "decided" || st[0].Detail != "dispatch 1" || st[0].Seq != 3 {
+		t.Errorf("Task Agents' stages: %+v", st)
+	}
 	if ws := sum[1].Collaborations; len(ws) != 2 || ws[0].Rounds[0].Agent != "lead" || ws[1].Rounds[0].Agent != "lead" ||
 		ws[0].Rounds[0].State != "succeeded" || ws[1].Rounds[0].State != "running" {
 		t.Errorf("the Worker groups' collaborations: %+v", ws)
 	}
-	if ts := sum[0].Tasks; len(ts) != 1 || ts[0].Latest != "accepted" || ts[0].Worker != "worker-1" || ts[0].First != 4 || ts[0].Last != 10 {
+	if ts := sum[0].Tasks; len(ts) != 1 || ts[0].Latest != "accepted" || ts[0].Worker != "worker-1" || ts[0].First != 4 || ts[0].Last != 10 ||
+		!slices.Equal(ts[0].Collaborations, []string{id + "-r1-t1-1", id + "-r1-t1-review1"}) {
 		t.Errorf("Task Agents' tasks: %+v", ts)
 	}
 	scores <- errors.New("the verifier broke down")
@@ -453,5 +461,96 @@ func TestARecordNotAllKeptIsIncomplete(t *testing.T) {
 	}
 	if rec := liveRecordView(log); rec.State != recordIncomplete || !strings.Contains(rec.Problem, "not all kept") || rec.Events != 2 {
 		t.Errorf("closed: %+v", rec)
+	}
+}
+
+// holding is an Answerer that holds each task handed over until let, before
+// the Answerer it wraps begins.
+type holding struct {
+	evaluation.Answerer
+	let chan struct{}
+}
+
+func (h holding) Answer(ctx context.Context, ho taskboard.Handover) (string, json.RawMessage, error) {
+	select {
+	case <-h.let:
+	case <-ctx.Done():
+		return "", nil, ctx.Err()
+	}
+	return h.Answerer.Answer(ctx, ho)
+}
+
+// TestARecordNotBegunIsWaitedFor: running as the board says, an Evaluation that has not
+// begun its record yet is shown with none, and its stream waits for it,
+// then streams it from the start; the record just begun is live, never
+// incomplete.
+func TestARecordNotBegunIsWaitedFor(t *testing.T) {
+	_, s, cfg := evaluationFixture(t)
+	e, err := s.evaluation(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := e.Answerer.(*evaluator)
+	begun := make(chan struct{})
+	ev.run = func(te *taskagents.Evaluation, ctx context.Context, _ taskagents.Task) (taskagents.Result, error) {
+		close(begun)
+		<-ctx.Done()
+		return taskagents.Result{}, ctx.Err()
+	}
+	let := make(chan struct{})
+	e.Answerer = holding{Answerer: ev, let: let}
+	// The server closes after the context ends what it still serves.
+	srv := httptest.NewServer(s.routes())
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := s.board.Submit(ctx, namedPack(t, "held", false), "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.handOver(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	id := awaitTask(t, s.board, sub.ID, taskboard.Running).Evaluation
+	if v := view(t, srv.URL, id); v.Record.State != recordNone || v.State.Over() {
+		t.Errorf("not begun: %s, record %+v", v.State, v.Record)
+	}
+	opened := make(chan (<-chan sse), 1)
+	go func() { opened <- stream(t, ctx, srv.URL, id, "") }()
+	select {
+	case <-opened:
+		t.Fatal("the stream of a record not begun did not wait for it")
+	case <-time.After(5 * recordPoll):
+	}
+	close(let)
+	<-begun
+	if v := view(t, srv.URL, id); v.Record.State != recordLive || v.Record.Events != 1 {
+		t.Errorf("begun: record %+v", v.Record)
+	}
+	var ch <-chan sse
+	select {
+	case ch = <-opened:
+	case <-time.After(testTimeout):
+		t.Fatal("the stream did not begin with the record")
+	}
+	if got := take(t, ch, 1); got[0].Seq != 1 || got[0].Kind != agenttrace.AnswerStarted || got[0].Evaluation != id {
+		t.Errorf("the stream began with %+v", got)
+	}
+}
+
+// TestATestRunsStreamReplaysFromTheStart: a test run's stream, as the pages
+// that show it expect, sends every event however it is reconnected, without
+// places to resume from.
+func TestATestRunsStreamReplaysFromTheStart(t *testing.T) {
+	log := closedEventLog([]event{{Seq: 1, Task: "r", Kind: "state.running"}, {Seq: 2, Task: "r", Kind: "text"}, {Seq: 3, Task: "r", Kind: "state.succeeded"}})
+	req := httptest.NewRequest(http.MethodGet, "/api/test-runs/r/events?after=2", nil)
+	req.Header.Set("Last-Event-ID", "2")
+	w := httptest.NewRecorder()
+	if err := streamEvents(w, req, log); err != nil {
+		t.Fatal(err)
+	}
+	body := w.Body.String()
+	if strings.Count(body, `data: {"seq"`) != 3 || strings.Contains(body, "id: ") || !strings.HasSuffix(body, "event: end\ndata: {}\n\n") {
+		t.Errorf("the stream:\n%s", body)
 	}
 }

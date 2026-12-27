@@ -74,18 +74,33 @@ func runContext(parent context.Context, timeout time.Duration) (context.Context,
 	return context.WithCancel(parent)
 }
 
-// streamEvents streams log as server-sent events, each with its place as
-// its ID: those after the cursor the request gives (see eventsCursor), then
+// streamEvents streams log as server-sent events: everything so far, then
 // each new one as it happens, then an "end" event once the log is closed,
-// its data what end says then, {} if end is nil.
-func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog, end func() any) error {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return errors.New("streaming is not supported")
-	}
+// its data {}. Each subscriber sees the log from the start, however it
+// reconnects.
+func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog) error {
+	return streamLog(w, r, log, 0, false, nil)
+}
+
+// resumeEvents streams log as server-sent events, each with its place as its
+// ID: those after the cursor the request gives (see eventsCursor), then each
+// new one as it happens, then an "end" event once the log is closed, its data
+// what end says then.
+func resumeEvents(w http.ResponseWriter, r *http.Request, log *eventLog, end func() any) error {
 	next, err := eventsCursor(r, log)
 	if err != nil {
 		return err
+	}
+	return streamLog(w, r, log, next, true, end)
+}
+
+// streamLog streams the events of log from index next on, each with its
+// place as its ID if ids, then the end, its data what end says, {} if end is
+// nil.
+func streamLog(w http.ResponseWriter, r *http.Request, log *eventLog, next int, ids bool, end func() any) error {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return errors.New("streaming is not supported")
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -94,7 +109,10 @@ func streamEvents(w http.ResponseWriter, r *http.Request, log *eventLog, end fun
 		events, closed, changed := log.since(next)
 		for _, ev := range events {
 			data, _ := json.Marshal(ev) // an event always marshals
-			fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, data)
+			if ids {
+				fmt.Fprintf(w, "id: %d\n", ev.Seq)
+			}
+			fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		next += len(events)
 		if closed {
@@ -176,8 +194,9 @@ func loadEventLog(path string) (*eventLog, error) {
 		if err := dec.Decode(&e); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		// Events written before they had places take their lines'.
-		e.Seq = cmp.Or(e.Seq, len(l.events)+1)
+		// An event's place is its line's, whatever was written of it
+		// (events written before they had places have none).
+		e.Seq = len(l.events) + 1
 		l.events = append(l.events, e)
 	}
 	return l, nil

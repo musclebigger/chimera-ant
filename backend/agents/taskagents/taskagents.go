@@ -77,6 +77,9 @@ type Report struct {
 	Worker     string
 	Summary    string
 	Candidates []production.Candidate
+	// Collaboration is the ID of the Worker group's collaboration whose
+	// reply the report is, "" if the group does not say.
+	Collaboration string
 }
 
 // Gate is Knowledge Runner's gate of the first build (#9).
@@ -321,7 +324,7 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 		return out
 	}
 	var d decision
-	err = r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, func(reply string, attempt int) error {
+	by, err := r.turn(ctx, fmt.Sprintf("r%d-decide", r.round), s.decide(), tools, func(reply string, attempt int) error {
 		if version != runtime.InitialVersion {
 			s.reads = reads(attempt)
 		}
@@ -336,7 +339,7 @@ func (r *run) decide(ctx context.Context) (decision, error) {
 		r.result.Version = version
 	}
 	r.decisions = append(r.decisions, d.summary(r.round, version))
-	r.tell(Fact{Kind: FactDecided, Detail: d.summary(r.round, version)})
+	r.tell(Fact{Kind: FactDecided, Collaboration: by, Detail: d.summary(r.round, version)})
 	return d, nil
 }
 
@@ -365,8 +368,9 @@ func (r *run) latest(ctx context.Context) (runtime.Version, error) {
 
 // turn has the space take a turn on input, the askers of each attempt given
 // what tools, if set, says, until its reply holds a decision accept takes:
-// told why one did not, it tries again, up to maxAttempts.
-func (r *run) turn(ctx context.Context, name, input string, tools func(attempt int) map[string][]harness.Tool, accept func(reply string, attempt int) error) error {
+// told why one did not, it tries again, up to maxAttempts. It returns the ID
+// of the collaboration whose reply held.
+func (r *run) turn(ctx context.Context, name, input string, tools func(attempt int) map[string][]harness.Tool, accept func(reply string, attempt int) error) (string, error) {
 	emit := r.e.Space.Emit
 	if emit == nil {
 		emit = func(runner.Event) {}
@@ -388,19 +392,19 @@ func (r *run) turn(ctx context.Context, name, input string, tools func(attempt i
 		}
 		u, err := factory.Build(a)
 		if err != nil {
-			return fmt.Errorf("taskagents: %w", err)
+			return "", fmt.Errorf("taskagents: %w", err)
 		}
 		id := fmt.Sprintf("%s-%s-%d", r.e.ID, name, attempt)
 		reply, err := runner.Collaborate(ctx, u, id, r.e.Space.Entry, prompt, runner.Options{Concurrency: r.e.Space.Concurrency}, emit)
 		if err != nil {
-			return fmt.Errorf("taskagents: %s: %w", name, err)
+			return "", fmt.Errorf("taskagents: %s: %w", name, err)
 		}
 		err = accept(reply, attempt)
 		if err == nil {
-			return nil
+			return id, nil
 		}
 		if attempt == maxAttempts {
-			return fmt.Errorf("taskagents: %s: no decision that holds in %d attempts: %w", name, maxAttempts, err)
+			return "", fmt.Errorf("taskagents: %s: no decision that holds in %d attempts: %w", name, maxAttempts, err)
 		}
 		prompt = input + "\n\n## 上一次的决定不能采用\n" + err.Error() + "\n请改正后重新给出决定。"
 	}
@@ -493,7 +497,7 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 		}
 		rep.Task, a.Worker = a.Task, rep.Worker
 		r.update(a.Task, func(t *Track) { t.Worker, t.Summary = rep.Worker, rep.Summary })
-		r.tell(Fact{Kind: FactReported, Task: a.Task, Worker: rep.Worker, Detail: rep.Summary})
+		r.tell(Fact{Kind: FactReported, Task: a.Task, Worker: rep.Worker, Collaboration: rep.Collaboration, Detail: rep.Summary})
 		// Work the Node Contract refuses, or that rests on data the task was
 		// not granted, is returned as it is, without the space.
 		v, err := r.check(a, rep)
@@ -512,7 +516,7 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 				return fmt.Errorf("taskagents: writing task %s's work: %w", a.Task, err)
 			}
 			r.update(a.Task, func(t *Track) { t.State, t.Reason = Accepted, v.Reason })
-			r.tell(Fact{Kind: FactAccepted, Task: a.Task, Worker: rep.Worker, Detail: v.Reason})
+			r.tell(Fact{Kind: FactAccepted, Task: a.Task, Worker: rep.Worker, Collaboration: v.By, Detail: v.Reason})
 			return nil
 		case drop:
 			if r.round == 1 {
@@ -521,12 +525,12 @@ func (r *run) work(ctx context.Context, a Assignment, review *sync.Mutex) error 
 				}
 			}
 			r.update(a.Task, func(t *Track) { t.State, t.Reason = Dropped, v.Reason })
-			r.tell(Fact{Kind: FactDropped, Task: a.Task, Worker: rep.Worker, Detail: v.Reason})
+			r.tell(Fact{Kind: FactDropped, Task: a.Task, Worker: rep.Worker, Collaboration: v.By, Detail: v.Reason})
 			return nil
 		}
 		a.Returns = append(a.Returns, v.Reason)
 		r.update(a.Task, func(t *Track) { t.State, t.Returns = Returned, slices.Clone(a.Returns) })
-		r.tell(Fact{Kind: FactReturned, Task: a.Task, Worker: rep.Worker, Detail: v.Reason})
+		r.tell(Fact{Kind: FactReturned, Task: a.Task, Worker: rep.Worker, Collaboration: v.By, Detail: v.Reason})
 	}
 }
 
@@ -582,11 +586,12 @@ func (r *run) review(ctx context.Context, a Assignment, rep Report) (verdict, er
 	left := maxReturns - len(a.Returns)
 	var v verdict
 	name := fmt.Sprintf("r%d-%s-review%d", r.round, a.Task, len(a.Returns)+1)
-	err := r.turn(ctx, name, s.review(a, rep, left), nil, func(reply string, _ int) error {
+	by, err := r.turn(ctx, name, s.review(a, rep, left), nil, func(reply string, _ int) error {
 		var err error
 		v, err = parseVerdict(reply, left)
 		return err
 	})
+	v.By = by
 	return v, err
 }
 
