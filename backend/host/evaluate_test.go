@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"entry/taskboard"
+	"evaluation"
 	"harness"
 	"knowledge/runtime"
 	knowledgesql "knowledge/runtime/sqlite"
@@ -280,5 +282,50 @@ func TestTheAgentsAreGivenAbsolutePaths(t *testing.T) {
 	defer s.shutdown(context.Background())
 	if !filepath.IsAbs(s.data) {
 		t.Errorf("the data directory is %q: every path the agents are given is in it", s.data)
+	}
+}
+
+// TestTheServiceWaitsForTheBoardToStop: shutting down, the service waits
+// until the board stops handing its tasks over, and says so if it does not
+// in time.
+func TestTheServiceWaitsForTheBoardToStop(t *testing.T) {
+	_, s, cfg := evaluationFixture(t)
+	e, err := s.evaluation(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.handOver(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	late, end := context.WithCancel(context.Background())
+	end()
+	if err := s.shutdown(late); err == nil || !strings.Contains(err.Error(), "still hands a task over") {
+		t.Errorf("shutting down while the board hands over: %v", err)
+	}
+	cancel()
+	if err := s.shutdown(context.Background()); err != nil {
+		t.Errorf("shutting down once it stops: %v", err)
+	}
+	if s.handingOver() {
+		t.Error("the board hands tasks over after the service shut down")
+	}
+}
+
+// TestNothingIsHandedOverWithoutABoard: an Evaluation cannot run when the
+// board it would take tasks from cannot open.
+func TestNothingIsHandedOverWithoutABoard(t *testing.T) {
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "taskboard"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newServer(data, "", testKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.shutdown(context.Background())
+	if err := s.handOver(context.Background(), &evaluation.Evaluation{}); !errors.Is(err, errBoardUnavailable) || s.handingOver() {
+		t.Errorf("handing over with no board: %v", err)
 	}
 }

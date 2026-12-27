@@ -111,7 +111,11 @@ func run(addr, data, knowledge string, origins []string, assistant assistantConf
 
 	select {
 	case err := <-served:
-		return err
+		// What goes on winds down all the same.
+		stop()
+		wind, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return errors.Join(err, s.shutdown(wind))
 	case <-ctx.Done():
 	}
 	log.Print("stopping")

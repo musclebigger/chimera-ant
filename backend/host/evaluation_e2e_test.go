@@ -208,8 +208,9 @@ type service struct {
 	cmd *exec.Cmd
 }
 
-// startService starts the service's executable bin on data, with args, and
-// waits until it serves.
+// startService starts the service's executable bin with args, and waits until
+// it serves. Its data directory, data, is given to it relative to this
+// directory, as people give it.
 func startService(t *testing.T, bin, data string, args ...string) *service {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -218,7 +219,15 @@ func startService(t *testing.T, bin, data string, args ...string) *service {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cmd := exec.Command(bin, append([]string{"-addr", addr, "-data", data}, args...)...)
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(here, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, append([]string{"-addr", addr, "-data", rel}, args...)...)
 	logFile, err := os.OpenFile(filepath.Join(data, "service.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		t.Fatal(err)

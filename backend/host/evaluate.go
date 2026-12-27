@@ -234,10 +234,7 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (string, j
 		Rounds: taskRounds,
 	}
 	res, err := ev.Run(ctx, task)
-	if err := saveJSON(filepath.Join(at.dir, "result.json"), res); err != nil {
-		return "", nil, err
-	}
-	if err != nil {
+	if err := errors.Join(err, saveJSON(filepath.Join(at.dir, "result.json"), res)); err != nil {
 		return "", nil, err
 	}
 	if res.Answer == "" {
@@ -322,9 +319,15 @@ func (e *evaluator) spaces(h taskboard.Handover, at evaluationPlaces, rt *runtim
 }
 
 // spaceAssembly is the assembly of a space of the Evaluation in dir, under
-// name: its agents work in an empty workspace of their own and keep their
-// conversations beside it; tools gives an instance its tools, nil none.
+// name, if a is still ready: its agents work in an empty workspace of their
+// own and keep their conversations beside it; tools gives an instance its
+// tools, nil none.
 func (e *evaluator) spaceAssembly(a assembly, dir, name string, tools func(string, harnessSpec) []harness.Tool) (factory.Assembly, error) {
+	// Ready when the service started, it may not be now: a credential it
+	// runs with may have been taken out since.
+	if err := e.s.ready(a); err != nil {
+		return factory.Assembly{}, fmt.Errorf("the %s: %w", name, err)
+	}
 	at := places{workspace: filepath.Join(dir, name, "workspace"), conversations: filepath.Join(dir, name, "conversations")}
 	for _, d := range []string{at.workspace, at.conversations} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

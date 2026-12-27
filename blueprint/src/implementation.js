@@ -395,6 +395,7 @@ const workersRunAfter = '2026-12-24 #38 改提示词后重跑，backend/testbed/
 const reviewerRun = '2026-12-25 #42 PR B 功能测试：Task Agents 群聊加上 reviewer，backend/testbed/.runs/TestE2ETaskAgents/20261225-194134'
 const reviewerRunAfter = '2026-12-25 #42 PR B 改 reviewer 提示词后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261225-194952'
 const hostRun = '2026-12-27 #53 PR 3b 功能测试：host 用三份经接口发布的组装（提示词取 blueprint/sediment/prompts）组装 Evaluation，DABstep 第 5 题经 Task Board 转交、作答、harbor 判分，backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-091429'
+const hostRunRelative = '2026-12-27 #58 评审第 1 轮修复后重跑（服务以相对路径的数据目录启动），backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-094016'
 const workerSpace = {
   space: '真的 Worker 运行组（agents/workers）运行 testbed 组装的空间：一个带任务包查询工具的 agent（worker/node.md），一个运行组一次一题。最早的临时空间是主控（worker-lead 带 worker-1、worker-2，worker/lead.md、worker/worker.md），#38 完成后从 testbed 删除',
   prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'revised']],
@@ -541,6 +542,7 @@ export const sediment = {
     space: 'testbed 的 DABstep 任务包：13.8 万条支付交易、费率规则、商户资料和手册，查询服务 taskenv 作为 MCP 工具交给 harness',
     prompts: [],
     lessons: [
+      ['文档在题面里写成路径，查询工具却按名字找：Task Agents 交给 Worker 的任务写着 context/manual.md，Worker 照着调用 read_document，工具回「没有这个文档，文档有 manual、payments-readme」，下一次才改对。工具已经把可用的名字说清楚了，但任务包里文档的路径和名字应当统一，或者工具同时认路径。', hostRunRelative],
       ['查询接口要在数据所在处计算、只带回结果：数据载入 SQLite，agent 用一条只读 SQL 聚合过滤，每条最多带回 200 行并告知总行数。单个 agent 用 8 次查询、十几秒答出 dev 题，从没有把明细拉进上下文。', toolRuns + '20261220-134152'],
       ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
       ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],

@@ -14,7 +14,7 @@ go run . -addr 127.0.0.1:8787 -data ../../data
 - `-assistant-credential`、`-assistant-model`：语义面板助理运行用的凭证（`credentials.json` 里的名字）和模型，见下文"语义面板助理"。不给就没有助理，面板其余照常。
 - `-origin`：除本机（`localhost` 和回环地址）之外，语义面板从哪个来源提交的纠正也接受，比如 `https://panel.example`；可以写多次。
 - `-knowledge`：Knowledge Control Plane 观测的知识库（Knowledge Runtime 的 SQLite 数据库），默认是数据目录下的 `knowledge.db`，没有就建一个空的。可以指向别处的库，比如一次运行留下的 `knowledge.db`。
-- `-task-agents`、`-workers`、`-semantic`：Evaluation 运行用的三份**已发布**组装的 ID，分别是 Task Agents、Worker 运行组和 Semantic Agents，见下文“Evaluation”。三个都给，Task Board 才把题交给 Evaluation；都不给，交来的题只登记。只给一部分，或者组装没发布、不就绪、不合它那个空间的约定，服务不启动，并写明是哪份组装、哪里不对。
+- `-task-agents`、`-workers`、`-semantic`：Evaluation 运行用的三份**已发布**组装的 ID，分别是 Task Agents、Worker 运行组和 Semantic Agents，见下文“Evaluation”。三个都给，Task Board 才把题交给 Evaluation；都不给，交来的题只登记。只给一部分，或者组装没发布、不就绪、不合它那个空间的约定，或者 Task Board 打不开，服务不启动，并写明原因。
 - `-worker-groups`：Evaluation 里同时干活的 Worker 运行组数，默认 2。
 - `-harbor`：harbor 命令，按每道题自己的 verifier 判分（在 Docker 里）。不给时，带判分的题一律判失败，不判分的题照常回答。
 
@@ -277,7 +277,7 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 - **跨站防护**：提交只接受 `Content-Type: application/zip`（否则 415）。浏览器带了 `Origin` 时，必须是受信任的来源（否则 403），和纠正一样。别的网站不经浏览器询问发不出 zip，所以不能借人的浏览器替人交任务。
 - **字段名**：按 Task Board 的记录返回，是 snake_case。
 - **转交**：服务带着 Evaluation 启动时（见下文“Evaluation”），看板按交来的顺序一题一题交给它，`evaluation` 为 true；没带时，`evaluation` 为 false，交来的题一直是「已登记」。看板中途停止转交（比如记录写不进去，原因记在服务日志里）时，`evaluation` 也变回 false。服务绑定监听地址之后才开始转交：端口被占用、起不来时，一道题也不会交出去。
-- **打不开时**：`taskboard/` 打不开（比如被同名文件占了、某份记录坏了）时，服务照常启动，只是看板不可用，`/api/taskboard/...` 返回 503 并写明原因。
+- **打不开时**：`taskboard/` 打不开（比如被同名文件占了、某份记录坏了）时，服务照常启动，只是看板不可用，`/api/taskboard/...` 返回 503 并写明原因；带着 Evaluation 启动时则不启动，因为没有看板可以转交。
 
 ### 语义面板助理
 
@@ -308,12 +308,13 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
   - **Task Agents**（[agents/taskagents](../agents/taskagents/)）：协作的入口接收每一轮；问语义层的实例名字是 `asker` 或以 `asker-` 开头，至少一个；别的成员组装里怎么写就怎么跑。
   - **Worker 运行组**（[agents/workers](../agents/workers/)）：协作的入口接收每道派来的题，同时有 `-worker-groups` 组。
   - **Semantic Agents**（[agents/semanticagents](../agents/semanticagents/) 的 `Conventional`）：入口是 `knowledge-runner` 实例，变更请求交给 `knowledge-runtime` 实例，话题按约定排。
-  - 这三份组装里都不能再有别的空间提供的实例；Task Agents 和 Worker 运行组里一个也不能有。
+  - Task Agents 和 Worker 运行组的组装里不能有由运行空间提供的实例（`knowledge-runner`、`knowledge-runtime`），它们只属于 Semantic Agents。
 - **工具按空间挂**，组装里不写：
   - Worker 的每个实例：任务包 `taskpack`（`host taskpack-tools`，授权这道题的全部数据源，查询次数记在这次 Evaluation 的目录里）；
   - Semantic Agents 的每个成员：语义层 `semantic`（`host semantic-tools`，读这份提交的知识库）和任务包 `taskpack`；
   - Task Agents 的问数实例：每次提问时给 `knowledge`（`host knowledge-tools`，固定在这次决定的语义版本上）。
 - **同一份提交的题共用一个知识库**：`evaluations/<提交>/knowledge.db`，前一题组织出来的语义层后一题接着用；每次 Evaluation 在 `evaluations/<提交>/<Evaluation ID>/` 下有各空间的工作区和对话、事件记录 `events.jsonl` 和结果 `result.json`。
+- **组装每题都再检查一次就绪**：服务运行期间凭证被删掉的话，这道题以失败结束并写明原因，不会带着空凭证去跑。
 - **预算**取临时测试底座跑通的值：Semantic Run 3 层、60 轮、30 分钟、2000 万 token；Task Agents 每次决定最多问 20 次语义层，最多 3 轮。
 - **记忆**：交回给看板的记忆是这一题 Task Agents 经历的（`taskagents.Result.Memory`），不写判分结果，下一题仍是盲测。
 
