@@ -61,7 +61,7 @@ const objectProgress = {
     ]],
     ['追踪', [
       ['建立追踪看板', 'partial', '每道题的状态（已登记、已转交、进行中、已回答、已判分或无判分、失败）连同分数和失败原因，重启后中断的题记为失败，host 接口可读（#42）；前端路由还没有；运行过程归人类监控域（#50）'],
-      ['转交给 Task Agents', 'partial', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 还组装不出 Evaluation：三个空间的组装和提示词还在临时测试底座里（#53 的 PR 3），所以真的转交只在临时测试底座里跑'],
+      ['转交给 Task Agents', 'done', '一题一次 Evaluation，同一份提交按顺序做，后一题继承前一题的记忆，授权全部数据源；Evaluation（backend/evaluation）回答后用任务自带的 verifier 经 Harbor 在 Docker 里判分（#42）。host 用启动时指定的三份已发布组装组装 Evaluation，同一份提交的题共用一个知识库（#53 PR 3b）'],
     ]],
   ],
   22: [
@@ -75,9 +75,9 @@ const objectProgress = {
     ['「组装 Agents」', [
       ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/components/factory'],
       ['给实例配任务带来的工具，每一轮交给 harness', 'done', 'Assembly.Tools（backend/components/factory）'],
-      ['组装 Task Agents 空间', 'todo', ''],
-      ['组装 Semantic Agents 空间', 'partial', '组装里能写 Knowledge Runner、Knowledge Runtime 两种由运行空间提供的实例（knowledge-runner、knowledge-runtime），就绪检查只许它们在总线里各一个；按约定读出空间在 semanticagents（#53 PR 3a）；host 把发布的组装用作 Evaluation 的语义空间在 #53 PR 3b'],
-      ['组装 Worker 运行组空间', 'todo', ''],
+      ['组装 Task Agents 空间', 'done', 'host 把指定的已发布组装用作 Evaluation 的 Task Agents：入口是协作的入口，问数实例按命名约定（asker、asker-*）找出，问数工具按每次提问挂上（#53 PR 3b）'],
+      ['组装 Semantic Agents 空间', 'done', '组装里能写 Knowledge Runner、Knowledge Runtime 两种由运行空间提供的实例（knowledge-runner、knowledge-runtime）；按约定读出空间在 semanticagents（#53 PR 3a）；host 把指定的已发布组装用作 Evaluation 的语义空间，成员挂上语义层和任务包工具（#53 PR 3b）'],
+      ['组装 Worker 运行组空间', 'done', 'host 把指定的已发布组装用作 Evaluation 的 Worker 运行组：入口是协作的入口，每个实例挂上这道题的任务包工具，同时干活的组数由启动参数定（#53 PR 3b）'],
     ]],
     ['Task Agents 必填参数', requiredParams.find(({ agent }) => agent === 'Task Agents').params.map(([name]) => [name, 'todo', ''])],
     ['Semantic Agents 必填参数', requiredParams.find(({ agent }) => agent === 'Semantic Agents').params.map(([name]) => [name, 'todo', ''])],
@@ -149,7 +149,7 @@ const objectProgress = {
       ['测试运行：在 workspace 副本里跑，保留全过程', 'done', 'backend/host/testrun.go'],
     ]],
     ['承载三种空间', [
-      ['Task Agents、Semantic Agents、多个 Worker 运行组同时运行', 'todo', '一次只跑一个组装。'],
+      ['Task Agents、Semantic Agents、多个 Worker 运行组同时运行', 'done', '一次 Evaluation 里三个空间一起运行：Task Agents 派给多个 Worker 运行组，Knowledge Runner 在语义空间上构建（#53 PR 3b）'],
       ['空间之间派发与汇报', 'todo', ''],
     ]],
     ['与人类监控', [
@@ -392,10 +392,15 @@ const taskAgentsRun3 = '2026-12-24 #39 功能测试第 3 次（回答必须先�
 const handBackRun = '2026-12-24 #39 补做出口的功能测试（语义层预先放一个只统计 2023 年 1 月的节点和一个证据不足事项），backend/testbed/.runs/TestE2ETaskAgentsHandBack/20261224-171125'
 const workersRun = '2026-12-24 #38 功能测试：真的 Task Agents 派给真的 Worker 运行组（agents/workers），backend/testbed/.runs/TestE2ETaskAgents/20261224-231843 与 TestE2ETaskAgentsHandBack/20261224-232310'
 const workersRunAfter = '2026-12-24 #38 改提示词后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261224-233040'
+const reviewerRun = '2026-12-25 #42 PR B 功能测试：Task Agents 群聊加上 reviewer，backend/testbed/.runs/TestE2ETaskAgents/20261225-194134'
+const reviewerRunAfter = '2026-12-25 #42 PR B 改 reviewer 提示词后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261225-194952'
+const hostRun = '2026-12-27 #53 PR 3b 功能测试：host 用三份经接口发布的组装（提示词取 blueprint/sediment/prompts）组装 Evaluation，DABstep 第 5 题经 Task Board 转交、作答、harbor 判分，backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-091429'
+const hostRunRelative = '2026-12-27 #58 评审第 1 轮修复后重跑（服务以相对路径的数据目录启动），backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-094016'
 const workerSpace = {
   space: '真的 Worker 运行组（agents/workers）运行 testbed 组装的空间：一个带任务包查询工具的 agent（worker/node.md），一个运行组一次一题。最早的临时空间是主控（worker-lead 带 worker-1、worker-2，worker/lead.md、worker/worker.md），#38 完成后从 testbed 删除',
   prompts: [['worker/lead.md', 'verified'], ['worker/worker.md', 'verified'], ['worker/node.md', 'revised']],
   lessons: [
+    ['候选节点的证据字段只能写数据源的字段，Worker 仍会把文档写进去：第 5 题的 Worker 把 context/manual.md 和 context/payments-readme.md 当作 Type: document 写进候选的 Fields，Task Agents 的 reviewer 在验收时指出，退回只改这一处，第二次交对。验收挡住了，但 worker/node.md 应当直接写明：文档里的定义写进陈述，Fields 只写数据源的字段。', hostRun],
     ['交回格式由接收方校验，模型漏写时带着原因重来：两次运行里，Worker 第一次回复都只写了叙述，没有 <report> 块；运行组按「回复里没有 <report> 块」让它重来，第二次就交对了，不合格的结果没有到验收。只在提示词里要求格式不够；把「没有 <report> 块的回复不算交回，会被要求重来」写进 worker/node.md 后重跑，第一次就交对了。', workersRun + '；' + workersRunAfter],
     ['模型出格式错误的方式不固定，靠接收方校验加上具体原因才兜得住：评审修复后的一次运行，Worker 第一次交回的 JSON 少了结尾的括号，第二次多写了一个 answer 字段，都按具体原因（unexpected EOF；unknown field "answer"）重来，第三次交对。严格解码不能放松：放过不认识的字段，拼错的字段名（如 feilds）会被悄悄吞掉。3 次的上限够用，但每次重来都是一轮完整的协作，格式出错的代价不小。', '2026-12-24 #38 评审修复后重跑，backend/testbed/.runs/TestE2ETaskAgents/20261224-234831'],
     ['字段的来源类型和版本由代码按任务包填，不由模型写：两次运行写入的 Work 里，数据源字段都是 database、文档（payments-readme）字段是 document，版本都是任务包里文件的 SHA-256；临时 Worker 原来一律记成 database，文档字段的类型是错的。', workersRun],
@@ -440,6 +445,7 @@ export const sediment = {
     prompts: [['semantic/protocol.md', 'revised'], ['semantic/tasks/classify.md', 'revised'], ['semantic/tasks/consolidate.md', 'revised'],
       ['semantic/tasks/relate.md', 'revised'], ['semantic/tasks/abstract.md', 'revised'], ['semantic/tasks/verify.md', 'revised']],
     lessons: [
+      ['总线上的发布写在回复里，模型会当成工具来调：正式组装第一次跑，复核成员把 <publish topic="changes"> 当成一个叫 publish 的工具调用，报「没有这个工具」之后才改写成回复里的标签，请求随后生效。semantic/protocol.md 应当直接说明：发布是回复里的 <publish> 标签，不是工具。', hostRun],
       ['拒绝要回到提交者，而总线上发布者听不到订阅者的回复：Knowledge Runtime 在空间里的入口实例把被拒的请求和原因发布到提交者自己订阅的回执话题（receipts.<成员>），把它唤醒去改；全部生效时不回，不多占轮次。正式格式第一次真跑时入口回执 26 次，成员据此改好重交。', entryRun],
       ['一次发布里 JSON 写坏了，整批请求都不生效，后面引用它们的请求也跟着失败：分类成员建语义域的那批因为 JSON 写坏全被拒，之后把候选做成节点的请求都因为「没有这个语义域」被拒。提示词要事先说清这个后果，让成员发布前核对。', entryRun],
       ['只带提议、没有操作的请求原先被拒成「需要幂等键和操作」，成员看不懂：提议跟着引出它的变更走，没做成节点的候选下一层本来就会再交，所以不支持只提议，但拒绝原因要直接说清。回执也不能把请求的整段理由抄回去（模型的理由动辄几百字），只引开头认出是哪个请求即可。', entryRun],
@@ -501,15 +507,19 @@ export const sediment = {
     prompts: [],
     lessons: [
       ['host 要自己组装 Evaluation，Knowledge Runtime 得先补齐两样：Task Agents 要 Knowledge Runner 的 Gate，Knowledge Runner 要从 Runtime 读一层组织完之后实际生效了什么、接着要组织什么（Outcome），还要把 Semantic Agents 的变更请求翻译成语义层操作。这两样到现在都只有 testbed 的替身，三个空间的提示词也还是临时的。所以 Task Board 把 Evaluation 定成接口，host 先只登记、展示；真的转交只在 testbed 里跑。', boardSurvey],
+      ['只用正式组件第一次就跑通了整条路：三个空间都是 host 上发布的组装，工具按空间由 host 挂上（Worker 和语义成员用 taskpack，语义成员另有 semantic，问数用 knowledge），提示词就是蓝图里的底稿。DABstep 第 5 题 6 分 20 秒答出 NL，harbor 判 1 分；2 轮，Worker 被退回补做 1 次，reviewer 复核 5 次，首次构建里语义空间提交的 6 个变更请求全部生效（语义版本 6），asker 在这个版本上问了 5 次再回答。临时底座上摸出来的约定（话题命名、任务契约、问数和复核的分工）搬到正式组装里不用改。', hostRun],
       ['判分要判交来的回答本身：Harbor 的 verifier 读的是 agent 在环境里留下的 artifact，而 fuwalls 的 Worker 不进容器。所以写了一个只把回答原样放到 artifact 上的 Harbor agent，由它交付，再跑任务的 tests/。没有 reward（trial 出异常、verifier 没结果）算出错，不能算 0 分，否则判分本身坏了会被记成答错。', boardRun],
       ['一个 dataset 里的题，现在只靠记忆传经验：testbed 每次 Evaluation 都新建一个语义层，第二题开始时语义层是空的，前一题挖出来的知识它用不上，只能看到记忆里的题目、回答和任务追踪（这次它正确地判断出与本题无关）。要测经验迁移，正式的 Answerer 得让同一个 dataset 的题共用 Knowledge Runtime。', boardRun],
-      ['记忆不知道分数：第 49 题答错了（A. NL，应为 B. BE），第 5 题继承的记忆里只写着这个回答，看不出它错了。要不要把判分结果写进记忆要由 owner 决定：写进去，答题方就从判分里学到了东西，测出来的不再是盲测成绩。', boardRun],
+      ['记忆不知道分数：第 49 题答错了（A. NL，应为 B. BE），第 5 题继承的记忆里只写着这个回答，看不出它错了。owner 定了判分结果不写进记忆：写进去，答题方就从判分里学到了东西，测出来的不再是盲测成绩；host 的 Evaluation 交回的记忆只有 Task Agents 自己经历的（#53 PR 3b）。', boardRun],
     ],
   },
   48: {
-    space: '真的 Task Agents（agents/taskagents）运行 testbed 组装的群聊（task-lead 主持 asker、tracker、dispatcher）；asker 经 host knowledge-tools 按版本问语义层；Worker 是 testbed 的临时 Worker',
-    prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified']],
+    space: '真的 Task Agents（agents/taskagents）运行 testbed 组装的群聊（task-lead 主持 asker、tracker、dispatcher，以及跑在 Codex 上、交回前复核方向的 reviewer）；asker 经 host knowledge-tools 按版本问语义层；Worker 是 testbed 的临时 Worker',
+    prompts: [['task/moderator.md', 'verified'], ['task/asker.md', 'verified'], ['task/tracker.md', 'verified'], ['task/dispatcher.md', 'verified'], ['task/reviewer.md', 'verified']],
     lessons: [
+      ['交回之前的复核光靠提示词保证不了：之前的运行里，主持人会跳过成员独自拍板（第 1 轮的决定和验收都只有 task-lead 发言）。加了 reviewer（方向复核，跑在 Codex 上，其余成员是 Claude Code）后，功能测试按协作逐次核对 reviewer 发过言，没发过就算失败；这次 4 次协作 reviewer 都发了言，意见都对准题目原文：没有限定期间、状态就不过滤，对照口径只作诊断，交付只写国家代码。', reviewerRun],
+      ['复核者拿到的必须是原样的决定，不能是转述：第 1 轮第 1 次派发把文档 context/manual.md 写进 sources，被代码拒了，reviewer 当时却判「合规」。一是主持人交给它的是一段转述、没有完整字段，二是提示词没说文档不是数据源。reviewer 提示词改为先要完整决定再复核，并写明文档不是数据源；重跑时它在代码检查之前就指出了这一点，主持人只交来修改摘要时它要了完整决定才放行，第 1 轮一次通过代码检查。真组件的复核环节应由代码把拟定的决定原样交给复核者，不靠主持人转述；格式与权限这类硬约束仍由代码检查，复核者管方向，两者不互相替代。', reviewerRun + '；' + reviewerRunAfter],
+      ['复核者每次决定都是新的协作，看不到前几轮自己说过的话，只能看局面：要持续盯住方向，需要固定 session（#52）。另有一个小问题：第一次回复提了必须改的地方，结论却写「方向正确」，提示词补上「有任何一处要改，就是需要调整」；host 的正式组装用改后的提示词跑过，reviewer 退回时结论就写需要调整。', reviewerRunAfter + '；' + hostRun],
       ['语义层里有了文档定义的口径，回答时仍会按自己的理解另选：第 49 题问「欺诈最多的国家」，语义层里两种口径都有节点和综合结论（按笔数 NL 最多，按手册定义的欺诈金额占比 BE 最高），Task Agents 在依据里把两者都写了，却按自己对 top country for fraud 的理解选了笔数，答错。光让 Worker 读手册不够，入口的提示词要讲明：题目里的术语有文档定义时，按文档的定义作答。', boardRun],
       ['派发的 sources 只能写数据源，文档本来就都能用：第 5 题第一次派发把 context/manual.md 写进了 sources，被代码拒绝后才改掉。代码拦住了，但提示词应当直接说清 sources 和文档的分别，省掉这一次重来。', boardRun],
       ['回答必须以语义层为依据，不能靠局面里 Worker 的产出：第 2 次运行，第 2 轮局面里的任务追踪带着 Worker 的工作总结（NL 29,622 笔就写在里面），主持人没请 asker 问语义层就直接回答，答对了但绕过了语义层。已改为：局面里的任务追踪只写覆盖了什么、做到哪一步，不写查到了什么；语义层里有知识时，这次决定一次都没问过就回答，代码拒绝。第 3 次运行，asker 在语义版本 9 上问了 7 次（概况、查找、节点），回答的依据是语义层里的节点和综合节点。', taskAgentsRun2 + '；' + taskAgentsRun3],
@@ -532,6 +542,7 @@ export const sediment = {
     space: 'testbed 的 DABstep 任务包：13.8 万条支付交易、费率规则、商户资料和手册，查询服务 taskenv 作为 MCP 工具交给 harness',
     prompts: [],
     lessons: [
+      ['文档在题面里写成路径，查询工具却按名字找：Task Agents 交给 Worker 的任务写着 context/manual.md，Worker 照着调用 read_document，工具回「没有这个文档，文档有 manual、payments-readme」，下一次才改对。工具已经把可用的名字说清楚了，但任务包里文档的路径和名字应当统一，或者工具同时认路径。', hostRunRelative],
       ['查询接口要在数据所在处计算、只带回结果：数据载入 SQLite，agent 用一条只读 SQL 聚合过滤，每条最多带回 200 行并告知总行数。单个 agent 用 8 次查询、十几秒答出 dev 题，从没有把明细拉进上下文。', toolRuns + '20261220-134152'],
       ['执行环境对数据的描述必须和实际一致：第一版把 CSV 里的 True / False 存成文本，list_sources 却说布尔存成 1 / 0，agent 照着写 has_fraudulent_dispute = 1，得到 0 条欺诈，多查了一次才发现。数据源目录与字段字典是 agent 唯一的依据，载入方式改了要连同说明一起改，并统一类型（布尔一律 1 / 0）。', toolRuns + '20261220-134152'],
       ['题目里的术语要以文档为准，但定义常常埋在别处：DABstep 的「欺诈」按欺诈金额占总金额的比率算，这个定义只出现在手册里费率字段 monthly_fraud_level 的说明中。同一道题，同一个模型跑两次：一次据此答对 BE，一次也算出了比率，最后却按笔数答成 NL。单个 agent 靠每次重读文档不可靠；术语定义应当作为带出处的语义节点沉淀下来，让后续任务直接引用，这正是语义组织和经验迁移要做的。', toolRuns + '20261220-134152、20261220-135038'],
@@ -642,19 +653,19 @@ const relationProgress = {
   4: ['todo', '只有取消。', '纠正动作发回 Agent Runtime、写进 Agent 记忆。'],
   6: ['todo', '运行记录已保留在测试运行目录里。', '交给 Producer。'],
   8: ['todo', '', '人类行为记录交给 Producer。'],
-  '10-11': ['partial', 'Worker 运行组（agents/workers，#38）接受组件管理给的组装（factory.Assembly），testbed 替组件管理组出带任务包查询工具的空间。', '组件管理按 Worker 运行组的职责正式组装。'],
-  '10-12': ['partial', 'Worker 运行组（agents/workers，#38）接受组件管理给的组装（factory.Assembly），testbed 替组件管理组出带任务包查询工具的空间。', '组件管理按 Worker 运行组的职责正式组装。'],
-  '10-13': ['partial', '通用组装能组出一组 agent。', '按 Semantic Agents 的必填参数组装。'],
-  '10-14': ['partial', '通用组装能组出一组 agent。', '按 Task Agents 的必填参数组装。'],
+  '10-11': ['done', 'host 把已发布的组装组成 Worker 运行组的空间（factory.Assembly），挂上任务包工具，交给 agents/workers（#53 PR 3b）。', ''],
+  '10-12': ['done', 'host 把已发布的组装组成 Worker 运行组的空间（factory.Assembly），挂上任务包工具，交给 agents/workers（#53 PR 3b）。', ''],
+  '10-13': ['done', 'host 按 Semantic Agents 的约定（semanticagents.Conventional）组装已发布的组装，挂上语义层和任务包工具（#53 PR 3b）。', ''],
+  '10-14': ['done', 'host 按 Task Agents 的必填参数（入口、问数实例、问数工具、Worker、Gate）组装已发布的组装（#53 PR 3b）。', ''],
   16: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
   18: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
   46: ['done', 'Worker 运行组验收通过后以自己的身份写入知识产出层，写不进别的运行组的 Work（#38，经 Knowledge Runtime，#3）。', ''],
   30: ['partial', 'KCP 按版本读语义层、证据链、Semantic Diff 与运行记录（#12）。', '语义质量指标（#17）。'],
   33: ['done', 'KCP 的纠正入口经 Runtime.Correct 提交，冲突按记录拒绝（#12、#13）。', ''],
-  43: ['partial', '组织结果作为变更请求经 Runtime.Submit 校验后原子生效，记入 Semantic Change Log（#3、#18）；testbed 的语义空间已经这样提交。', 'Semantic Agents 正式组装，提交时带上读到的版本；更新 Index。'],
+  43: ['partial', '组织结果作为变更请求经 Runtime.Submit 校验后原子生效，记入 Semantic Change Log（#3、#18）；正式组装的 Semantic Agents 带着读到的版本提交（#53）。', '更新 Index。'],
   47: ['done', 'Task Agents 一个 Worker 一题派发，不超过空闲 Worker 数（#39）；Worker 运行组一个运行组一次一题，同时做、互不等待（#38）。', ''],
   72: ['done', 'Worker 运行组每题交回工作总结和候选节点，先校验再交给验收；Task Agents 逐份验收，退回的题回到原来的运行组补做（#38、#39）。', ''],
-  50: ['todo', '', 'Task Board 转交给 Task Agents。'],
+  50: ['done', 'Task Board 把每道题转交给 host 组装的 Evaluation，Task Agents 作答（#42、#53 PR 3b）。', ''],
   51: ['todo', '', '外部测试任务进入 Task Board。'],
   54: ['todo', '', 'Semantic Agents 读取 Ontology、Index、Taxonomy。'],
   55: ['partial', 'Knowledge Runtime 提供按版本一致读取（#11）：一次问数的多次读取用同一个版本。', 'Task Agents 接入，问数时记下所用版本、在合适的地方切换并记录。'],
@@ -662,10 +673,10 @@ const relationProgress = {
   59: ['partial', '探针的事件契约和入口已有（#15）。', '行为追踪界面发送事件。'],
   61: ['done', 'KCP 界面发送观察、调查、纠正、设规则、撤销事件（#12、#15）。', ''],
   68: ['done', '首轮实际派发的任务都验收写入后，Knowledge Runner 触发首次构建，只构建一次（#9）；之后定时、新增节点或知识变更达量时触发旁路整理，一次一个，主线不等（#10）。', ''],
-  70: ['partial', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层的变更取自 Semantic Change Log 的实际 Diff（#18，testbed 替身接入）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', 'Knowledge 接口的正式实现：Runtime 已给出 Index 的状态和开着的未解决事项（#4），testbed 替身把它们作为信号交给 Runner。'],
+  70: ['done', 'Knowledge Runner 按层递归，按要求组织的对象继续，满足条件即退出（#8）；每层生效的变更、提议和语义层状态的信号由 Runtime 的 Outcome 给出（#18、#4、#53）；变更影响到的对象由 Runtime 沿依赖识别，作为 verify 任务交下去（#14）。', ''],
   64: ['done', '原子提交时比对提交前后生成实际 Diff，连同变更请求和版本记入 Semantic Change Log（#18，backend/knowledge/runtime）。', ''],
-  65: ['partial', '实际 Diff 可按版本、Run、对象读取（#18）；testbed 里经 Knowledge Runner 交给语义空间。', 'Semantic Agents 正式组装后直接消费。'],
-  66: ['partial', 'Knowledge Runner 分层交给语义空间，总线安静时决定下一层或退出（#8，backend/knowledge/runner、backend/agents/semanticagents）。', '正式组装的 Semantic Agents。'],
+  65: ['done', '实际 Diff 可按版本、Run、对象读取（#18）；经 Knowledge Runner 交给正式组装的 Semantic Agents（#53）。', ''],
+  66: ['done', 'Knowledge Runner 分层交给正式组装的 Semantic Agents，总线安静时决定下一层或退出（#8、#53）。', ''],
 }
 
 // Progress of a list of statuses: the share done, partial counting half, and how many of each.

@@ -3,6 +3,8 @@ data/
 node_modules/
 dist/
 *.exe
+# What the service's functional tests keep of each run, to look at after.
+backend/host/.runs/
 .vite/
 # Temporary test bed: removed once the real components exist, never committed.
 backend/testbed/

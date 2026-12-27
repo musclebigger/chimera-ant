@@ -97,6 +97,9 @@ func TestTheMembersReadTheLatestLayerThroughTheTools(t *testing.T) {
 	if strings.Contains(overview, "带入的本体") {
 		t.Errorf("an ontology carried with no package:\n%s", overview)
 	}
+	if none, err := (layerView{rt: v.rt}).overview(ctx); err != nil || strings.Contains(none, "带入的本体") {
+		t.Errorf("the overview with no file named for a package: %v\n%s", err, none)
+	}
 	must(t, os.WriteFile(v.inherited, []byte(`{"Source": "dabstep`), 0o644))
 	if overview, err := v.overview(ctx); err != nil || !strings.Contains(overview, "- D 支付：支付数据") || !strings.Contains(overview, "## 带入的本体\n读不出来：") {
 		t.Errorf("the overview with a package half written: %v\n%s", err, overview)

@@ -92,8 +92,8 @@ func TestAnAssemblyOfASpaceIsNotTestRun(t *testing.T) {
 
 // TestTheServiceServesSemanticAgentsTheSemanticLayer: started as
 // semantic-tools, the service serves the latest semantic layer of a
-// knowledge database over MCP; it serves nothing without each of its flags,
-// nor with -inherited in no directory.
+// knowledge database over MCP; it serves nothing without -knowledge, nor
+// with -inherited in no directory, and serves no package without -inherited.
 func TestTheServiceServesSemanticAgentsTheSemanticLayer(t *testing.T) {
 	db, _ := knowledgeBase(t)
 	args := []string{"-knowledge", db, "-inherited", filepath.Join(t.TempDir(), "inherited.json")}
@@ -124,11 +124,11 @@ func TestTheServiceServesSemanticAgentsTheSemanticLayer(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Errorf("serving ended, its input ended, with %v", err)
 	}
-	for i := 0; i < len(args); i += 2 {
-		without := append(append([]string{}, args[:i]...), args[i+2:]...)
-		if err := serveLayer(without, io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {
-			t.Errorf("served without %s", args[i])
-		}
+	if err := serveLayer(args[2:], io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {
+		t.Error("served without -knowledge")
+	}
+	if err := serveLayer(args[:2], io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err != nil {
+		t.Errorf("serving without -inherited, which names no package: %v", err)
 	}
 	nowhere := []string{"-knowledge", db, "-inherited", filepath.Join(t.TempDir(), "no-such-dir", "inherited.json")}
 	if err := serveLayer(nowhere, io.NopCloser(strings.NewReader("")), nopWriter{io.Discard}); err == nil {

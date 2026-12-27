@@ -55,12 +55,21 @@ type server struct {
 	board       *taskboard.Board
 	boardDown   error
 	boardLimits boardLimits
+	// handing, while the board hands its tasks over to an Evaluation, is
+	// closed once it stops; nil when it hands none over.
+	handing chan struct{}
 }
 
 // newServer returns the service keeping its data in data and serving
 // Knowledge Control Plane over the knowledge database at knowledge, the one in
 // data if that is empty.
 func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
+	// Absolute, as the agents are given paths in it while they work
+	// elsewhere.
+	data, err := filepath.Abs(data)
+	if err != nil {
+		return nil, err
+	}
 	s := &server{
 		data:        data,
 		kinds:       kinds,
@@ -112,7 +121,7 @@ func newServer(data, knowledge string, kinds map[string]kind) (*server, error) {
 // shutdown cancels every test run still going and waits until each has wound
 // down, and until the events recorded are kept, or ctx is done.
 func (s *server) shutdown(ctx context.Context) error {
-	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx))
+	err := errors.Join(s.runs.shutdown(ctx), s.assistant.shutdown(ctx), s.trace.Close(ctx), s.handedOver(ctx))
 	if s.traceClose != nil {
 		err = errors.Join(err, s.traceClose())
 	}

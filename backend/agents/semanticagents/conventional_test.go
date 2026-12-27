@@ -21,6 +21,7 @@ import (
 	"knowledge/runtime/sqlite"
 	"knowledge/semantic"
 	"permission"
+	"prompt"
 	"workspace/local"
 )
 
@@ -56,6 +57,7 @@ func conventional(t *testing.T, classifier, abstractor harness.Harness) factory.
 	reg := harness.NewRegistry()
 	read := permission.Grants{{Path: ".", Access: permission.Read}}
 	policies := map[string]permission.Policy{"entry": {Files: read}, "intake": {Files: read}}
+	bind, contracts := map[string][]string{}, map[string]string{}
 	topics := map[string]collaboration.Topic{
 		TopicNew: {Publishers: []string{"entry"}, Subscribers: []string{"classify-er"}},
 	}
@@ -65,14 +67,22 @@ func conventional(t *testing.T, classifier, abstractor harness.Harness) factory.
 		members = append(members, m)
 		reg.Register(m, given[task])
 		policies[m] = permission.Policy{Files: read}
+		bind[m] = []string{TaskContracts[task].Prompt}
+		contracts[TaskContracts[task].Prompt] = "按「" + task + "」任务契约做。"
 		topics[TopicTasks+task] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{m}}
 		topics[TopicReceipts+m] = collaboration.Topic{Publishers: []string{"intake"}, Subscribers: []string{m}}
 	}
 	topics[TopicChanges] = collaboration.Topic{Publishers: members, Subscribers: []string{"intake"}}
+	lib, err := prompt.NewLibrary(contracts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return factory.Assembly{
 		Workspace: local.Workspace{Root: t.TempDir(), Homes: t.TempDir()},
 		Harnesses: reg,
 		Policies:  policies,
+		Prompts:   lib,
+		Bind:      bind,
 		Style:     collaboration.Bus,
 		Topics:    topics,
 	}
@@ -113,7 +123,8 @@ func TestASpaceIsReadByConvention(t *testing.T) {
 // publishes to, change requests another than the intake hears, a member of
 // several tasks or publishing no change requests, an entry publishing no new
 // items, new items to no member or to one that adds no nodes, an intake
-// hearing no change requests are refused, each said once.
+// hearing no change requests are refused, each said once, as is a member
+// whose prompt has not the contract of its task.
 func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 	rt := knowledge(t)
 	for name, tc := range map[string]struct {
@@ -195,6 +206,11 @@ func TestASpaceNotLaidOutByConventionIsRefused(t *testing.T) {
 		}
 	}
 	a := conventional(t, &member{}, &member{})
+	a.Bind["relate-er"] = []string{TaskContracts["classify"].Prompt}
+	if _, err := Conventional(a, "entry", "intake", rt); err == nil || err.Error() != `semanticagents: the space is not laid out by convention: relate-er is given task relate, but its prompt has no "semantic/tasks/relate"` {
+		t.Errorf("a member without its task's contract: %v", err)
+	}
+	a = conventional(t, &member{}, &member{})
 	a.Topics["tasks.verify"] = collaboration.Topic{Publishers: []string{"entry"}, Subscribers: []string{"verify-er", "verify-er"}}
 	if _, err := Conventional(a, "entry", "intake", rt); err != nil {
 		t.Errorf("a member listed twice for its task: %v", err)

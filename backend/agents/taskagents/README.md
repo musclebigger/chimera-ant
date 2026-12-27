@@ -132,10 +132,9 @@ cd backend/agents/taskagents && go test ./...
 - 只在给出记忆时才继承；
 - 知识工具：按版本读；各工具的内容（包括交回的补做和关键词查找），包括证据是否仍然有效、整条归并链上的证据（不含归并后又作废的节点）；问数上限跨工具服务计数，同时问也不超额；成功读到的另记（查交回的补做不算）。
 
-功能测试必须调用真模型，在临时测试底座里（`backend/testbed` 的 `TestE2ETaskAgents`）：
-1. 从 DABstep 的一道题出发，Task Agents（群聊）派给正式的 Worker 运行组（`agents/workers`，空间是带任务包查询工具的 Claude Code）；
+功能测试必须调用真模型，在 host（`TestE2ETaskBoardEvaluates`）：三个空间都是 host 上发布的组装，一道 DABstep 题经 Task Board 交给 Evaluation：
+1. Task Agents（群聊，含跑在 Codex 上的 reviewer）派给 Worker 运行组（带任务包查询工具的 Claude Code）；
 2. 逐份验收后写入；
 3. 真的 Knowledge Runner 在语义空间上做首次构建；
-4. Task Agents 经 `host knowledge-tools` 问语义层作答，和标准答案比对。
+4. Task Agents 经 `host knowledge-tools` 问语义层作答，harbor 按题目的 verifier 判分。
 
-`TestE2ETaskAgentsHandBack` 先在语义层里放一个只统计了 2023 年 1 月的节点，并登记一个证据不足的事项（相当于 Semantic Agents 交回的补做），检查 Task Agents 派出针对它的题，再作答。

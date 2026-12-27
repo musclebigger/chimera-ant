@@ -53,4 +53,4 @@ cd backend/agents/workers && go test ./...
 - 只写自己的 Work：验收给了别的运行组、别的题，或者没有 Task Agents 的验收，或者报告不是这组运行组的，都写不进；
 - 运行组同时做各自的题，都忙时新题等着；各自写入自己的 Work，先后不限。
 
-功能测试必须调用真模型，在临时测试底座里：`backend/testbed` 的 Task Agents 功能测试（`TestE2ETaskAgents`、`TestE2ETaskAgentsHandBack`）用这个模块做 Worker，产出经真的 Knowledge Runtime 落库，由 Knowledge Runner 的首次构建读到。
+功能测试必须调用真模型，在 host（`TestE2ETaskBoardEvaluates`）：Evaluation 用这个模块做 Worker，空间是 host 上发布的组装，产出经 Knowledge Runtime 落库，由 Knowledge Runner 的首次构建读到。

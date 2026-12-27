@@ -21,8 +21,8 @@ import (
 // ServeLayer serves Semantic Agents the semantic layer to read over MCP,
 // reading in and answering on out: that of rt, each tool reading its latest
 // version, and the ontology package in the file inherited, which the run
-// drafts its ontology from, if there is one. A member starts it on its stdio
-// (host semantic-tools).
+// drafts its ontology from, if there is one; an empty inherited names no
+// file. A member starts it on its stdio (host semantic-tools).
 func ServeLayer(ctx context.Context, rt *runtime.Runtime, inherited string, in io.ReadCloser, out io.WriteCloser) error {
 	return layerView{rt: rt, inherited: inherited}.server().Run(ctx, &mcp.IOTransport{Reader: in, Writer: out})
 }
@@ -216,6 +216,9 @@ func (v layerView) overview(ctx context.Context) (string, error) {
 
 // inheritance is the ontology package the run drafts from, or nil.
 func (v layerView) inheritance() (*semantic.OntologyPackage, error) {
+	if v.inherited == "" {
+		return nil, nil
+	}
 	data, err := os.ReadFile(v.inherited)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

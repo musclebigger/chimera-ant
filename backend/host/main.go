@@ -63,42 +63,78 @@ func main() {
 	var assistant assistantConfig
 	flag.StringVar(&assistant.Credential, "assistant-credential", "", "the credential, in credentials.json, the Knowledge Control Plane assistant runs with (Claude Code)")
 	flag.StringVar(&assistant.Model, "assistant-model", "", "the model the Knowledge Control Plane assistant runs on, through its credential")
+	var evaluation evaluationConfig
+	flag.StringVar(&evaluation.TaskAgents, "task-agents", "", "the published assembly the Task Agents of the Evaluation run on; with -workers and -semantic, the Task Board hands its tasks over")
+	flag.StringVar(&evaluation.Workers, "workers", "", "the published assembly the Worker groups of the Evaluation run on")
+	flag.StringVar(&evaluation.Semantic, "semantic", "", "the published assembly Semantic Agents of the Evaluation run on")
+	flag.IntVar(&evaluation.WorkerGroups, "worker-groups", 2, "how many Worker groups of the Evaluation work at once")
+	flag.StringVar(&evaluation.Harbor, "harbor", "", "the harbor command that scores an answer by its task's verifier; without it, a scored task fails")
 	flag.Parse()
-	if err := run(*addr, *data, *knowledge, origins, assistant); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, *addr, *data, *knowledge, origins, assistant, evaluation); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// run serves until interrupted, then stops taking requests and lets every
-// test run still going cancel and wind down.
-func run(addr, data, knowledge string, origins []string, assistant assistantConfig) error {
+// run serves until ctx is done, handing the Task Board's tasks over to the
+// Evaluation, if evaluation describes one, then stops taking requests and
+// lets every test run and Evaluation still going cancel and wind down. The
+// data directory is the service's alone while it runs, and nothing in it is
+// opened before the service holds it and its address: another service on it
+// would take the tasks this one hands over for interrupted.
+func run(ctx context.Context, addr, data, knowledge string, origins []string, assistant assistantConfig, evaluation evaluationConfig) error {
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		return err
+	}
+	release, err := lockData(data)
+	if err != nil {
+		return err
+	}
+	defer release()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
 	s, err := newServer(data, knowledge, builtinKinds())
 	if err != nil {
 		return err
 	}
 	s.origins, s.assistantConfig = origins, assistant
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	e, err := s.evaluation(evaluation)
+	if err == nil {
+		err = s.handOver(ctx, e)
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("the Evaluation cannot run: %w", err), s.shutdown(ctx))
+	}
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// Interrupting ends open event streams too.
+		// Stopping ends open event streams too.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	served := make(chan error, 1)
-	go func() { served <- srv.ListenAndServe() }()
-	log.Printf("serving on http://%s with data in %s", addr, data)
+	go func() { served <- srv.Serve(l) }()
+	log.Printf("serving on http://%s with data in %s", l.Addr(), s.data)
 
+	var serveErr error
 	select {
-	case err := <-served:
-		return err
+	case serveErr = <-served:
+		// What goes on winds down all the same.
+		stop()
 	case <-ctx.Done():
+		log.Print("stopping")
 	}
-	log.Print("stopping")
 	wind, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return errors.Join(srv.Shutdown(wind), s.shutdown(wind))
+	if serveErr == nil {
+		serveErr = srv.Shutdown(wind)
+	}
+	return errors.Join(serveErr, s.shutdown(wind))
 }
 
 // serveTools serves the Knowledge Control Plane assistant's tools over MCP,
@@ -178,23 +214,25 @@ func serveKnowledge(args []string, in io.ReadCloser, out io.WriteCloser) error {
 // serveLayer serves Semantic Agents the semantic layer to read over MCP,
 // reading in and answering on out: that of the knowledge database args name
 // with -knowledge, opened to read alone, each tool reading its latest
-// version, and the ontology package the run drafts its ontology from, read
-// on each call from the file -inherited names: the package may be written
-// there after the tools start, and no file there is no package, but the
-// file's directory must be. A member of Semantic Agents starts it on its
+// version, and, if -inherited names a file, the ontology package the run
+// drafts its ontology from, read from it on each call: the package may be
+// written there after the tools start, and no file there is no package, but
+// the file's directory must be. A member of Semantic Agents starts it on its
 // stdio, as the service's own executable, with "semantic-tools" first.
 func serveLayer(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	fs := flag.NewFlagSet("semantic-tools", flag.ContinueOnError)
 	knowledge := fs.String("knowledge", "", "the knowledge database")
-	inherited := fs.String("inherited", "", "the file the ontology package the run drafts from is written to, read on each call: none there is no package")
+	inherited := fs.String("inherited", "", "the file the ontology package the run drafts from is written to, read on each call: none there is no package (default: the run drafts from none)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *knowledge == "" || *inherited == "" {
-		return errors.New("semantic-tools: -knowledge names the knowledge database, -inherited the file of the ontology package the run drafts from")
+	if *knowledge == "" {
+		return errors.New("semantic-tools: -knowledge names the knowledge database")
 	}
-	if dir, err := os.Stat(filepath.Dir(*inherited)); err != nil || !dir.IsDir() {
-		return fmt.Errorf("semantic-tools: -inherited %s is in no directory", *inherited)
+	if *inherited != "" {
+		if dir, err := os.Stat(filepath.Dir(*inherited)); err != nil || !dir.IsDir() {
+			return fmt.Errorf("semantic-tools: -inherited %s is in no directory", *inherited)
+		}
 	}
 	store, err := knowledgesql.OpenReadOnly(*knowledge)
 	if err != nil {
@@ -204,3 +242,11 @@ func serveLayer(args []string, in io.ReadCloser, out io.WriteCloser) error {
 	defer rt.Close()
 	return semanticagents.ServeLayer(context.Background(), rt, *inherited, in, out)
 }
+
+// lockFile, in the data directory, is held by the service using it (see
+// lockData).
+const lockFile = ".lock"
+
+// errDataInUse is wrapped by the error of starting on a data directory
+// another service holds.
+var errDataInUse = errors.New("another service uses the data directory")

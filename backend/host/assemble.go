@@ -75,13 +75,25 @@ type places struct {
 // unit assembles the unit a describes, keeping its data in the given places.
 // a must be ready.
 func (s *server) unit(a assembly, at places) (*factory.Unit, error) {
-	creds, err := loadCredentials(s.credentialsPath())
+	fa, err := s.assembly(a, at, nil)
 	if err != nil {
 		return nil, err
 	}
+	return factory.Build(fa)
+}
+
+// assembly is what a describes, its agents keeping their data in the given
+// places and given tools, by instance. The instances of spaceKinds are left
+// out of its harnesses, for the space it runs as to register. a must be
+// ready.
+func (s *server) assembly(a assembly, at places, tools map[string][]harness.Tool) (factory.Assembly, error) {
+	creds, err := loadCredentials(s.credentialsPath())
+	if err != nil {
+		return factory.Assembly{}, err
+	}
 	lib, err := s.libraryFor(a)
 	if err != nil {
-		return nil, err
+		return factory.Assembly{}, err
 	}
 	reg := harness.NewRegistry()
 	bind := map[string][]string{}
@@ -90,30 +102,34 @@ func (s *server) unit(a assembly, at places) (*factory.Unit, error) {
 	contacts := a.Spec.Collaboration.contacts(slices.Collect(maps.Keys(a.Spec.Harnesses)))
 	style, topics := a.Spec.Collaboration.style()
 	for name, h := range a.Spec.Harnesses {
+		policies[name] = h.Policy.policy(contacts[name])
+		if h.Description != "" {
+			descriptions[name] = h.Description
+		}
+		if slices.Contains(spaceKinds, h.Kind) {
+			continue
+		}
 		k, ok := s.kinds[h.Kind]
 		if !ok {
-			return nil, fmt.Errorf("unknown kind %q", h.Kind)
+			return factory.Assembly{}, fmt.Errorf("unknown kind %q", h.Kind)
 		}
 		if err := reg.Register(name, k.build(creds[h.Credential], h.Model, h.Options)); err != nil {
-			return nil, err
+			return factory.Assembly{}, err
 		}
 		if len(h.Prompt) > 0 {
 			bind[name] = h.Prompt
 		}
-		if h.Description != "" {
-			descriptions[name] = h.Description
-		}
-		policies[name] = h.Policy.policy(contacts[name])
 	}
-	return factory.Build(factory.Assembly{
+	return factory.Assembly{
 		Workspace:    local.Workspace{Root: at.workspace, Homes: at.conversations},
 		Harnesses:    reg,
 		Prompts:      lib,
 		Bind:         bind,
 		Descriptions: descriptions,
 		Policies:     policies,
+		Tools:        tools,
 		Style:        style,
 		Topics:       topics,
 		MaxRounds:    a.Spec.MaxRounds,
-	})
+	}, nil
 }
