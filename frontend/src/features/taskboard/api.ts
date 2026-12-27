@@ -31,8 +31,9 @@ export function useSubmit() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: ({ zip, by, name }: { zip: File; by: string; name: string }) => submit(zip, by, name),
-    // Whatever came of it, the board is read again: a submission whose
-    // answer was lost shows there if it was registered.
+    // Whatever came of it, the board is read again, and again as it is
+    // refreshed: a submission whose answer was lost shows there once it is
+    // registered, which may be after this read.
     onSettled: () => client.invalidateQueries({ queryKey: boardKey }),
   })
 }
