@@ -24,5 +24,7 @@ func TestTheDataDirectoryIsHeldWhileTheLockFileIsReadElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the lock file read elsewhere: %v", err)
 	}
-	release()
+	if err := release(); err != nil {
+		t.Error(err)
+	}
 }
