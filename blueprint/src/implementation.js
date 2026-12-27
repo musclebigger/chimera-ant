@@ -258,7 +258,7 @@ const objectProgress = {
       ['查看界面', 'partial', 'frontend 能看测试运行的事件流；Evaluation 的观察页在 #50 PR B。'],
       ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'partial', '后端已有（#50 PR A）：每次 Evaluation 一份记录，host 的 /api/evaluations/{id} 按空间、协作、轮次和题组织，/api/evaluations/{id}/events 实时推送；前端在 PR B'],
       ['统一事件契约：Evaluation、空间、协作、轮次、Agent 实例、序号、种类、时间、内容；来源说不出的字段留空，不猜', 'done', '#50 PR A，backend/oversight/agenttrace；协作 ID 由 runner 给，空间和 Evaluation 由 host 给，序号由日志写入层按写入顺序给'],
-      ['Task Agents 的业务事实（决定、首次构建、派发、汇报、退回再做、验收、放弃、失败）单独上报，不混进协作的 A2A 消息，每条带出自哪次协作', 'done', '#50 PR A，taskagents.Evaluation.Facts；Worker 的协作由 workers 在 Report.Collaboration 里给出'],
+      ['Task Agents 的业务事实（决定、首次构建、派发、汇报、退回再做、验收、放弃、失败）单独上报，不混进协作的 A2A 消息，每条带出自哪次协作', 'done', '#50 PR A，taskagents.Evaluation.Facts；Worker 的协作由 workers 在 Report.Collaboration 里给出；真模型跑通：backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-165808（派发、汇报、退回、再汇报、验收、首次构建、第 2 轮回答，每条都带出自哪次协作）'],
       ['断线按序号续接不重不漏，结束后从文件完整回放；记录被截断、损坏、缺失或没写全时如实标明不完整，不声称完整', 'done', '#50 PR A'],
       ['状态分层：Agent 轮次状态、Task Agents 的题处置、Evaluation 状态分开；Evaluation 状态以 Task Board 为准，回答结束不等于成功', 'done', '#50 PR A'],
     ]],
