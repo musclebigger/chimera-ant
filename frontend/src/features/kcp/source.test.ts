@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { matchRoutes } from "react-router"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { ApiError } from "@/api/client"
 import { evaluationPage } from "@/features/evaluations/api"
 import { type Diff, type Graph, kcpReads, type Layer, type Listing } from "@/features/kcp/api"
 import { answerRead, nothingYet } from "@/features/kcp/layer"
@@ -173,10 +174,14 @@ describe("an Evaluation's layer", () => {
 
   it("is read again while it may move on or could not be read", () => {
     const { refetchInterval } = kcpReads.layer(evaluationSource("aa-1"))
-    const again = (data: Partial<Layer>) => (refetchInterval as (q: unknown) => number | false)({ state: { data: { ...layer, ...data } } })
+    const again = (data: Partial<Layer>, error: Error | null = null) =>
+      (refetchInterval as (q: unknown) => number | false)({ state: { data: { ...layer, ...data }, error } })
     expect(again({})).toBeGreaterThan(0)
     expect(again({ going: false, layer: "unreadable" })).toBeGreaterThan(0)
     expect(again({ going: false })).toBe(false)
+    expect(again({ going: false }, new TypeError("Failed to fetch"))).toBeGreaterThan(0)
+    expect(again({ going: false }, new ApiError(503, "busy"))).toBeGreaterThan(0)
+    expect(again({}, new ApiError(404, "no such Evaluation"))).toBe(false)
   })
 
   it("says why there is nothing to look at, and whether there may be", () => {

@@ -6,7 +6,7 @@
 
 import { queryOptions, useQuery } from "@tanstack/react-query"
 
-import { request } from "@/api/client"
+import { ApiError, request } from "@/api/client"
 import { type KcpSource, recordsUntil, useSource } from "@/features/kcp/source"
 import type { State as TaskState } from "@/features/taskboard/board"
 
@@ -477,13 +477,17 @@ const previousOf =
 export const kcpReads = {
   /**
    * How an Evaluation's layer stands: only an Evaluation's source has it. Read
-   * again while it may move on, or could not be read.
+   * again while it may move on, or could not be read; not once the service
+   * says there is no such Evaluation.
    */
   layer: (s: KcpSource) =>
     queryOptions({
       queryKey: ["kcp", s.key, "layer"],
       queryFn: ({ signal }) => read<Layer>(s.api, signal),
-      refetchInterval: (q) => (q.state.data?.going === false && q.state.data.layer !== "unreadable" ? false : live),
+      refetchInterval: ({ state: { data, error } }) => {
+        if (error) return error instanceof ApiError && error.status === 404 ? false : live
+        return data?.going === false && data.layer !== "unreadable" ? false : live
+      },
     }),
   overview: (s: KcpSource) =>
     queryOptions({
