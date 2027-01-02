@@ -7,17 +7,9 @@ import { answerState, conversation } from "@/features/runs/conversation"
 import { ConversationView } from "@/features/runs/conversation-view"
 import { EventsView } from "@/features/runs/events-view"
 
-/** A tab a kind of run adds between the conversation and what happened. */
-export interface RunTab {
-  value: string
-  label: ReactNode
-  content: ReactNode
-}
-
 /**
  * What every run shows, a test run or a deployment's task: the input, the
- * answer, why it failed, the messages the agents exchanged and what happened,
- * with the tabs of its kind in between.
+ * answer, why it failed, the messages the agents exchanged and what happened.
  */
 export function RunBody({
   runID,
@@ -26,7 +18,6 @@ export function RunBody({
   error,
   ended,
   events,
-  tabs = [],
 }: {
   /** The ID of the run's collaboration: its own events carry it. */
   runID: string
@@ -35,7 +26,6 @@ export function RunBody({
   error?: string
   ended: boolean
   events: RunEvent[]
-  tabs?: RunTab[]
 }) {
   const messages = conversation(runID, events)
   // While running, show what the agents have written so far.
@@ -73,21 +63,11 @@ export function RunBody({
       <Tabs defaultValue="conversation">
         <TabsList>
           <TabsTrigger value="conversation">对话（{messages.length}）</TabsTrigger>
-          {tabs.map((tab) => (
-            <TabsTrigger key={tab.value} value={tab.value}>
-              {tab.label}
-            </TabsTrigger>
-          ))}
           <TabsTrigger value="events">运行过程（{events.length}）</TabsTrigger>
         </TabsList>
         <TabsContent value="conversation" className="mt-3">
           <ConversationView messages={messages} />
         </TabsContent>
-        {tabs.map((tab) => (
-          <TabsContent key={tab.value} value={tab.value} className="mt-3">
-            {tab.content}
-          </TabsContent>
-        ))}
         <TabsContent value="events" className="mt-3">
           <EventsView events={events} />
         </TabsContent>

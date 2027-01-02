@@ -270,12 +270,18 @@ func TestE2EObservationBrowserHostRestart(t *testing.T) {
 	scores.score(t, nil)
 	awaitTask(t, s.board, sub.ID, taskboard.Scored)
 	browser.saw(t, "down")
+	serveAt(t, addr, s.routes())
+	browser.passed(t, ctx)
+}
+
+// serveAt serves handler at addr, where a host was before.
+func serveAt(t *testing.T, addr string, handler http.Handler) {
+	t.Helper()
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again := &httptest.Server{Listener: listener, Config: &http.Server{Handler: s.routes()}}
-	again.Start()
-	t.Cleanup(again.Close)
-	browser.passed(t, ctx)
+	srv := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+	srv.Start()
+	t.Cleanup(srv.Close)
 }

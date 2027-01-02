@@ -248,18 +248,10 @@ try {
   const answered = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/test-runs"))
   await button("开始测试运行").click()
   assert.equal((await answered).status(), 201)
-  const { id: run } = await (await answered).json()
   assert.equal(testRunsAsked.length, 1)
-  // The host tells how it ended: the page reads of an ended run the changes the host no longer gives, and breaks.
-  for (const until = Date.now() + 10_000; ; await new Promise((resolve) => setTimeout(resolve, 100))) {
-    const { ended_at, state } = await (await fetch(`${backend}/api/test-runs/${run}`)).json()
-    if (ended_at) {
-      assert.equal(state, "succeeded")
-      break
-    }
-    assert(Date.now() < until, "the test run does not end")
-  }
-  await page.goto(`${base}/assemblies/${ordinary}`)
+  await page.getByText(/，用时 [\d.]+ 秒/).waitFor()
+  await page.getByText("成功", { exact: true }).first().waitFor()
+  await page.getByRole("tab", { name: "配置" }).click()
   await publish()
 
   assert.deepEqual(errors, [], "errors of the page")

@@ -87,15 +87,6 @@ export interface Kind {
  */
 export type RunState = "unknown" | "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled"
 
-export interface Change {
-  path: string
-  kind: "added" | "modified" | "deleted"
-  /** Whether before and after are included (text files up to 1 MiB). */
-  text: boolean
-  before?: string
-  after?: string
-}
-
 export interface TestRun {
   id: string
   assembly: string
@@ -107,9 +98,6 @@ export interface TestRun {
   state: RunState
   output: string
   error?: string
-  changes: Change[]
-  /** What the agents put in the warehouses, which start empty in every test run; paths start with the warehouse name. */
-  warehouse_changes: Change[]
   started_at: string
   ended_at?: string
 }
