@@ -32,37 +32,39 @@ export function EvaluationKcpPage() {
 
 /** The panel once there is a layer to look at; before, why there is none. No other layer stands in for it. */
 function EvaluationKcp() {
-  const layer = useQuery(kcpReads.layer(useSource()))
-  if (layer.isPending) return <Loading />
-  if (!layer.data) {
-    return (
-      <>
-        <PageHeader title="语义产出" actions={<WaysBack />} />
-        <LoadError error={layer.error} />
-      </>
-    )
-  }
-  const l = layer.data
-  const nothing = nothingYet(l)
-  if (l.layer === "ready") return <Panel layer={l} />
+  const { data: layer, error } = useQuery(kcpReads.layer(useSource()))
+  if (layer?.layer === "ready") return <Panel layer={layer} error={error} />
   return (
     <>
-      <PageHeader title="语义产出" />
-      <Whose layer={l} />
-      {nothing ? (
-        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-16 text-center">
-          <Hourglass className="size-6 text-muted-foreground" />
-          <p className="font-medium">{nothing.title}</p>
-          <p className="text-sm text-muted-foreground">{nothing.detail}</p>
-        </div>
+      <PageHeader title="语义产出" actions={!layer && <WaysBack />} />
+      {layer ? (
+        <>
+          <Whose layer={layer} error={error} />
+          <NoLayer layer={layer} />
+        </>
+      ) : error ? (
+        <LoadError error={error} />
       ) : (
-        <LoadError error={new Error(`这份提交的知识库读不出来：${l.problem}`)} />
+        <Loading />
       )}
     </>
   )
 }
 
-function Panel({ layer }: { layer: Layer }) {
+/** Why there is no layer to look at. */
+function NoLayer({ layer }: { layer: Layer }) {
+  const nothing = nothingYet(layer)
+  if (!nothing) return <LoadError error={new Error(`这份提交的知识库读不出来：${layer.problem}`)} />
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-16 text-center">
+      <Hourglass className="size-6 text-muted-foreground" />
+      <p className="font-medium">{nothing.title}</p>
+      <p className="text-sm text-muted-foreground">{nothing.detail}</p>
+    </div>
+  )
+}
+
+function Panel({ layer, error }: { layer: Layer; error: Error | null }) {
   const overview = useKcpOverview()
   const version = useVersion()
   const current = overview.data?.Version ?? layer.version
@@ -79,7 +81,7 @@ function Panel({ layer }: { layer: Layer }) {
         description="这份提交的语义层，只读：它的题共用一个知识库，当前版本里有同一提交其他题带来的变化，不等于本题的产出。"
         actions={<VersionPicker key={version ?? "current"} current={current} />}
       />
-      <Whose layer={layer} />
+      <Whose layer={layer} error={error} />
       {version !== undefined && <HistoryBanner version={version} />}
       {/* Another version is another page: what was picked at one is not brought forward on the other. */}
       <Outlet key={version ?? "current"} />
@@ -87,8 +89,11 @@ function Panel({ layer }: { layer: Layer }) {
   )
 }
 
-/** Whose layer is looked at, and the version the Evaluation's answer read, as far as is known. */
-function Whose({ layer: l }: { layer: Layer }) {
+/**
+ * Whose layer is looked at, and the version the Evaluation's answer read, as
+ * far as is known; with error, as last read, for it cannot be read now.
+ */
+function Whose({ layer: l, error }: { layer: Layer; error: Error | null }) {
   const { page } = useSource()
   const state = stateOf(l.state)
   return (
@@ -114,6 +119,11 @@ function Whose({ layer: l }: { layer: Layer }) {
       <div className="ml-auto flex items-center">
         <WaysBack />
       </div>
+      {error && (
+        <p role="alert" className="w-full break-words text-destructive">
+          现在读不到这次 Evaluation 的语义层：{error.message}（保留最后一次读取）
+        </p>
+      )}
     </div>
   )
 }
