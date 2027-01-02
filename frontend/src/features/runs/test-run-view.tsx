@@ -7,16 +7,14 @@ import { ConfirmButton } from "@/components/confirm-button"
 import { LoadError, Loading } from "@/components/query-state"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ChangesView } from "@/features/runs/changes-view"
 import { RunBody } from "@/features/runs/run-body"
 import { StateBadge } from "@/features/runs/state-badge"
 import { useRunEvents } from "@/features/runs/use-run-events"
 import { formatDuration, formatTime } from "@/lib/format"
 
 /**
- * One test run: the answer, the messages the agents exchanged, the files they
- * changed, what they put in the warehouses, and what happened. An ended run
- * can be deleted, with everything it left.
+ * One test run: the answer, the messages the agents exchanged and what
+ * happened. An ended run can be deleted, with everything it left.
  */
 export function TestRunView({ runID, onDeleted }: { runID: string; onDeleted: () => void }) {
   const run = useTestRun(runID)
@@ -48,7 +46,7 @@ export function TestRunView({ runID, onDeleted }: { runID: string; onDeleted: ()
               size="sm"
               disabled={remove.isPending}
               title="删除这次测试运行？"
-              description="它的记录、事件和现场（workspace 副本、数仓、会话）都会被删除，不能恢复。"
+              description="它的记录、事件和现场（workspace 副本、会话）都会被删除，不能恢复。"
               confirm="删除"
               destructive
               onConfirm={() =>
@@ -81,34 +79,7 @@ export function TestRunView({ runID, onDeleted }: { runID: string; onDeleted: ()
         )}
       </CardHeader>
       <CardContent>
-        <RunBody
-          runID={r.id}
-          input={r.input}
-          output={r.output}
-          error={r.error}
-          ended={ended}
-          events={events}
-          tabs={[
-            {
-              value: "changes",
-              label: <>文件改动{ended && `（${r.changes.length}）`}</>,
-              content: ended ? (
-                <ChangesView changes={r.changes} />
-              ) : (
-                <p className="text-sm text-muted-foreground">运行结束后显示改动了哪些文件。</p>
-              ),
-            },
-            {
-              value: "warehouses",
-              label: <>数仓{ended && `（${r.warehouse_changes.length}）`}</>,
-              content: ended ? (
-                <ChangesView changes={r.warehouse_changes} empty="没有往数仓里放任何东西。" />
-              ) : (
-                <p className="text-sm text-muted-foreground">测试运行时数仓都是空的，运行结束后显示 agent 往里面放了什么。</p>
-              ),
-            },
-          ]}
-        />
+        <RunBody runID={r.id} input={r.input} output={r.output} error={r.error} ended={ended} events={events} />
       </CardContent>
     </Card>
   )

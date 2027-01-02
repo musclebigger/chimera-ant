@@ -121,7 +121,7 @@ function StartForm({
     <Card>
       <CardHeader>
         <CardTitle>新的测试运行</CardTitle>
-        <CardDescription>复制 workspace 到这次运行自己的目录里运行，原目录不会被改动；结束后列出改动的文件。</CardDescription>
+        <CardDescription>复制 workspace 到这次运行自己的目录里运行，原目录不会被改动；改动后的副本留在那个目录里，删除这次运行时一起删除。</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={submit} className="space-y-4">

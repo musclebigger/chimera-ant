@@ -6,7 +6,7 @@ import type { Change, Kind, SemanticObject } from "@/features/kcp/api"
 import { attentionStates, changeLabels, kindLabels, references, stateLabel, statusLabels } from "@/features/kcp/labels"
 import { useSource } from "@/features/kcp/source"
 import { objectPath } from "@/features/kcp/version"
-import { DiffLines } from "@/features/runs/changes-view"
+import { DiffLines } from "@/features/runs/diff-lines"
 import { formatTime } from "@/lib/format"
 
 /** A link to an object in the panel, at the version being read. */

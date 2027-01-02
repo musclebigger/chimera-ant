@@ -368,3 +368,9 @@ FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates$' -v -timeout 150
 ```sh
 FUWALLS_BROWSER=1 go test -run '^TestE2EAssemblyEditorBrowser$' -v -timeout 4m .
 ```
+
+测试运行结果页的 Edge 浏览器回归（同样先构建 frontend，不调用模型）：成功、失败、超时、取消的测试运行在结束时、重新打开页面后和重启 host 后都读得到状态、用时、回答或错误和运行过程，可以切换历史、逐条删除；语义面板的逐行差异照常显示。
+
+```sh
+FUWALLS_BROWSER=1 go test -run '^TestE2ETestRunResultsBrowser$' -v -timeout 4m .
+```
