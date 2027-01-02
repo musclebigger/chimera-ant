@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { matchRoutes } from "react-router"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { evaluationPage } from "@/features/evaluations/api"
 import { type Diff, type Graph, kcpReads, type Layer, type Listing } from "@/features/kcp/api"
 import { answerRead, nothingYet } from "@/features/kcp/layer"
 import { evaluationSource, recordsUntil, serviceSource } from "@/features/kcp/source"
@@ -58,6 +59,8 @@ describe("a source", () => {
       const { page } = evaluationSource(id)
       const [match] = matchRoutes([{ path: "/evaluations/:id/kcp" }], page) ?? []
       expect(match?.params.id).toBe(id)
+      const [back] = matchRoutes([{ path: "/evaluations/:id" }], evaluationPage(id)) ?? []
+      expect(back?.params.id).toBe(id)
     }
   })
 

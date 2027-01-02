@@ -1,5 +1,7 @@
 import { createContext, useContext } from "react"
 
+import { evaluationPage } from "@/features/evaluations/api"
+
 // Which semantic layer the panel looks at: the one the service is given, or
 // that of an Evaluation's submission (#64). What is read, kept and linked to
 // is of one source, and never stands in for another's.
@@ -24,7 +26,7 @@ export const serviceSource: KcpSource = { key: "service", api: "/kcp", page: "/k
 
 /** The layer of the submission of the Evaluation with id, as seen from it. */
 export function evaluationSource(id: string): KcpSource {
-  const path = `/evaluations/${encodeURIComponent(id)}/kcp`
+  const path = `${evaluationPage(id)}/kcp`
   return { key: `evaluation:${id}`, api: path, page: path, readOnly: true }
 }
 

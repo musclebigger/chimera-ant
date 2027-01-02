@@ -335,11 +335,13 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 - **状态分三层**：轮次的状态在事件里；Task Agents 每道题的处置在业务事实里；Evaluation 的状态以 Task Board 为准（`state`、`reason`）。回答结束后还要判分，判分可能失败，所以记录完整不等于 Evaluation 成功。
 - **记录的状态**（`record.state`）：`live` 正在写；`complete` 读到了 `answer.ended`；`incomplete` 读到的不全，`problem` 写明原因（某行被截断或损坏、没有写到回答结束、写盘失败）；`none` 还没有记录（看板说还没结束），或这次回答没有留下记录；`unreadable` 文件读不出来。
 - **只认看板登记的 Evaluation**：`{id}` 必须是看板某道题的 Evaluation ID，路径由看板的记录决定，别的一律 404。
-- **SSE**：每条事件带 `id: <序号>`。断线后浏览器会带 `Last-Event-ID` 重连，也可以用 `?after=<序号>`，只补发这之后的事件；超过已有事件数的序号返回 400，但记录不完整（比如写盘失败，文件里比当初推送的少）时直接发结尾，说明记录不完整。正在写的记录先补发已有的再实时推送；写完的从文件读。看板说没结束但记录还没建好时，流会等记录出现。最后发 `event: end`，`data` 是此刻记录的状态（同上面的 `record`）。旧记录里没有序号的事件按行号补上，没有空间和协作的就留空，不猜。
+- **SSE**：每条事件带 `id: <序号>`。断线后浏览器会带 `Last-Event-ID` 重连，也可以用 `?after=<序号>`，只补发这之后的事件；超过已有事件数的序号返回 400，但记录不完整（比如写盘失败，文件里比当初推送的少）时直接发结尾，说明记录不完整。正在写的记录先补发已有的再实时推送；写完的从文件读。看板说没结束但记录还没建好时，流会等记录出现。流打开时先发一行注释 `: open`，让代理马上转发响应头。最后发 `event: end`，`data` 是此刻记录的状态（同上面的 `record`）。旧记录里没有序号的事件按行号补上，没有空间和协作的就留空，不猜。
+
+前端从 Task Board 的「查看过程」进入独立的 [Evaluation 观察页](../../frontend/src/features/evaluations/)，按来源展示三个空间、协作、轮次与任务事实；用最后连续接收的序号续接，在记录流结束后仍读取看板状态直到判分终态。该页只读，纠正与权限隔离不在 #50 PR B。
 
 ### Evaluation 的语义面板
 
-`/api/evaluations/{id}/kcp`（#64）让人看一次 Evaluation 的语义层，边跑边看、跑完再看都行，不用换启动参数或重启；界面是前端的 `/evaluations/<Evaluation ID>/kcp`。`/api/kcp` 照旧只看 `-knowledge` 指定的库（默认 `knowledge.db`），两边互不相通。
+`/api/evaluations/{id}/kcp`（#64）让人看一次 Evaluation 的语义层，边跑边看、跑完再看都行，不用换启动参数或重启；界面是前端的 `/evaluations/<Evaluation ID>/kcp`，从观察页的「查看语义产出」进入，用「查看过程」回去。`/api/kcp` 照旧只看 `-knowledge` 指定的库（默认 `knowledge.db`），两边互不相通。
 
 - **库由看板的登记定位**：`{id}` 必须是看板某道题的 Evaluation ID，它属于哪份提交、库在哪里都由看板的记录决定，请求里不带路径；没登记的 ID 一律 404。这只是定位，不是用户鉴权：能访问这个服务的人都能看。
 - **只读，什么都不建**：每次请求用 `sqlite.OpenReadOnly` 打开、读完就关，不建库、不迁移。不接受纠正，没有助理。
@@ -352,8 +354,10 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 ```sh
 go test -skip E2E ./...     # 用假的 agent 验证全部接口和流程
 go test -run E2EDraft -v .  # 用真实的 pi 走一遍：草稿 → 测试运行 → 发布，读取 backend/.env
-FUWALLS_HARBOR=harbor go test -run E2ETaskBoard -v -timeout 150m .
+FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates$' -v -timeout 150m .
                             # 真模型走一遍 Evaluation：提示词取 blueprint/sediment/prompts，经接口建好、发布三份组装，
                             # 带着它们重启服务，交一道 DABstep 题，看板上看到它被回答、判分；
                             # 读取 backend/.env 的 CC_* 和 CODEX_*，需要 Docker；服务的数据留在 .runs/<测试>/<时间>/
 ```
+
+观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、脚本化断网恢复、脚本化 host 重启、脚本化的观察页与语义面板往返、真模型浏览器验收各一条命令。

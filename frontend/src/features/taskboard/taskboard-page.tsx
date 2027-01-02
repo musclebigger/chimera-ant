@@ -1,6 +1,7 @@
 import { Upload } from "lucide-react"
 import { type SubmitEvent, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
+import { Link } from "react-router"
 
 import { ApiError } from "@/api/client"
 import { Field } from "@/components/field"
@@ -11,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { evaluationPage } from "@/features/evaluations/api"
 import { formatTime } from "@/lib/format"
 
 import { useBoard, useSubmit } from "./api"
@@ -106,6 +108,7 @@ function TaskRow({ task }: { task: Task }) {
       </TableCell>
       <TableCell>
         <Badge variant={state.variant}>{state.label}</Badge>
+        {task.evaluation && <Link className="mt-1 block whitespace-nowrap text-xs underline underline-offset-2" to={evaluationPage(task.evaluation)}>查看过程</Link>}
       </TableCell>
       <TableCell className="text-right font-mono">{task.reward === undefined ? "—" : task.reward}</TableCell>
       <TableCell className="max-w-80">

@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/page-header"
 import { Loading, LoadError } from "@/components/query-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { evaluationPage } from "@/features/evaluations/api"
 import { kcpReads, type Layer, useKcpOverview } from "@/features/kcp/api"
 import { HistoryBanner, VersionPicker } from "@/features/kcp/kcp-layout"
 import { answerRead, nothingYet } from "@/features/kcp/layer"
@@ -33,7 +34,14 @@ export function EvaluationKcpPage() {
 function EvaluationKcp() {
   const layer = useQuery(kcpReads.layer(useSource()))
   if (layer.isPending) return <Loading />
-  if (!layer.data) return <LoadError error={layer.error} />
+  if (!layer.data) {
+    return (
+      <>
+        <PageHeader title="语义产出" actions={<WaysBack />} />
+        <LoadError error={layer.error} />
+      </>
+    )
+  }
   const l = layer.data
   const nothing = nothingYet(l)
   if (l.layer === "ready") return <Panel layer={l} />
@@ -103,10 +111,25 @@ function Whose({ layer: l }: { layer: Layer }) {
           answerRead(l)
         )}
       </Said>
-      <Button asChild size="sm" variant="ghost" className="ml-auto h-7">
-        <Link to="/taskboard">回到 Task Board</Link>
-      </Button>
+      <div className="ml-auto flex items-center">
+        <WaysBack />
+      </div>
     </div>
+  )
+}
+
+/** To where the Evaluation is watched, and to the board it is a task of. */
+function WaysBack() {
+  const { id } = useParams() as { id: string }
+  return (
+    <>
+      <Button asChild size="sm" variant="ghost" className="h-7">
+        <Link to={evaluationPage(id)}>查看过程</Link>
+      </Button>
+      <Button asChild size="sm" variant="ghost" className="h-7">
+        <Link to="/taskboard">返回 Task Board</Link>
+      </Button>
+    </>
   )
 }
 
