@@ -65,8 +65,25 @@ export function removeHarness(spec: Spec, removed: string): Spec {
   return { ...spec, collaboration: instanceRemoved(spec.collaboration, removed), harnesses }
 }
 
-/** Switches an instance to another kind, dropping the options it does not take. */
+/** What an instance is set up with that one provided by its space takes none of, as the form calls it. */
+export function agentSetup(harness: HarnessSpec): string[] {
+  const { credential, model, options = {}, prompt = [], policy, warehouse } = harness
+  const setup: [string, boolean][] = [
+    ["凭证", credential !== ""],
+    ["模型", model !== ""],
+    ["选项", Object.keys(options).length > 0],
+    ["提示词", prompt.length > 0],
+    ["权限", (policy.files ?? []).length > 0 || (policy.warehouses ?? []).length > 0],
+    ["数仓", !!warehouse],
+  ]
+  return setup.filter(([, set]) => set).map(([label]) => label)
+}
+
+/** Switches an instance to another kind, dropping what it does not take: some options, or all of agentSetup. */
 export function changeKind(harness: HarnessSpec, kind: string, kinds: Record<string, Kind>): HarnessSpec {
+  if (kinds[kind]?.space) {
+    return setDescription({ kind, credential: "", model: "", policy: {} }, harness.description ?? "")
+  }
   const allowed = kinds[kind]?.options ?? []
   const options = Object.fromEntries(Object.entries(harness.options ?? {}).filter(([key]) => allowed.includes(key)))
   return { ...harness, kind, options }

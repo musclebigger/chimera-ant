@@ -198,13 +198,17 @@ func (s *server) routes() http.Handler {
 	return mux
 }
 
-// Agent kinds and credentials: read only; credentials are listed by name.
+// Kinds of instances, those a space provides among them, and credentials: read
+// only; credentials are listed by name.
 
 func (s *server) listKinds(w http.ResponseWriter, _ *http.Request) error {
 	out := make(map[string]kind, len(s.kinds))
 	for name, k := range s.kinds {
 		k.Options = append([]string{}, k.Options...) // [] rather than null
 		out[name] = k
+	}
+	for _, name := range spaceKinds {
+		out[name] = kind{Options: []string{}, Space: true}
 	}
 	return writeJSON(w, http.StatusOK, out)
 }

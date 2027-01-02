@@ -16,9 +16,8 @@ import {
   setLink,
   setParent,
   setTopicMember,
+  topicName,
 } from "@/features/assemblies/collaboration"
-
-const topicName = /^[a-z0-9_.-]+$/
 
 /** Edits the structure a collaboration is built from, by its type, with an overview of who reaches whom. */
 export function CollaborationEditor({

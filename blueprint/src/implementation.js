@@ -70,7 +70,7 @@ const objectProgress = {
       ['就绪检查', 'done', '实例、凭证、模型、选项、prompt 片段、权限路径、协作类型（backend/host/spec.go）'],
       ['发布定版，连同 prompt 片段内容', 'done', 'backend/host/store.go、assemble.go'],
       ['凭证只在服务器上配置，按名字引用', 'done', 'backend/host/credentials.go'],
-      ['组装编辑界面', 'partial', 'frontend 有组装编辑和测试运行页面，但仍在调用已删除的部署、改动对比和数仓接口。'],
+      ['组装编辑界面', 'partial', 'frontend 有组装编辑和测试运行页面，能编辑 Knowledge Runner、Knowledge Runtime 两种由运行空间提供的实例（#60）；但仍在调用已删除的部署、改动对比和数仓接口：测试运行结束后，结果页因此打不开。'],
     ]],
     ['「组装 Agents」', [
       ['把 harness、prompt、协作和 workspace 组装成一组 agent', 'done', 'backend/components/factory'],

@@ -5,15 +5,15 @@ import { LoadError } from "@/components/query-state"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 
-/** The readiness check of a draft's saved spec. */
-export function ProblemsCard({ id, dirty }: { id: string; dirty: boolean }) {
+/** The readiness check of a draft's saved spec; testable: once ready, it can be test-run, not only published. */
+export function ProblemsCard({ id, dirty, testable }: { id: string; dirty: boolean; testable: boolean }) {
   const problems = useProblems(id)
   return (
     <Card>
       <CardHeader>
         <CardTitle>就绪检查</CardTitle>
         <CardDescription>
-          测试运行和发布前，组装必须通过检查。{dirty && "检查的是已保存的配置，当前有未保存的修改。"}
+          {testable ? "测试运行和发布前" : "发布前"}，组装必须通过检查。{dirty && "检查的是已保存的配置，当前有未保存的修改。"}
         </CardDescription>
       </CardHeader>
       <CardContent>
