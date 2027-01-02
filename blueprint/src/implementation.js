@@ -272,6 +272,7 @@ const objectProgress = {
       ['每条语义显示对应的产出层字段（evidence）', 'done', '#12，证据链：语义结论 → Work 与候选节点 → 证据（支持或反驳及程度、有效性、来源可读性）→ 字段、位置与来源版本；综合结论逐层展开所依据的节点'],
       ['Semantic Diff 作为观测入口', 'done', '#12，按 Semantic Run、结果、版本区间、对象、种类、变化类型看提案与实际 Diff；无变化和被拒的提案也在内'],
       ['当前与历史版本', 'done', '#12，任何已提交的版本都能按原样读，历史只读；Index 组织状态在所读版本上按 Runtime.IndexState 的口径计数'],
+      ['按 Evaluation 定位并实时观测它的语义层', 'partial', '#64 第一阶段：host 的 /api/evaluations/{id}/kcp 只凭 Task Board 登记的 Evaluation ID 找到它那份提交的知识库，只读打开，没有就说明在等待，不拿别的库顶替；前端 /evaluations/:id/kcp 复用面板，区分本题回答所读版本与提交当前版本，历史版本旁不显示后来的变化；运行观察页与它互有入口。用合成数据验收过。还差：真模型的浏览器验收、把变化归到具体某道题'],
     ]],
     ['纠正', [
       ['驳回错误归并、补充规则', 'done', '#12 的纠正入口经 Runtime.Correct 提交（#13）：类型、可用操作和可作废的对象来自纠正契约，基于打开时的当前版本，冲突按记录拒绝；可撤销已生效的纠正'],
@@ -440,6 +441,7 @@ const pr50Tests = '2026-12-27 #50 PR A 经 host API 的脚本化回归（backend
 const pr50BTests = '2026-12-27 #50 PR B 脚本化浏览器与 host 回归（backend/host/observation_browser_test.go、observation_regression_test.go）'
 const pr50BOutage = '#50 PR B 评审后的脚本化回归：frontend/src/features/evaluations/watch.test.ts（假时钟）、backend/host/observation_browser_test.go 的 TestE2EObservationBrowserOutage（真实浏览器断网超过 30 秒）和 TestE2EObservationBrowserHostRestart（代理后面的 host 断开、重启），都不调用模型'
 const pr50BRun = '2026-12-27 #50 PR B 真模型 Edge 浏览器功能测试：backend/host/.runs/TestE2ETaskBoardEvaluatesBrowser/20261227-203336（352 条，DABstep 第 5 题判 1 分，产品源码 aa84f44）'
+const issue64Run = '2027-01-02 #64 第一阶段用合成数据的脚本化回归（backend/host/evaluation_kcp_test.go、frontend/src/features/kcp/source.test.ts、backend/host/observation_browser_test.go 的 TestE2EObservationBrowserSemanticLayer）与浏览器验收，没有调用模型'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const entryRun = '2026-12-26 #53 PR 2 功能测试：Semantic Agents 按 Runtime 的操作编码交变更请求，经语义空间里 Knowledge Runtime 的入口实例提交，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-003721'
@@ -646,6 +648,9 @@ export const sediment = {
       ['助理答题时要一直让人看到它还活着：一个问题要几十秒、调几十次工具，模型思考时页面长时间没有变化，人分不清是掉线还是在等。面板在输入框上方常驻一条状态：在想还是在查哪个工具、已用多久、上一步距今多久，事件流断开时明说正在重连。', '2026-12-23 #12 人工试用'],
       ['面板是工作区，不是文章：第一版按固定高度排版，100% 缩放下助理的输入框在屏幕外、要滚整页才够得着，缩到 50% 时图谱和助理不跟着变大、两边全是空白，图例还默认盖住半个图谱。改为填满窗口：图谱和侧栏占满剩下的高度、各自滚动，输入框固定在可见处，中间可拖动并记住宽度，窄屏时上下排列，图例默认收起并记住人的选择。人要边看图边问，两者必须同时在眼前。', '2026-12-23 #12 人工试用'],
       ['评审中途改过的库结构，留下的 testbed 库打不开：#10 评审时 backlog 表加了列，评审前跑出的库在打开时建索引失败。main 没发布过旧结构，不需要迁移；但拿 testbed 库验证 KCP 时要用合并后结构写出的库。', '2026-12-23 #12 端到端验证'],
+      ['一个面板看多个知识库时，「先显示上一次的数据」会串库：图谱、列表和 Diff 在条件变化时先留着上一次的结果，换了 Evaluation 就成了把别人的语义层显示在这里，缓存键里带上来源也挡不住。上一次的结果只在同一个来源内沿用，换来源时整页重建、旧请求取消。', issue64Run],
+      ['历史版本旁边的记录也要截到那个版本：图谱按版本读了，旁边的变更、对象页的提案仍列出后来的提交，看起来就像历史里有它们。变更按版本截止，切换时也不拿当前版本的结果先顶着；Run 和纠正记录不分版本，看历史时不显示并说明原因。', issue64Run],
+      ['旁观的读者也会拖住写入：知识库用 SQLite 的回滚日志，提交要等正在读的读完，最多等 5 秒就失败，所以旁观的一次请求限在 4 秒内。库文件先于表出现，这时打开要当作还没建立，不能报错。', issue64Run],
     ],
   },
   63: {

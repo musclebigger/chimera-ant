@@ -153,6 +153,80 @@ try {
     assert.equal(errors.length, 0, errors.join("\n"))
     await page.screenshot({ path: path.join(data, "recovered.png"), animations: "disabled" })
     console.log("With the host gone behind the proxy twice, the page resumed by " + requests.slice(1).join(" ") + " and filled in " + events.length + " events and the final score.")
+  } else if (gateZip === "--layer") {
+    // From watching an Evaluation to the semantic layer it organizes, and back.
+    const id = zip
+    const run = base + "/evaluations/" + encodeURIComponent(id)
+    const writes = []
+    page.on("request", (request) => { if (request.method() !== "GET") writes.push(request.method() + " " + request.url()) })
+    const shows = (want) => page.waitForFunction((want) => Object.entries(want).every(([name, value]) =>
+      document.querySelector("[" + name + "]")?.getAttribute(name) === value), want, { timeout: 30000 })
+    const follow = async (name, url) => {
+      await page.getByRole("link", { name, exact: true }).click()
+      await page.waitForURL(url)
+    }
+    const says = (text) => page.getByText(text).first().waitFor({ timeout: 30000 })
+    await page.goto(run)
+    await shows({ "data-connection-state": "connected", "data-evaluation-state": "running", "data-event-count": "2" })
+    // Still asked, unreadable or refused, the page leads back as well.
+    const layer = "**/api/evaluations/" + encodeURIComponent(id) + "/kcp"
+    let answer
+    const held = new Promise((resolve) => { answer = resolve })
+    await page.route(layer, async (route) => { await held; await route.continue().catch(() => {}) })
+    await follow("查看语义产出", run + "/kcp")
+    await follow("查看过程", run)
+    answer()
+    await page.unroute(layer)
+    await page.route(layer, async (route) => {
+      const response = await route.fetch().catch(() => undefined)
+      if (!response) return route.abort()
+      await route.fulfill({ response, json: { ...await response.json(), layer: "unreadable", problem: "scripted damage" } })
+    })
+    await follow("查看语义产出", run + "/kcp")
+    await says("scripted damage")
+    await follow("查看过程", run)
+    await page.unroute(layer)
+    await follow("查看语义产出", run + "/kcp")
+    await says("等待首次构建")
+    // What was read last stays, said to be so, until it can be read again.
+    await page.route(layer, (route) => route.abort())
+    await says("保留最后一次读取")
+    await says("等待首次构建")
+    await page.unroute(layer)
+    await page.getByRole("alert").waitFor({ state: "detached", timeout: 30000 })
+    await follow("查看过程", run)
+    await shows({ "data-connection-state": "connected", "data-evaluation-state": "running", "data-event-count": "2" })
+    await follow("查看语义产出", run + "/kcp")
+    await says("等待首次构建")
+    await writeFile(path.join(data, "waiting"), "the page waits for the layer")
+    // The layer shows by itself, then the version the answer read.
+    await says("提交当前版本 v1")
+    await follow("v1", run + "/kcp?version=1")
+    await says("正在查看历史版本 v1")
+    await says("已判分")
+    await page.screenshot({ path: path.join(data, "layer.png"), animations: "disabled" })
+    await follow("查看过程", run)
+    await shows({ "data-connection-state": "ended", "data-evaluation-state": "scored", "data-record-state": "complete" })
+    compare(await snapshot(), await kept(id))
+    await page.screenshot({ path: path.join(data, "run.png"), animations: "disabled" })
+    // Over as the submission is, a read that failed is tried again.
+    await page.route(layer, (route) => route.abort())
+    await page.goBack()
+    await says("正在查看历史版本 v1")
+    await says("保留最后一次读取")
+    await page.unroute(layer)
+    await page.getByRole("alert").waitFor({ state: "detached", timeout: 30000 })
+    await follow("返回 Task Board", base + "/taskboard")
+    await page.locator('a[href="/evaluations/' + encodeURIComponent(id) + '"]').click()
+    await page.waitForURL(run)
+    // Refused, it shows no other layer.
+    await page.goto(base + "/evaluations/unregistered/kcp")
+    await says("加载失败")
+    assert.equal(await page.getByText("提交当前版本").count(), 0)
+    await follow("查看过程", base + "/evaluations/unregistered")
+    assert.deepEqual(writes, [])
+    assert.equal(errors.length, 0, errors.join("\n"))
+    console.log("Went from the run to its semantic layer and back: asked, waiting, unreadable, out of reach, organized, at a version, and refused.")
   } else if (gateZip === "--replay") {
     const id = zip
     await page.goto(base + "/evaluations/" + encodeURIComponent(id))

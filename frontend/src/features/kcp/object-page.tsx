@@ -14,6 +14,7 @@ import { kindLabels } from "@/features/kcp/labels"
 import { ChangeView, Empty, KindBadge, ObjectFields, ObjectLink, StateBadge } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
 import { ProposalEntry } from "@/features/kcp/records"
+import { recordsUntil, useSource } from "@/features/kcp/source"
 import { useTrace } from "@/features/kcp/trace"
 import { atVersion, objectPath, useVersion } from "@/features/kcp/version"
 
@@ -49,11 +50,12 @@ const sessionID = newID()
 function DetailView({ detail: d, version }: { detail: Detail; version?: number }) {
   const person = usePerson()
   const record = useTrace()
+  const { page, readOnly } = useSource()
   const historical = version !== undefined
   // Revoking a correction starts here, from the corrections page: the person
   // sees the object as it is now, and the revocation is made against that.
   const [params, setParams] = useSearchParams()
-  const revokes = historical ? "" : (params.get("revoke") ?? "")
+  const revokes = historical || readOnly ? "" : (params.get("revoke") ?? "")
   const [correcting, setCorrecting] = useState(!!revokes)
   const close = () => {
     setCorrecting(false)
@@ -88,17 +90,19 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm">
-            <Link to={atVersion(inGraph(d.Kind, d.ID), version)}>在图谱中看它</Link>
+            <Link to={atVersion(inGraph(page, d.Kind, d.ID), version)}>在图谱中看它</Link>
           </Button>
-          <Button
-            size="sm"
-            disabled={historical || !person}
-            title={historical ? "历史版本只读：回到当前版本再纠正" : !person ? "先在右上角填上你的名字" : undefined}
-            onClick={() => setCorrecting(true)}
-          >
-            <Pencil className="size-4" />
-            纠正
-          </Button>
+          {!readOnly && (
+            <Button
+              size="sm"
+              disabled={historical || !person}
+              title={historical ? "历史版本只读：回到当前版本再纠正" : !person ? "先在右上角填上你的名字" : undefined}
+              onClick={() => setCorrecting(true)}
+            >
+              <Pencil className="size-4" />
+              纠正
+            </Button>
+          )}
         </div>
       </div>
       {correcting && (
@@ -202,7 +206,7 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
         </CardContent>
       </Card>
 
-      <Proposals id={d.ID} />
+      <Proposals id={d.ID} version={version} />
       <Card>
         <CardHeader>
           <CardTitle>历史</CardTitle>
@@ -225,12 +229,13 @@ function DetailView({ detail: d, version }: { detail: Detail; version?: number }
 /** The part of the graph around the object: a node's neighbours, or what a domain, a concept or an index takes in. */
 function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }) {
   const navigate = useNavigate()
+  const { page } = useSource()
   const scoped = { domain: "domain", concept: "concept", index: "index" } as const
   const query: GraphQuery | undefined =
     d.Kind === "node" ? { version: d.Version, focus: d.ID } : d.Kind in scoped ? { version: d.Version, [scoped[d.Kind as keyof typeof scoped]]: d.ID } : undefined
   const graph = useKcpGraph(query ?? {}, !!query)
   if (!query || !graph.data || graph.data.Vertices.length === 0) return null
-  const whole = d.Kind === "node" ? `/kcp?focus=${encodeURIComponent(d.ID)}` : `/kcp?${d.Kind}=${encodeURIComponent(d.ID)}`
+  const whole = inGraph(page, d.Kind, d.ID)
   return (
     <Card>
       <CardHeader>
@@ -248,7 +253,7 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
           focus={d.Kind === "node" ? `node:${d.ID}` : undefined}
           className="h-96"
           legend={false}
-          onSelect={(v) => v && v.Key !== `${d.Kind}:${d.ID}` && navigate(objectPath(v.Kind, v.ID, version))}
+          onSelect={(v) => v && v.Key !== `${d.Kind}:${d.ID}` && navigate(objectPath(page, v.Kind, v.ID, version))}
         />
         {graph.data.Truncated && (
           <p className="text-xs text-amber-700">节点太多，只画了一部分：在图谱页缩小范围，或从一个节点展开。</p>
@@ -259,15 +264,15 @@ function LocalGraph({ detail: d, version }: { detail: Detail; version?: number }
 }
 
 /** Where on the graph an object of kind is seen: around a node, or the scope a domain, a concept or an index is. */
-function inGraph(kind: Kind, id: string): string {
-  if (kind === "node") return `/kcp?${new URLSearchParams({ focus: id })}`
-  if (kind === "domain" || kind === "concept" || kind === "index") return `/kcp?${new URLSearchParams({ [kind]: id })}`
-  return "/kcp"
+function inGraph(page: string, kind: Kind, id: string): string {
+  if (kind === "node") return `${page}?${new URLSearchParams({ focus: id })}`
+  if (kind === "domain" || kind === "concept" || kind === "index") return `${page}?${new URLSearchParams({ [kind]: id })}`
+  return page
 }
 
 /** The proposals that touched the object or named it, latest first, with what came of them. */
-function Proposals({ id }: { id: string }) {
-  const diff = useKcpDiff({ object: id, limit: 20 })
+function Proposals({ id, version }: { id: string; version?: number }) {
+  const diff = useKcpDiff({ object: id, until: recordsUntil(useSource(), version), limit: 20 })
   const [open, setOpen] = useState<string>()
   if (!diff.data || diff.data.Proposals.length === 0) return null
   return (

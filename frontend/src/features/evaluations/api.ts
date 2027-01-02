@@ -27,6 +27,8 @@ export function isRecordView(value: unknown): value is RecordView {
     (v.problem === undefined || typeof v.problem === "string")
 }
 
+/** The page an Evaluation is watched on. */
+export const evaluationPage = (id: string) => "/evaluations/" + encodeURIComponent(id)
 export const overviewURL = (id: string) => "/api/evaluations/" + encodeURIComponent(id)
 export const eventsURL = (id: string, after: number) => overviewURL(id) + "/events" + (after ? "?after=" + after : "")
 

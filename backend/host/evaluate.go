@@ -262,7 +262,7 @@ func (e *evaluator) Answer(ctx context.Context, h taskboard.Handover) (_ string,
 		run = (*taskagents.Evaluation).Run
 	}
 	res, err := run(ev, ctx, task)
-	if err := errors.Join(err, saveJSON(filepath.Join(at.dir, "result.json"), res)); err != nil {
+	if err := errors.Join(err, saveJSON(filepath.Join(at.dir, resultFile), res)); err != nil {
 		return "", nil, err
 	}
 	if res.Answer == "" {
@@ -279,8 +279,17 @@ type evaluationPlaces struct {
 }
 
 func (e *evaluator) placesOf(h taskboard.Handover) evaluationPlaces {
-	sub := filepath.Join(e.dir, h.Submission)
-	return evaluationPlaces{dir: filepath.Join(sub, h.ID), knowledge: filepath.Join(sub, "knowledge.db")}
+	return evaluationPlaces{dir: filepath.Join(e.dir, h.Submission, h.ID), knowledge: e.s.knowledgeOf(h.Submission)}
+}
+
+// resultFile, in an Evaluation's directory, is what it came to, a
+// taskagents.Result.
+const resultFile = "result.json"
+
+// knowledgeOf is where the knowledge database of the submission sub is, one
+// the Task Board holds.
+func (s *server) knowledgeOf(sub string) string {
+	return filepath.Join(s.evaluationsDir(), sub, "knowledge.db")
 }
 
 // The names of the Evaluation's spaces: the directories each keeps its

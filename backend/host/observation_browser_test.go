@@ -198,6 +198,33 @@ func TestE2EObservationBrowserOutage(t *testing.T) {
 	browser.passed(t, ctx)
 }
 
+// TestE2EObservationBrowserSemanticLayer goes from the page an Evaluation is
+// watched on to the semantic layer of its submission and back, before there is
+// a layer, once it is organized, and for an Evaluation not registered.
+func TestE2EObservationBrowserSemanticLayer(t *testing.T) {
+	awaited := make(chan struct{})
+	ctx, s, srv, scores := scriptedBoard(t, func(te *taskagents.Evaluation, ctx context.Context, _ taskagents.Task) (taskagents.Result, error) {
+		te.Space.Emit(runner.Event{Collaboration: te.ID + "-answer", Round: "r1", Agent: "lead", Kind: "text", Data: []byte("before the layer")})
+		select {
+		case <-awaited:
+		case <-ctx.Done():
+			return taskagents.Result{}, ctx.Err()
+		}
+		v, err := organize(ctx, te.Knowledge, "first", "")
+		return taskagents.Result{Answer: "test", Version: v}, err
+	})
+	sub, err := s.board.Submit(ctx, namedPack(t, "layer", true), "", "browser-layer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := awaitTask(t, s.board, sub.ID, taskboard.Running).Evaluation
+	browser := startBrowser(t, ctx, srv.URL, id, runDir(t), "--layer")
+	browser.saw(t, "waiting")
+	close(awaited)
+	scores.score(t, nil)
+	browser.passed(t, ctx)
+}
+
 // TestE2EObservationBrowserHostRestart breaks the connections behind the
 // page's proxy, where the page is given no error: first only those open, then
 // with the host gone until the page cannot read the overview, while the
