@@ -4,14 +4,16 @@ import { Link } from "react-router"
 import { Badge } from "@/components/ui/badge"
 import type { Change, Kind, SemanticObject } from "@/features/kcp/api"
 import { attentionStates, changeLabels, kindLabels, references, stateLabel, statusLabels } from "@/features/kcp/labels"
+import { useSource } from "@/features/kcp/source"
 import { objectPath } from "@/features/kcp/version"
 import { DiffLines } from "@/features/runs/changes-view"
 import { formatTime } from "@/lib/format"
 
 /** A link to an object in the panel, at the version being read. */
 export function ObjectLink({ kind, id, version, label }: { kind: Kind; id: string; version?: number; label?: string }) {
+  const { page } = useSource()
   return (
-    <Link to={objectPath(kind, id, version)} className="font-mono text-primary underline-offset-2 hover:underline">
+    <Link to={objectPath(page, kind, id, version)} className="font-mono text-primary underline-offset-2 hover:underline">
       {label ?? id}
     </Link>
   )

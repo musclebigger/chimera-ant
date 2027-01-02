@@ -1,0 +1,119 @@
+import { useQuery } from "@tanstack/react-query"
+import { Hourglass } from "lucide-react"
+import type { ReactNode } from "react"
+import { Link, Outlet, useParams } from "react-router"
+
+import { PageHeader } from "@/components/page-header"
+import { Loading, LoadError } from "@/components/query-state"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { kcpReads, type Layer, useKcpOverview } from "@/features/kcp/api"
+import { HistoryBanner, VersionPicker } from "@/features/kcp/kcp-layout"
+import { answerRead, nothingYet } from "@/features/kcp/layer"
+import { evaluationSource, KcpSourceContext, useSource } from "@/features/kcp/source"
+import { atVersion, useVersion } from "@/features/kcp/version"
+import { stateOf } from "@/features/taskboard/board"
+import { useWorkspace } from "@/lib/workspace"
+
+/**
+ * Knowledge Control Plane over the semantic layer of an Evaluation's
+ * submission, only looked at. Another Evaluation is another page: nothing of
+ * one, chosen or read, is carried over to the next.
+ */
+export function EvaluationKcpPage() {
+  const { id } = useParams() as { id: string }
+  return (
+    <KcpSourceContext key={id} value={evaluationSource(id)}>
+      <EvaluationKcp />
+    </KcpSourceContext>
+  )
+}
+
+/** The panel once there is a layer to look at; before, why there is none. No other layer stands in for it. */
+function EvaluationKcp() {
+  const layer = useQuery(kcpReads.layer(useSource()))
+  if (layer.isPending) return <Loading />
+  if (!layer.data) return <LoadError error={layer.error} />
+  const l = layer.data
+  const nothing = nothingYet(l)
+  if (l.layer === "ready") return <Panel layer={l} />
+  return (
+    <>
+      <PageHeader title="语义产出" />
+      <Whose layer={l} />
+      {nothing ? (
+        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-16 text-center">
+          <Hourglass className="size-6 text-muted-foreground" />
+          <p className="font-medium">{nothing.title}</p>
+          <p className="text-sm text-muted-foreground">{nothing.detail}</p>
+        </div>
+      ) : (
+        <LoadError error={new Error(`这份提交的知识库读不出来：${l.problem}`)} />
+      )}
+    </>
+  )
+}
+
+function Panel({ layer }: { layer: Layer }) {
+  const overview = useKcpOverview()
+  const version = useVersion()
+  const current = overview.data?.Version ?? layer.version
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PageHeader
+        compact={useWorkspace()}
+        title={
+          <>
+            语义产出
+            <Badge variant="secondary">提交当前版本 v{current}</Badge>
+          </>
+        }
+        description="这份提交的语义层，只读：它的题共用一个知识库，当前版本里有同一提交其他题带来的变化，不等于本题的产出。"
+        actions={<VersionPicker key={version ?? "current"} current={current} />}
+      />
+      <Whose layer={layer} />
+      {version !== undefined && <HistoryBanner version={version} />}
+      <Outlet />
+    </div>
+  )
+}
+
+/** Whose layer is looked at, and the version the Evaluation's answer read, as far as is known. */
+function Whose({ layer: l }: { layer: Layer }) {
+  const { page } = useSource()
+  const state = stateOf(l.state)
+  return (
+    <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border bg-background px-3 py-2 text-sm">
+      <Said label="题目">
+        {l.task} <Badge variant={state.variant}>{state.label}</Badge>
+      </Said>
+      <Said label="Evaluation">
+        <span className="font-mono text-xs">{l.evaluation}</span>
+      </Said>
+      <Said label="提交">
+        {l.submission_name} <span className="font-mono text-xs text-muted-foreground">{l.submission}</span>
+      </Said>
+      <Said label="本题回答所读版本">
+        {l.answer_read ? (
+          <Link to={atVersion(page, l.answer_read)} className="text-primary underline-offset-2 hover:underline">
+            {answerRead(l)}
+          </Link>
+        ) : (
+          answerRead(l)
+        )}
+      </Said>
+      <Button asChild size="sm" variant="ghost" className="ml-auto h-7">
+        <Link to="/taskboard">回到 Task Board</Link>
+      </Button>
+    </div>
+  )
+}
+
+function Said({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      {children}
+    </span>
+  )
+}

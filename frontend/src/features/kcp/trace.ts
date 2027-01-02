@@ -3,6 +3,7 @@ import { useCallback } from "react"
 import { kcpApi, type TraceEvent } from "@/features/kcp/api"
 import { newID } from "@/features/kcp/id"
 import { usePerson } from "@/features/kcp/person"
+import { useSource } from "@/features/kcp/source"
 
 /** What a person did, without who, when or its ID, which recording adds. */
 export type Done = Omit<TraceEvent, "id" | "actor" | "plane" | "at" | "reason"> & { reason?: string; id?: string }
@@ -44,8 +45,13 @@ export function record(person: string, done: Done) {
   })
 }
 
-/** Records what the person at the panel does; nothing before they say who they are. */
+/**
+ * Records what the person at the panel does; nothing before they say who they
+ * are, nor of a layer only looked at, whose objects the trace cannot tell from
+ * the service's own.
+ */
 export function useTrace() {
   const person = usePerson()
-  return useCallback((done: Done) => record(person, done), [person])
+  const { readOnly } = useSource()
+  return useCallback((done: Done) => (readOnly ? undefined : record(person, done)), [person, readOnly])
 }

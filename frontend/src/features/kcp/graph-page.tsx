@@ -19,6 +19,7 @@ import { Empty, StateBadge } from "@/features/kcp/parts"
 import { touched } from "@/features/kcp/graph-elements"
 import { ProposalEntry } from "@/features/kcp/records"
 import { ObjectFilter } from "@/features/kcp/scope-filters"
+import { recordsUntil, useSource } from "@/features/kcp/source"
 import { objectPath, useVersion } from "@/features/kcp/version"
 import { useMedia } from "@/lib/use-media"
 import { cn } from "@/lib/utils"
@@ -41,6 +42,7 @@ const verifications: Record<string, string> = { verified: "成立", refuted: "�
  */
 export function GraphPage() {
   const [params, setParams] = useSearchParams()
+  const { readOnly } = useSource()
   const version = useVersion()
   const focus = params.get("focus") ?? undefined
   const depth = Number(params.get("depth")) || 1
@@ -59,8 +61,10 @@ export function GraphPage() {
   const [selectedKey, setSelectedKey] = useState<string>()
   const selected = graph.data?.Vertices.find((v) => v.Key === selectedKey)
   // The side panel's part shown: the selected vertex's details, the
-  // assistant, or what happens to the layer.
-  const [side, setSide] = useState<string>("assistant")
+  // assistant, or what happens to the layer. A layer only looked at has no
+  // assistant.
+  const resting = readOnly ? "changes" : "assistant"
+  const [side, setSide] = useState<string>(resting)
   const [highlight, setHighlight] = useState<string[]>([])
 
   const go = (next: Record<string, string | undefined>) => {
@@ -125,7 +129,7 @@ export function GraphPage() {
                   onSelect={(v) => {
                     setSelectedKey(v?.Key)
                     if (v) setSide("detail")
-                    else if (side === "detail") setSide("assistant")
+                    else if (side === "detail") setSide(resting)
                   }}
                   legend={false}
                   className={cn("min-h-0 flex-1", graph.isPlaceholderData && "opacity-60")}
@@ -150,9 +154,10 @@ export function GraphPage() {
           <Card className="h-full gap-0 py-0">
             <CardContent className="flex min-h-0 flex-1 flex-col px-3 py-3">
               <ActivityPanel
-                tab={side === "detail" && !selected ? "assistant" : side}
+                tab={side === "detail" && !selected ? resting : side}
                 onTab={setSide}
                 onHighlight={setHighlight}
+                version={version}
                 before={[
                   ...(selected
                     ? [
@@ -165,7 +170,7 @@ export function GraphPage() {
                               version={version}
                               onClose={() => {
                                 setSelectedKey(undefined)
-                                setSide("assistant")
+                                setSide(resting)
                               }}
                               onAsk={() => setSide("assistant")}
                               onFocus={(id) => go({ focus: id })}
@@ -176,22 +181,26 @@ export function GraphPage() {
                         },
                       ]
                     : []),
-                  {
-                    value: "assistant",
-                    label: "助理",
-                    content: (
-                      <AssistantPanel
-                        context={{
-                          version,
-                          focus,
-                          domain: params.get("domain") ?? undefined,
-                          index: params.get("index") ?? undefined,
-                          concept: params.get("concept") ?? undefined,
-                          selected: selected ? { kind: selected.Kind, id: selected.ID } : undefined,
-                        }}
-                      />
-                    ),
-                  },
+                  ...(readOnly
+                    ? []
+                    : [
+                        {
+                          value: "assistant",
+                          label: "助理",
+                          content: (
+                            <AssistantPanel
+                              context={{
+                                version,
+                                focus,
+                                domain: params.get("domain") ?? undefined,
+                                index: params.get("index") ?? undefined,
+                                concept: params.get("concept") ?? undefined,
+                                selected: selected ? { kind: selected.Kind, id: selected.ID } : undefined,
+                              }}
+                            />
+                          ),
+                        },
+                      ]),
                 ]}
               />
             </CardContent>
@@ -233,6 +242,7 @@ function Workspace({ graph, side }: { graph: ReactNode; side: ReactNode }) {
 
 /** Finds a node, a concept or an index by its ID or what it says, and goes to it on the graph. */
 function SearchBox({ version, onNode, onConcept }: { version?: number; onNode: (id: string) => void; onConcept: (id: string) => void }) {
+  const { page } = useSource()
   const [text, setText] = useState("")
   const [q, setQ] = useState("")
   const nodes = useKcpObjects({ kind: "node", version, q }, q !== "")
@@ -269,7 +279,7 @@ function SearchBox({ version, onNode, onConcept }: { version?: number; onNode: (
           {found.length === 0 && <p className="px-2 py-2 text-sm text-muted-foreground">没有找到。</p>}
           {found.map((it) =>
             it.Kind === "index" ? (
-              <Link key={`${it.Kind}:${it.ID}`} to={objectPath(it.Kind, it.ID, version)} className="flex gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
+              <Link key={`${it.Kind}:${it.ID}`} to={objectPath(page, it.Kind, it.ID, version)} className="flex gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
                 <ResultLine item={it} />
               </Link>
             ) : (
@@ -312,7 +322,8 @@ function VertexPanel({
   onConcept: (id: string) => void
   onHighlight: (keys: string[]) => void
 }) {
-  const diff = useKcpDiff({ object: v.ID, limit: 10 })
+  const source = useSource()
+  const diff = useKcpDiff({ object: v.ID, until: recordsUntil(source, version), limit: 10 })
   const [picked, setPicked] = useState<string>()
   return (
     <div className="space-y-3 text-sm">
@@ -333,15 +344,18 @@ function VertexPanel({
       <p className="leading-relaxed">{v.Label}</p>
       <div className="flex flex-col gap-2">
         <Button asChild size="sm">
-          <Link to={objectPath(v.Kind, v.ID, version)}>
+          <Link to={objectPath(source.page, v.Kind, v.ID, version)}>
             <ExternalLink className="size-4" />
-            {v.Kind === "node" ? "打开详情与证据链，在那里纠正" : "打开详情，在那里纠正"}
+            {v.Kind === "node" ? "打开详情与证据链" : "打开详情"}
+            {!source.readOnly && "，在那里纠正"}
           </Link>
         </Button>
-        <Button size="sm" variant="outline" onClick={onAsk}>
-          <Bot className="size-4" />
-          问助理关于它
-        </Button>
+        {!source.readOnly && (
+          <Button size="sm" variant="outline" onClick={onAsk}>
+            <Bot className="size-4" />
+            问助理关于它
+          </Button>
+        )}
         {v.Kind === "node" ? (
           <Button size="sm" variant="outline" onClick={() => onFocus(v.ID)}>
             <Crosshair className="size-4" />

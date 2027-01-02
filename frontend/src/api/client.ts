@@ -27,14 +27,15 @@ export class ApiError extends Error {
 /**
  * Calls the API at path, answering its JSON, or throwing an ApiError for an
  * error it answered. A body is sent as JSON, or as it is, a file for one, of
- * the content type given.
+ * the content type given. Aborting signal drops the call.
  */
-export async function request<T>(method: string, path: string, body?: unknown, contentType = "application/json"): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, contentType = "application/json", signal?: AbortSignal): Promise<T> {
   const json = contentType.split(";")[0].trim().toLowerCase() === "application/json"
   const response = await fetch(`/api${path}`, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": contentType },
     body: body === undefined ? undefined : json ? JSON.stringify(body) : (body as BodyInit),
+    signal,
   })
   if (response.status === 204) {
     return undefined as T

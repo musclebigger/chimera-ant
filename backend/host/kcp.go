@@ -89,6 +89,33 @@ func (s *server) panel() (*kcp.Panel, error) {
 	return s.kcp, nil
 }
 
+// panelRead answers a read of the control plane p: whichever knowledge
+// database it is over, the read is the same.
+type panelRead func(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error
+
+// panelReads are the reads of a control plane, by the last segment of their
+// path. None writes.
+var panelReads = map[string]panelRead{
+	"overview":    kcpOverview,
+	"objects":     kcpObjects,
+	"object":      kcpObject,
+	"graph":       kcpGraph,
+	"diff":        kcpDiff,
+	"runs":        kcpRuns,
+	"corrections": kcpCorrections,
+}
+
+// overDefault answers read over the knowledge database this service is given.
+func (s *server) overDefault(read panelRead) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p, err := s.panel()
+		if err != nil {
+			return err
+		}
+		return read(p, w, r)
+	}
+}
+
 // kcpError is err as this service answers it.
 func kcpError(err error) error {
 	switch {
@@ -116,11 +143,7 @@ func version(r *http.Request, name string) (runtime.Version, error) {
 	return runtime.Version(v), nil
 }
 
-func (s *server) kcpOverview(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpOverview(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	o, err := p.Overview(r.Context())
 	if err != nil {
 		return kcpError(err)
@@ -132,11 +155,7 @@ func (s *server) kcpScopes(w http.ResponseWriter, _ *http.Request) error {
 	return writeJSON(w, http.StatusOK, kcp.Scopes())
 }
 
-func (s *server) kcpObjects(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpObjects(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	v, err := version(r, "version")
 	if err != nil {
 		return err
@@ -151,11 +170,7 @@ func (s *server) kcpObjects(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, l)
 }
 
-func (s *server) kcpObject(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpObject(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	v, err := version(r, "version")
 	if err != nil {
 		return err
@@ -187,11 +202,7 @@ func count(r *http.Request, name string) (int, error) {
 	return n, nil
 }
 
-func (s *server) kcpGraph(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpGraph(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	v, err := version(r, "version")
 	if err != nil {
 		return err
@@ -214,16 +225,13 @@ func (s *server) kcpGraph(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, g)
 }
 
-func (s *server) kcpDiff(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
+func kcpDiff(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
+	from, err := version(r, "from")
 	if err != nil {
 		return err
 	}
-	from := runtime.InitialVersion
-	if r.URL.Query().Get("from") != "" {
-		if from, err = version(r, "from"); err != nil {
-			return err
-		}
+	if from == runtime.Latest { // not given
+		from = runtime.InitialVersion
 	}
 	until, err := version(r, "until")
 	if err != nil {
@@ -243,11 +251,7 @@ func (s *server) kcpDiff(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, d)
 }
 
-func (s *server) kcpRuns(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpRuns(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	runs, err := p.Runs(r.Context())
 	if err != nil {
 		return kcpError(err)
@@ -255,11 +259,7 @@ func (s *server) kcpRuns(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, append([]runner.RunRecord{}, runs...))
 }
 
-func (s *server) kcpCorrections(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.panel()
-	if err != nil {
-		return err
-	}
+func kcpCorrections(p *kcp.Panel, w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	records, err := p.Corrections(r.Context(), runtime.CorrectionFilter{Run: q.Get("run"), Status: runtime.CorrectionStatus(q.Get("status"))})
 	if err != nil {

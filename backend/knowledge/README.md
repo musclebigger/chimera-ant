@@ -13,7 +13,7 @@ Knowledge Runtime 域（蓝图对象 9）：语义知识层、知识产出层，
 | [production](production/) | 知识产出层：每个 Worker 的产出位置，只接受验收通过的写入 | 对象 45、29、28 | #3 #5 | #3 已实现 |
 | [runtime](runtime/) | Knowledge Runtime 容器：原子提交与 Diff、变更请求与纠正记录、语义版本、读取、待组织集合、追溯、一层的结果；存储接口，SQLite 实现在 [runtime/sqlite](runtime/sqlite/) | 对象 9 | #3 #7 #10 #11 #13 #14 #18 #53 | #3、#18、#11、#14 已实现（写入口、变更日志、版本、按版本一致读取、读取、追溯、影响识别、存储）；#53 的 `Version`、`Outcome` 已实现，`Runtime` 满足 `runner.Knowledge`；Semantic Agents 的提交格式（`Submission`）和提议已实现 |
 
-存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。`sqlite.Open` 打开（没有就新建）数据库，建表、迁移、收编没记进变更日志的对象；`sqlite.OpenReadOnly` 只读打开一个 `Open` 建好的数据库，什么都不建、不迁移，拒绝一切写入，给只读的工具服务用（比如 Task Agents 问数的 `host knowledge-tools`）。
+存储用 SQLite：[runtime/sqlite](runtime/sqlite/) 实现 `runtime` 的存储接口，用纯 Go 的驱动 modernc.org/sqlite，不需要 cgo。`sqlite.Open` 打开（没有就新建）数据库，建表、迁移、收编没记进变更日志的对象；`sqlite.OpenReadOnly` 只读打开一个 `Open` 建好的数据库，什么都不建、不迁移，拒绝一切写入，给只读的使用者用（比如 Task Agents 问数的 `host knowledge-tools`、host 看 Evaluation 的语义层）；`Made` 说明它的表建好了没有，因为 `Open` 第一次建库时，文件先于表出现。
 
 ## 语义对象与存储（#3）
 

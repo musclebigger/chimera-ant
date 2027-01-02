@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useKcpOverview } from "@/features/kcp/api"
 import { setPerson, usePerson } from "@/features/kcp/person"
+import { useSource } from "@/features/kcp/source"
 import { parseVersion, useVersion } from "@/features/kcp/version"
 import { useWorkspace } from "@/lib/workspace"
 
@@ -15,7 +16,6 @@ import { useWorkspace } from "@/lib/workspace"
 export function KcpLayout() {
   const overview = useKcpOverview()
   const version = useVersion()
-  const location = useLocation()
   const workspace = useWorkspace()
 
   return (
@@ -31,7 +31,7 @@ export function KcpLayout() {
         description="看语义层的每个概念、节点和关系，以及它们来自知识产出层的哪些字段。人在回路中观测，不是审批关口：Agent 的提交直接生效；发现问题时，在这里纠正。"
         actions={
           <>
-            {versioned(location.pathname) && overview.data && <VersionPicker key={version ?? "current"} current={overview.data.Version} />}
+            {overview.data && <VersionPicker key={version ?? "current"} current={overview.data.Version} />}
             <PersonField />
           </>
         }
@@ -42,11 +42,8 @@ export function KcpLayout() {
   )
 }
 
-/** Whether the page at path reads the version chosen: the graph and an object's page. */
-const versioned = (path: string) => path === "/kcp" || path.startsWith("/kcp/objects/")
-
 /** Goes to an earlier version of the page, history, read only; empty is the current one. */
-function VersionPicker({ current }: { current: number }) {
+export function VersionPicker({ current }: { current: number }) {
   const version = useVersion()
   const location = useLocation()
   const navigate = useNavigate()
@@ -78,8 +75,9 @@ function VersionPicker({ current }: { current: number }) {
 }
 
 /** Says the version read is history, read only, and leads back to the latest. */
-function HistoryBanner({ version }: { version: number }) {
+export function HistoryBanner({ version }: { version: number }) {
   const location = useLocation()
+  const { readOnly } = useSource()
   const params = new URLSearchParams(location.search)
   params.delete("version")
   const latest = `${location.pathname}${params.size ? `?${params}` : ""}`
@@ -87,7 +85,7 @@ function HistoryBanner({ version }: { version: number }) {
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
       <span className="flex items-center gap-2">
         <History className="size-4" />
-        正在查看历史版本 v{version}，只读。纠正总是针对当前版本提交，并由 Knowledge Runtime 校验冲突。
+        正在查看历史版本 v{version}，只读。{readOnly ? "这个版本之后的变化不在这里。" : "纠正总是针对当前版本提交，并由 Knowledge Runtime 校验冲突。"}
       </span>
       <Button asChild size="sm" variant="outline">
         <Link to={latest}>回到当前版本</Link>

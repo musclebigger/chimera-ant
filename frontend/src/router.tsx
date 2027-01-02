@@ -8,6 +8,7 @@ import { NewAssemblyPage } from "@/features/assemblies/new-assembly-page"
 import { ComponentsPage } from "@/features/components/components-page"
 import { DeploymentPage } from "@/features/deployments/deployment-page"
 import { DeploymentsPage } from "@/features/deployments/deployments-page"
+import { EvaluationKcpPage } from "@/features/kcp/evaluation-kcp"
 import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
@@ -34,6 +35,14 @@ export const router = createBrowserRouter([
       {
         path: "kcp",
         element: <KcpLayout />,
+        children: [
+          { index: true, element: <GraphPage />, handle: { workspace: true } satisfies RouteHandle },
+          { path: "objects/:kind", element: <ObjectPage /> },
+        ],
+      },
+      {
+        path: "evaluations/:id/kcp",
+        element: <EvaluationKcpPage />,
         children: [
           { index: true, element: <GraphPage />, handle: { workspace: true } satisfies RouteHandle },
           { path: "objects/:kind", element: <ObjectPage /> },

@@ -15,6 +15,7 @@ import {
 } from "@/features/kcp/labels"
 import { ChangeView, ObjectLink, StatusBadge } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
+import { useSource } from "@/features/kcp/source"
 import { revokePath } from "@/features/kcp/version"
 import { formatTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -93,6 +94,7 @@ export function ProposalEntry({ proposal: { Request: r, Changes: changes }, pick
 /** A person's correction, from its formal record; one in effect can be taken back on its object's page. */
 export function CorrectionEntry({ record: c, picked, onPick }: { record: CorrectionRecord; picked: boolean; onPick: () => void }) {
   const person = usePerson()
+  const source = useSource()
   const bad = c.Status === "conflict" || c.Status === "refused" || c.Status === "failed"
   return (
     <Entry
@@ -121,9 +123,9 @@ export function CorrectionEntry({ record: c, picked, onPick }: { record: Correct
       {(c.Changes ?? []).map((ch) => (
         <ChangeView key={ch.ID} change={ch} />
       ))}
-      {c.Status === "effective" && c.Type && person && (
+      {c.Status === "effective" && c.Type && person && !source.readOnly && (
         <Button asChild size="sm" variant="outline">
-          <Link to={revokePath(c.Target.Kind, c.Target.ID, c.ID, c.Type)}>在对象页撤销这次纠正</Link>
+          <Link to={revokePath(source.page, c.Target.Kind, c.Target.ID, c.ID, c.Type)}>在对象页撤销这次纠正</Link>
         </Button>
       )}
     </Entry>
