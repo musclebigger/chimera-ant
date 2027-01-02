@@ -8,6 +8,7 @@ import { NewAssemblyPage } from "@/features/assemblies/new-assembly-page"
 import { ComponentsPage } from "@/features/components/components-page"
 import { DeploymentPage } from "@/features/deployments/deployment-page"
 import { DeploymentsPage } from "@/features/deployments/deployments-page"
+import { EvaluationPage } from "@/features/evaluations/evaluation-page"
 import { GraphPage } from "@/features/kcp/graph-page"
 import { KcpLayout } from "@/features/kcp/kcp-layout"
 import { ObjectPage } from "@/features/kcp/object-page"
@@ -27,6 +28,7 @@ export const router = createBrowserRouter([
       { path: "deployments", element: <DeploymentsPage /> },
       { path: "deployments/:id", element: <DeploymentPage /> },
       { path: "taskboard", element: <TaskBoardPage /> },
+      { path: "evaluations/:id", element: <EvaluationPage /> },
       { path: "components", element: <ComponentsPage /> },
       { path: "components/prompts", element: <PromptsPage /> },
       { path: "components/:module", element: <ComponentsPage /> },

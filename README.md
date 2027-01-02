@@ -33,7 +33,7 @@ chimera-ant/
 │   ├── knowledge/      Knowledge Runtime 域
 │   ├── entry/          外部测试任务域（外部测试任务包、Task Board）
 │   ├── evaluation/     Evaluation 域（判分）
-│   ├── oversight/      人类监控域（Human Behavior Trace、Knowledge Control Plane）
+│   ├── oversight/      人类监控域（Agent 行为追踪、Human Behavior Trace、Knowledge Control Plane）
 │   └── components/     组件管理域
 │       ├── factory/    组装层
 │       ├── collaboration/    以下是互不依赖的基础组件
@@ -59,7 +59,7 @@ Go 后端按蓝图的域分目录：`agents` 是 Agent Runtime 域，`knowledge`
 | [knowledge](backend/knowledge/) | Knowledge Runtime 域：语义知识、知识产出与 Knowledge Runner | 仅标准库 |
 | [entry](backend/entry/) | 外部测试任务域：外部测试任务包（一个 Harbor 任务），带来任务类型、数据源与字段字典、按任务授权的只读查询接口（MCP）、计算配额、任务参数、题目和判分的 verifier；Task Board，登记 Harbor 任务和 dataset，按顺序转交给 Evaluation，记下每道题的状态和分数 | MCP 官方 Go SDK、SQLite 驱动、TOML 解析 |
 | [evaluation](backend/evaluation/) | Evaluation 域：Task Agents 回答之后，用任务自带的 verifier 按 Harbor 的方式在 Docker 里判分 | entry；判分时调用 harbor 命令 |
-| [oversight](backend/oversight/) | 人类监控域：Human Behavior Trace，记录人在两个控制平面上的观察与干预；Knowledge Control Plane，人看语义层、纠正语义的面板 | knowledge、SQLite 驱动 |
+| [oversight](backend/oversight/) | 人类监控域：Agent 行为追踪（Evaluation 过程的只读实时观测和回放）；Human Behavior Trace，记录人在两个控制平面上的观察与干预；Knowledge Control Plane，人看语义层、纠正语义的面板 | knowledge、SQLite 驱动 |
 | [components/factory](backend/components/factory/) | 组装：将各 component 组装成可运行的 Agent Unit | collaboration、harness、permission、prompt、workspace |
 | [components/collaboration](backend/components/collaboration/) | 协作：按协作风格（消息、接力、群聊、总线）逐轮配合；A2A 消息模型 | A2A 官方 Go SDK |
 | [components/harness](backend/components/harness/) | harness 管理：统一接口、适配器、实例注册表 | 仅标准库 |

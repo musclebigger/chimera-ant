@@ -1,6 +1,6 @@
 # oversight
 
-人类监控域（蓝图里的 Agent 行为追踪、Knowledge Control Plane、人类行为记录层）的后端代码。目前有 Agent 行为追踪的后端、人类行为记录层和 Knowledge Control Plane。
+人类监控域（蓝图里的 Agent 行为追踪、Knowledge Control Plane、人类行为记录层）的后端代码。目前有 Agent 行为追踪、人类行为记录层和 Knowledge Control Plane。
 
 ## Agent 行为追踪（#50）
 
@@ -10,7 +10,7 @@
 - **读记录**：`Read` 逐行读，遇到截断、损坏或序号不对的行就停下，保留之前的部分并说明原因；读到 `answer.ended` 才算完整（`Record.Complete`）。旧记录里没有序号的事件按行号补上。
 - **组织**：`Summarize` 按事件自己说的空间、协作、轮次和题组织，说不出空间的单独放，不猜归属。
 
-HTTP 入口在 [host](../host/)（`/api/evaluations/...`）。
+HTTP 入口在 [host](../host/)（`/api/evaluations/...`）；观察页在 [frontend/src/features/evaluations](../../frontend/src/features/evaluations/)，Task Board 仅提供跳转。仍然只读，不把回答结束当作判分终态。
 
 ## Human Behavior Trace（#15）
 
