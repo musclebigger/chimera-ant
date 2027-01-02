@@ -12,6 +12,7 @@ import { Empty, ObjectLink } from "@/features/kcp/parts"
 import { usePerson } from "@/features/kcp/person"
 import { touched } from "@/features/kcp/graph-elements"
 import { CorrectionEntry, ProposalEntry, RunEntry } from "@/features/kcp/records"
+import { recordsUntil, useSource } from "@/features/kcp/source"
 
 /** The side panel's parts: what happens to the layer, and those the page adds before them. */
 export type Activity = "changes" | "corrections" | "runs" | "open"
@@ -29,19 +30,23 @@ const pageSize = 30
  * What happens to the layer, beside the graph: proposals and what came of
  * them (Semantic Diff), people's corrections, Semantic Runs, and what is left
  * open for the Semantic Agents. Picking a record brings forward on the graph
- * what it touched, through highlight.
+ * what it touched, through highlight. Of an Evaluation's layer at a version
+ * chosen, only what there was by then is shown.
  */
 export function ActivityPanel({
   tab,
   onTab,
   onHighlight,
+  version,
   before = [],
 }: {
   tab: string
   onTab: (tab: string) => void
   onHighlight: (keys: string[]) => void
+  version?: number
   before?: Part[]
 }) {
+  const until = recordsUntil(useSource(), version)
   const [picked, setPicked] = useState<string>()
   const [run, setRun] = useState<string>()
   const pick = (id: string, keys: string[]) => {
@@ -70,24 +75,28 @@ export function ActivityPanel({
         </TabsContent>
       ))}
       <TabsContent value="changes" className="min-h-0 overflow-y-auto">
-        <Changes run={run} onRun={setRun} picked={picked} pick={pick} />
+        <Changes until={until} run={run} onRun={setRun} picked={picked} pick={pick} />
       </TabsContent>
       <TabsContent value="corrections" className="min-h-0 overflow-y-auto">
-        <Corrections picked={picked} pick={pick} />
+        {until === undefined ? <Corrections picked={picked} pick={pick} /> : <Unversioned />}
       </TabsContent>
       <TabsContent value="runs" className="min-h-0 overflow-y-auto">
-        <Runs
-          picked={picked}
-          onPick={(id) => {
-            setRun(id)
-            setPicked(undefined)
-            onHighlight([])
-            onTab("changes")
-          }}
-        />
+        {until === undefined ? (
+          <Runs
+            picked={picked}
+            onPick={(id) => {
+              setRun(id)
+              setPicked(undefined)
+              onHighlight([])
+              onTab("changes")
+            }}
+          />
+        ) : (
+          <Unversioned />
+        )}
       </TabsContent>
       <TabsContent value="open" className="min-h-0 overflow-y-auto">
-        <Open picked={picked} pick={pick} />
+        <Open version={until} picked={picked} pick={pick} />
       </TabsContent>
     </Tabs>
   )
@@ -95,20 +104,25 @@ export function ActivityPanel({
 
 type Pick = (id: string, keys: string[]) => void
 
-/** Semantic Diff: the proposals, latest first, of a run if one is chosen, with what came of them. */
-function Changes({ run, onRun, picked, pick }: { run?: string; onRun: (run?: string) => void; picked?: string; pick: Pick }) {
+/** Stands for records kept as they are now, not as of a version: shown beside an earlier one, they would pass for its. */
+function Unversioned() {
+  return <Empty>这些记录不分语义版本，只在当前版本旁显示，以免把后来的混进来。</Empty>
+}
+
+/** Semantic Diff: the proposals, latest first, up to a version and of a run if given, with what came of them. */
+function Changes({ until, run, onRun, picked, pick }: { until?: number; run?: string; onRun: (run?: string) => void; picked?: string; pick: Pick }) {
   const runs = useKcpRuns()
   const [status, setStatus] = useState<string>()
   const [limit, setLimit] = useState(pageSize)
-  const diff = useKcpDiff({ run, status, limit })
+  const diff = useKcpDiff({ run: until === undefined ? run : undefined, status, until, limit })
   const all = (diff.data?.Proposals ?? []).flatMap((p) => touched(p.Changes))
   return (
     <div className="space-y-2">
       <div className="flex gap-2">
-        <Choose label="Run" value={run} options={(runs.data ?? []).map((r) => [r.ID, r.ID])} onChange={onRun} />
+        {until === undefined && <Choose label="Run" value={run} options={(runs.data ?? []).map((r) => [r.ID, r.ID])} onChange={onRun} />}
         <Choose label="结果" value={status} options={Object.entries(statusLabels)} onChange={setStatus} />
       </div>
-      {run && all.length > 0 && (
+      {until === undefined && run && all.length > 0 && (
         <Button size="sm" variant={picked === run ? "default" : "outline"} className="w-full" onClick={() => pick(run, all)}>
           在图上标出这次运行改过的对象
         </Button>
@@ -129,8 +143,9 @@ function Changes({ run, onRun, picked, pick }: { run?: string; onRun: (run?: str
 
 function Corrections({ picked, pick }: { picked?: string; pick: Pick }) {
   const corrections = useKcpCorrections()
+  const { readOnly } = useSource()
   if (corrections.isError) return <Empty>读不出纠正记录：{corrections.error.message}</Empty>
-  if (corrections.data?.length === 0) return <Empty>还没有人工纠正。在图上选中对象，从它的页面纠正。</Empty>
+  if (corrections.data?.length === 0) return <Empty>还没有人工纠正。{!readOnly && "在图上选中对象，从它的页面纠正。"}</Empty>
   return (
     <div className="space-y-2">
       {corrections.data?.toReversed().map((c) => (
@@ -161,15 +176,17 @@ function Runs({ picked, onPick }: { picked?: string; onPick: (id: string) => voi
 
 /**
  * What is left open: items the indexes leave, objects to verify again, and
- * people's rules. All of it is the Semantic Agents' to handle beside the
- * main line; nothing here waits for a person. A rule is set here.
+ * people's rules, at a version or as they are now. All of it is the Semantic
+ * Agents' to handle beside the main line; nothing here waits for a person. A
+ * rule is set here.
  */
-function Open({ picked, pick }: { picked?: string; pick: Pick }) {
+function Open({ version, picked, pick }: { version?: number; picked?: string; pick: Pick }) {
   const person = usePerson()
+  const { readOnly } = useSource()
   const overview = useKcpOverview()
-  const unresolved = useKcpObjects({ kind: "unresolved" })
-  const rechecks = useKcpObjects({ kind: "recheck" })
-  const rules = useKcpObjects({ kind: "rule" })
+  const unresolved = useKcpObjects({ kind: "unresolved", version })
+  const rechecks = useKcpObjects({ kind: "recheck", version })
+  const rules = useKcpObjects({ kind: "rule", version })
   const [settingRule, setSettingRule] = useState(false)
   const open = (unresolved.data?.Items ?? []).filter((it) => it.State === "open")
   const verify = (rechecks.data?.Items ?? []).filter((it) => it.State === "open")
@@ -181,7 +198,7 @@ function Open({ picked, pick }: { picked?: string; pick: Pick }) {
           const r = it.Object as unknown as Recheck
           return (
             <Line key={it.ID} picked={picked === it.ID} onPick={() => pick(it.ID, [`${r.Kind}:${r.Object}`])}>
-              <ObjectLink kind={r.Kind} id={r.Object} /> <span className="text-xs text-muted-foreground">{(r.Causes ?? []).join("；")}</span>
+              <ObjectLink kind={r.Kind} id={r.Object} version={version} /> <span className="text-xs text-muted-foreground">{(r.Causes ?? []).join("；")}</span>
             </Line>
           )
         })}
@@ -191,7 +208,7 @@ function Open({ picked, pick }: { picked?: string; pick: Pick }) {
           const u = it.Object as unknown as Unresolved
           return (
             <Line key={it.ID} picked={picked === it.ID} onPick={() => pick(it.ID, (u.Subjects ?? []).map((s) => `${s.Kind}:${s.ID}`))}>
-              <ObjectLink kind="unresolved" id={u.ID} /> <span>{u.Note}</span>
+              <ObjectLink kind="unresolved" id={u.ID} version={version} /> <span>{u.Note}</span>
             </Line>
           )
         })}
@@ -203,20 +220,22 @@ function Open({ picked, pick }: { picked?: string; pick: Pick }) {
             picked={picked === it.ID}
             onPick={() => pick(it.ID, (((it.Object as { Apart?: string[] }).Apart ?? []) as string[]).map((n) => `node:${n}`))}
           >
-            <ObjectLink kind="rule" id={it.ID} /> <span>{it.Label}</span>{" "}
+            <ObjectLink kind="rule" id={it.ID} version={version} /> <span>{it.Label}</span>{" "}
             <span className="text-xs text-muted-foreground">{stateLabel(it.State)}</span>
           </Line>
         ))}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!person || !overview.data}
-          title={!person ? "先在右上角填上你的名字" : undefined}
-          onClick={() => setSettingRule(true)}
-        >
-          <Plus className="size-4" />
-          设立规则
-        </Button>
+        {!readOnly && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!person || !overview.data}
+            title={!person ? "先在右上角填上你的名字" : undefined}
+            onClick={() => setSettingRule(true)}
+          >
+            <Plus className="size-4" />
+            设立规则
+          </Button>
+        )}
         {settingRule && overview.data && <CorrectionDialog base={overview.data.Version} onClose={() => setSettingRule(false)} />}
       </Section>
     </div>

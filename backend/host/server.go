@@ -180,14 +180,12 @@ func (s *server) routes() http.Handler {
 	handle("GET /api/trace/events", s.listEvents)
 	handle("GET /api/trace/health", s.traceHealth)
 
-	handle("GET /api/kcp/overview", s.kcpOverview)
+	for name, read := range panelReads {
+		handle("GET /api/kcp/"+name, s.overDefault(read))
+		handle("GET /api/evaluations/{id}/kcp/"+name, s.overEvaluation(read))
+	}
+	handle("GET /api/evaluations/{id}/kcp", s.getEvaluationLayer)
 	handle("GET /api/kcp/scopes", s.kcpScopes)
-	handle("GET /api/kcp/objects", s.kcpObjects)
-	handle("GET /api/kcp/object", s.kcpObject)
-	handle("GET /api/kcp/graph", s.kcpGraph)
-	handle("GET /api/kcp/diff", s.kcpDiff)
-	handle("GET /api/kcp/runs", s.kcpRuns)
-	handle("GET /api/kcp/corrections", s.kcpCorrections)
 	handle("POST /api/kcp/corrections", s.kcpCorrect)
 	handle("GET /api/kcp/contracts", s.kcpContracts)
 

@@ -2,6 +2,7 @@
 
 从 Task Board 的已转交任务点击「查看过程」，进入 `/evaluations/:id`。页面归人类监控域，与 KCP 并列；只读观察，不承担任务转交、运行管理、判分、纠正或探针写入。
 
+- 「查看语义产出」进入这次 Evaluation 的只读语义面板 `/evaluations/:id/kcp`（#64，在 [features/kcp](../kcp/)），那边的「查看过程」回到这里；面板还在加载、还没有语义版本、读不出来或拒绝这个 ID 时也能回来。
 - 概况 GET `/api/evaluations/{id}` 的状态由 Task Board 提供。记录状态、SSE 连接状态、轮次和任务事实各自展示；概况每 3 秒读取，直到看板到达判分/未判分/失败终态，且记录流已经结束或停止；读取失败时保留最后一次的值，继续读取，恢复后清除错误。
 - 实时事件由 `watch.ts` 管理。初次从头读，续接用最后连续接收的序号 `?after=`，不清空已经确认的事件；重复丢弃，显式其他 Evaluation 的事件拒收。损坏、不可读、缺失和网络问题不冒充完整；换 Evaluation 或离开时关闭连接、取消概况请求并防止迟到回调。
   - 网络中断：不限次数重连，间隔从 0.5 秒退避到最多 8 秒；概况从失败中恢复时立即重连，即使流看似仍然打开：代理后面的 host 断开时，浏览器收不到错误。概况没有失败过，但连续两次说还有事件或记录已写完，而流什么都没送来，也重连。断线期间的事件、记录结尾和看板终态在恢复后补齐。
@@ -25,6 +26,9 @@ FUWALLS_BROWSER=1 go test -run '^TestE2EObservationBrowserOutage$' -v -timeout 4
 
 # 脚本化 Answerer，代理后面的 host 断开连接、再停掉重启，页面收不到错误也要自动补齐
 FUWALLS_BROWSER=1 go test -run '^TestE2EObservationBrowserHostRestart$' -v -timeout 4m .
+
+# 脚本化 Answerer 和合成的语义层，观察页与语义面板往返：加载中、等待构建、读不出来、暂时断开、构建后、指定版本、未登记的 ID
+FUWALLS_BROWSER=1 go test -run '^TestE2EObservationBrowserSemanticLayer$' -v -timeout 4m .
 
 # 真模型：Task Board 实际上传 DABstep 第 5 题、运行三空间、Harbor 判分
 FUWALLS_BROWSER=1 FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluatesBrowser$' -v -timeout 155m .

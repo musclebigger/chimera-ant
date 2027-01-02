@@ -937,6 +937,39 @@ func TestARequestsChangesAreFoundByIndex(t *testing.T) {
 	}
 }
 
+// TestADatabaseIsMadeOnceItHasItsTables: a file there before Open made its
+// tables in it is not taken for a database made, and reading it makes none.
+func TestADatabaseIsMadeOnceItHasItsTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	made := func() bool {
+		t.Helper()
+		s, err := OpenReadOnly(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		made, err := s.Made(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	if made() || made() {
+		t.Error("an empty file is taken for a database made")
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !made() {
+		t.Error("a database Open made is not taken for one")
+	}
+}
+
 // TestADatabaseOpenedToReadChangesNothing: a database opened read-only is
 // read as Open left it, and refuses every write; one Open never made is not
 // opened at all.

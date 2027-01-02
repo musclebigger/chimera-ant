@@ -1,11 +1,14 @@
-// Knowledge Control Plane's API (backend/host /api/kcp, over oversight/kcp).
+// Knowledge Control Plane's API (backend/host /api/kcp, over oversight/kcp),
+// whose reads are also those of an Evaluation's layer, under its own path.
 // Its answers carry Knowledge Runtime's objects as Knowledge Runtime keeps
 // them, so field names follow Go's: ID, Kind, State... A list Go leaves empty
 // may come as null.
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { queryOptions, useQuery } from "@tanstack/react-query"
 
-import { request } from "@/api/client"
+import { ApiError, request } from "@/api/client"
+import { type KcpSource, recordsUntil, useSource } from "@/features/kcp/source"
+import type { State as TaskState } from "@/features/taskboard/board"
 
 export type Kind =
   | "domain"
@@ -383,6 +386,26 @@ export interface Question {
   }
 }
 
+/**
+ * Whose semantic layer is looked at from an Evaluation, and how it stands. Its
+ * submission's tasks share it, so version, where it is now, is not what the
+ * Evaluation's own task led to.
+ */
+export interface Layer {
+  evaluation: string
+  submission: string
+  submission_name: string
+  task: string
+  state: TaskState
+  /** Whether a task of the submission is not over: the layer may move on. */
+  going: boolean
+  layer: "none" | "empty" | "ready" | "unreadable"
+  problem?: string
+  version: number
+  /** The version the Evaluation's answer was decided on, 0 for an empty layer; null if no record says. */
+  answer_read: number | null
+}
+
 export interface ObjectsQuery {
   kind: Kind
   version?: number
@@ -413,18 +436,10 @@ function query(params: Record<string, string | number | undefined>): string {
   return text ? `?${text}` : ""
 }
 
+/** Reads at path of the API, until signal says it is no longer wanted. */
+const read = <T>(path: string, signal: AbortSignal) => request<T>("GET", path, undefined, undefined, signal)
 
 export const kcpApi = {
-  overview: () => request<Overview>("GET", "/kcp/overview"),
-  scopes: () => request<Record<Kind, Scope[]>>("GET", "/kcp/scopes"),
-  objects: ({ kind, version, domain, index, concept, q }: ObjectsQuery) =>
-    request<Listing>("GET", `/kcp/objects${query({ kind, version, domain, index, concept, q })}`),
-  // The ID goes in the query, where any string comes back exactly.
-  object: (kind: Kind, id: string, version?: number) => request<Detail>("GET", `/kcp/object${query({ kind, id, version })}`),
-  diff: (q: DiffQuery) => request<Diff>("GET", `/kcp/diff${query({ ...q })}`),
-  graph: (q: GraphQuery) => request<Graph>("GET", `/kcp/graph${query({ ...q })}`),
-  runs: () => request<RunRecord[]>("GET", "/kcp/runs"),
-  corrections: () => request<CorrectionRecord[]>("GET", "/kcp/corrections"),
   contracts: () => request<Record<string, Contract>>("GET", "/kcp/contracts"),
   correct: (c: Correction) => request<Receipt>("POST", "/kcp/corrections", c),
   record: (e: TraceEvent) => request<void>("POST", "/trace/events", e),
@@ -443,46 +458,98 @@ export const kcpApi = {
 const live = 5000
 const every = (version: number | undefined) => (version === undefined ? live : false)
 
-export const useKcpOverview = () =>
-  useQuery({ queryKey: ["kcp", "overview"], queryFn: kcpApi.overview, refetchInterval: live })
-export const useKcpScopes = () =>
-  useQuery({ queryKey: ["kcp", "scopes"], queryFn: kcpApi.scopes, staleTime: Infinity })
+/**
+ * What was read last, shown while what is asked now is read: of the same
+ * source only, one layer never shown as another; and beside a version chosen
+ * of an Evaluation's layer, nothing read later than it, unless bound by it too.
+ */
+const previousOf =
+  <T extends { Version: number }>(source: KcpSource, version: number | undefined) =>
+  (previous: T | undefined, query: { queryKey: readonly unknown[] } | undefined): T | undefined => {
+    if (!previous || query?.queryKey[1] !== source.key) return undefined
+    const until = recordsUntil(source, version)
+    if (until === undefined || previous.Version <= until) return previous
+    const last = query.queryKey[3] as ObjectsQuery & DiffQuery
+    return (last.version ?? last.until) === until ? previous : undefined
+  }
+
+/** What is read of a source: each under the source's key, and dropped when no longer looked at. */
+export const kcpReads = {
+  /**
+   * How an Evaluation's layer stands: only an Evaluation's source has it. Read
+   * again while it may move on, or could not be read; not once the service
+   * says there is no such Evaluation.
+   */
+  layer: (s: KcpSource) =>
+    queryOptions({
+      queryKey: ["kcp", s.key, "layer"],
+      queryFn: ({ signal }) => read<Layer>(s.api, signal),
+      refetchInterval: ({ state: { data, error } }) => {
+        if (error) return error instanceof ApiError && error.status === 404 ? false : live
+        return data?.going === false && data.layer !== "unreadable" ? false : live
+      },
+    }),
+  overview: (s: KcpSource) =>
+    queryOptions({
+      queryKey: ["kcp", s.key, "overview"],
+      queryFn: ({ signal }) => read<Overview>(`${s.api}/overview`, signal),
+      refetchInterval: live,
+    }),
+  objects: (s: KcpSource, q: ObjectsQuery) =>
+    queryOptions<Listing>({
+      queryKey: ["kcp", s.key, "objects", q],
+      queryFn: ({ signal }) => read<Listing>(`${s.api}/objects${query({ ...q })}`, signal),
+      refetchInterval: every(q.version),
+      placeholderData: previousOf(s, q.version),
+    }),
+  // The ID goes in the query, where any string comes back exactly.
+  object: (s: KcpSource, kind: Kind, id: string, version?: number) =>
+    queryOptions({
+      queryKey: ["kcp", s.key, "object", kind, id, version],
+      queryFn: ({ signal }) => read<Detail>(`${s.api}/object${query({ kind, id, version })}`, signal),
+      refetchInterval: every(version),
+    }),
+  // Proposals keep coming at a version without moving it on (refused ones,
+  // ones that changed nothing), so a diff is read again whatever it is bounded by.
+  diff: (s: KcpSource, q: DiffQuery) =>
+    queryOptions<Diff>({
+      queryKey: ["kcp", s.key, "diff", q],
+      queryFn: ({ signal }) => read<Diff>(`${s.api}/diff${query({ ...q })}`, signal),
+      refetchInterval: live,
+      placeholderData: previousOf(s, q.until),
+    }),
+  graph: (s: KcpSource, q: GraphQuery) =>
+    queryOptions<Graph>({
+      queryKey: ["kcp", s.key, "graph", q],
+      queryFn: ({ signal }) => read<Graph>(`${s.api}/graph${query({ ...q })}`, signal),
+      refetchInterval: every(q.version),
+      placeholderData: previousOf(s, q.version),
+    }),
+  runs: (s: KcpSource) =>
+    queryOptions({
+      queryKey: ["kcp", s.key, "runs"],
+      queryFn: ({ signal }) => read<RunRecord[]>(`${s.api}/runs`, signal),
+      refetchInterval: live,
+    }),
+  corrections: (s: KcpSource) =>
+    queryOptions({
+      queryKey: ["kcp", s.key, "corrections"],
+      queryFn: ({ signal }) => read<CorrectionRecord[]>(`${s.api}/corrections`, signal),
+      refetchInterval: live,
+    }),
+}
+
+export const useKcpOverview = () => useQuery(kcpReads.overview(useSource()))
+export const useKcpObjects = (q: ObjectsQuery, enabled = true) => useQuery({ ...kcpReads.objects(useSource(), q), enabled })
+export const useKcpObject = (kind: Kind, id: string, version?: number) => useQuery(kcpReads.object(useSource(), kind, id, version))
+export const useKcpDiff = (q: DiffQuery) => useQuery(kcpReads.diff(useSource(), q))
+export const useKcpGraph = (q: GraphQuery, enabled = true) => useQuery({ ...kcpReads.graph(useSource(), q), enabled })
+export const useKcpRuns = () => useQuery(kcpReads.runs(useSource()))
+export const useKcpCorrections = () => useQuery(kcpReads.corrections(useSource()))
+
+// The contracts and the assistant are the service's own layer's alone.
 export const useKcpContracts = () =>
   useQuery({ queryKey: ["kcp", "contracts"], queryFn: kcpApi.contracts, staleTime: Infinity })
-export const useKcpObjects = (q: ObjectsQuery, enabled = true) =>
-  useQuery({
-    queryKey: ["kcp", "objects", q],
-    queryFn: () => kcpApi.objects(q),
-    refetchInterval: every(q.version),
-    placeholderData: keepPreviousData,
-    enabled,
-  })
-export const useKcpObject = (kind: Kind, id: string, version?: number) =>
-  useQuery({
-    queryKey: ["kcp", "object", kind, id, version],
-    queryFn: () => kcpApi.object(kind, id, version),
-    refetchInterval: every(version),
-  })
-// Proposals keep coming at a version without moving it on (refused ones,
-// ones that changed nothing), so a diff is read again whatever it is bounded by.
-export const useKcpDiff = (q: DiffQuery) =>
-  useQuery({
-    queryKey: ["kcp", "diff", q],
-    queryFn: () => kcpApi.diff(q),
-    refetchInterval: live,
-    placeholderData: keepPreviousData,
-  })
-export const useKcpGraph = (q: GraphQuery, enabled = true) =>
-  useQuery({
-    queryKey: ["kcp", "graph", q],
-    queryFn: () => kcpApi.graph(q),
-    refetchInterval: every(q.version),
-    placeholderData: keepPreviousData,
-    enabled,
-  })
 export const useKcpAssistant = () => useQuery({ queryKey: ["kcp", "assistant"], queryFn: kcpApi.assistant, staleTime: 30_000 })
 export const useConversations = (person: string) =>
   useQuery({ queryKey: ["kcp", "assistant", "conversations", person], queryFn: () => kcpApi.conversations(person), enabled: !!person })
-export const useKcpRuns = () => useQuery({ queryKey: ["kcp", "runs"], queryFn: kcpApi.runs, refetchInterval: live })
-export const useKcpCorrections = () =>
-  useQuery({ queryKey: ["kcp", "corrections"], queryFn: kcpApi.corrections, refetchInterval: live })

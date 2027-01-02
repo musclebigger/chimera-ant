@@ -88,6 +88,14 @@ func OpenReadOnly(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// Made reports whether the database has its tables. One OpenReadOnly opens
+// while Open first makes it is there before they are.
+func (s *Store) Made(ctx context.Context) (bool, error) {
+	var tables int
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'change_requests'").Scan(&tables)
+	return tables > 0, err
+}
+
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 

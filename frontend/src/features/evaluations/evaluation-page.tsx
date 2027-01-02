@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router"
 import { a2aEventKind } from "@/api/types"
 import { PageHeader } from "@/components/page-header"
 import { Badge } from "@/components/ui/badge"
+import { evaluationSource } from "@/features/kcp/source"
 import { conversation } from "@/features/runs/conversation"
 import { stateLabel } from "@/features/runs/run-states"
 import { parseToolCall, parseToolResult, toolEventKind, toolResultEventKind, toolSummary } from "@/features/runs/tool-events"
@@ -208,7 +209,10 @@ export function EvaluationPage() {
   return (
     <>
       <PageHeader title="Agent 行为追踪" description="按 Evaluation 查看三个空间的真实运行记录。回答结束不代表判分结束。"
-        actions={<Link className="text-sm underline underline-offset-4" to="/taskboard">返回 Task Board</Link>} />
+        actions={<>
+          <Link className="text-sm underline underline-offset-4" to={evaluationSource(id).page}>查看语义产出</Link>
+          <Link className="text-sm underline underline-offset-4" to="/taskboard">返回 Task Board</Link>
+        </>} />
       <div className="mb-4 space-y-3 rounded-lg border bg-card p-4">
         <div>
           <h2 className="break-all text-lg font-semibold">{overview?.task ?? id}</h2>

@@ -178,6 +178,8 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 | POST | `/api/trace/events` | 记录一个人类行为事件，立即返回 202，见下文"人类行为记录" |
 | GET | `/api/trace/events` | 记下的事件，可按 `actor`、`run`、`plane`、`kind`、`target`、`result` 筛选 |
 | GET | `/api/trace/health` | 记录情况：已保存、重复、丢弃、失败的数目和最近的丢失 |
+| GET | `/api/evaluations/{id}/kcp` | 一次 Evaluation 的语义层是谁的、到了哪一步，见下文"Evaluation 的语义面板" |
+| GET | `/api/evaluations/{id}/kcp/...` | 只读地看这个语义层：`overview`、`objects`、`object`、`graph`、`diff`、`runs`、`corrections`，参数和返回同下面 `/api/kcp` 的同名接口 |
 | GET | `/api/kcp/overview` | 语义层现在的样子：语义版本与本体版本、各类对象按状态计数、语义域、开着的未解决项和待复核数、待组织的量、运行与纠正按状态计数 |
 | GET | `/api/kcp/scopes` | 每类对象能按哪些范围筛选：`domain`、`index`、`concept` |
 | GET | `/api/kcp/objects?kind=` | 某类对象，可按 `version`、`domain`、`index`（连同下级索引）、`concept`、`q`（ID 或内容里的词）筛选；范围对这类对象不适用时返回 400 |
@@ -302,7 +304,7 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 | 403 | 纠正或提交来自别的来源 |
 | 413 | 向 Task Board 交的 zip 超过 256 MiB |
 | 415 | 纠正不是 JSON，提交不是 zip |
-| 503 | 依赖的存储打不开：人类行为记录、语义面板、助理、Task Board 各自写明原因 |
+| 503 | 依赖的存储打不开：人类行为记录、语义面板、助理、Task Board 各自写明原因；读 Evaluation 的语义层超过 4 秒 |
 | 409 | 修改或重复发布已发布的组装；删除有测试运行正在进行的组装；取消已结束的测试运行；删除还在运行的测试运行；纠正用了另一个纠正的幂等键；助理还在答上一个问题 |
 | 422 | 组装没有就绪，另外返回 `"problems": [...]` 列出全部问题 |
 
@@ -338,6 +340,16 @@ Task Board（#42）是人交外部测试任务、看每道题状态和分数的�
 
 前端从 Task Board 的「查看过程」进入独立的 [Evaluation 观察页](../../frontend/src/features/evaluations/)，按来源展示三个空间、协作、轮次与任务事实；用最后连续接收的序号续接，在记录流结束后仍读取看板状态直到判分终态。该页只读，纠正与权限隔离不在 #50 PR B。
 
+### Evaluation 的语义面板
+
+`/api/evaluations/{id}/kcp`（#64）让人看一次 Evaluation 的语义层，边跑边看、跑完再看都行，不用换启动参数或重启；界面是前端的 `/evaluations/<Evaluation ID>/kcp`，从观察页的「查看语义产出」进入，用「查看过程」回去。`/api/kcp` 照旧只看 `-knowledge` 指定的库（默认 `knowledge.db`），两边互不相通。
+
+- **库由看板的登记定位**：`{id}` 必须是看板某道题的 Evaluation ID，它属于哪份提交、库在哪里都由看板的记录决定，请求里不带路径；没登记的 ID 一律 404。这只是定位，不是用户鉴权：能访问这个服务的人都能看。
+- **只读，什么都不建**：每次请求用 `sqlite.OpenReadOnly` 打开、读完就关，不建库、不迁移。不接受纠正，没有助理。
+- **没有就说没有**，不拿别的库顶替。`layer` 是 `none`（库还没建立）、`empty`（库建好了，还没有语义版本）、`ready`、`unreadable`（读不出来，`problem` 写明原因；服务在提交中途崩溃留下的库要先由写入方打开一次、完成回滚才能读，这里不替它改）；库还没建立时，各个读取接口返回 404。`going` 说明这份提交还有题没结束，语义层还可能变。
+- **两个版本分开说**：`version` 是这份提交的语义层现在的版本，同一提交的其他题也会推进它，不能当作这道题的产出；`answer_read` 是这道题作出回答时读的版本，取自它的 `result.json`，0 表示那时语义层还是空的，`null` 表示没有记录可查（还没回答、没答出来或结果缺失）。哪些变化出自哪道题，这里不推断。
+- **不挡 Evaluation 写入**：读的时候提交要等它读完，提交最多等 5 秒，所以一次请求最多读 4 秒，超时返回 503。
+
 ## 测试
 
 ```sh
@@ -349,7 +361,7 @@ FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates$' -v -timeout 150
                             # 读取 backend/.env 的 CC_* 和 CODEX_*，需要 Docker；服务的数据留在 .runs/<测试>/<时间>/
 ```
 
-观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、脚本化断网恢复、脚本化 host 重启、真模型浏览器验收各一条命令。
+观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、脚本化断网恢复、脚本化 host 重启、脚本化的观察页与语义面板往返、真模型浏览器验收各一条命令。
 
 组装编辑器的 Edge 浏览器回归（先在 `frontend` 下 `npm run build`，不调用模型）：从零排出带两种空间实例、五类任务的 Semantic Agents 组装，保存、重开、发布、复制后经 API 读回比对，用 Evaluation 的启动检查验证合约定和缺话题两种情况；不合法的组装发布不了；普通组装照常编辑、脚本化测试运行和发布。
 
