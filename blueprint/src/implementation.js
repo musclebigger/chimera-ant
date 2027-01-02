@@ -255,8 +255,8 @@ const objectProgress = {
       ['运行事件记录（events.jsonl）', 'done', 'backend/host/runs.go'],
       ['实时推送（SSE），任何时候订阅都能回放全过程', 'done', 'backend/host/runs.go'],
       ['事件内容：轮次状态、模型文字、工具调用与结果、A2A 消息', 'done', ''],
-      ['查看界面', 'done', '#50 PR B：独立 Evaluation 观察页、Task Board 跳转、实时与历史记录；真模型 Edge 浏览器验收通过，352 条事件一致。'],
-      ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'done', '#50 PR B：DABstep 第 5 题经真实 Task Board、三个空间同时在页面可见，22 条后断线续接、完整回放 352 条，Harbor 判 1 分。'],
+      ['查看界面', 'done', '#50 PR B：独立 Evaluation 观察页、Task Board 跳转、实时与历史记录；真模型 Edge 浏览器验收在产品源码 aa84f44 上通过，352 条事件的序号、种类和身份一致；其后的改动只有脚本化回归和对这次运行记录的回放，没有再跑真模型。'],
+      ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'done', '#50 PR B：DABstep 第 5 题经真实 Task Board、三个空间同时在页面可见，22 条后断线续接、完整回放 352 条，Harbor 判 1 分（真模型，产品源码 aa84f44）。'],
       ['统一事件契约：Evaluation、空间、协作、轮次、Agent 实例、序号、种类、时间、内容；来源说不出的字段留空，不猜', 'done', '#50 PR A，backend/oversight/agenttrace；协作 ID 由 runner 给，空间和 Evaluation 由 host 给，序号由日志写入层按写入顺序给'],
       ['Task Agents 的业务事实（决定、首次构建、派发、汇报、退回再做、验收、放弃、失败）单独上报，不混进协作的 A2A 消息，每条带出自哪次协作', 'done', '#50 PR A，taskagents.Evaluation.Facts；Worker 的协作由 workers 在 Report.Collaboration 里给出；真模型跑通：backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-165808（派发、汇报、退回、再汇报、验收、首次构建、第 2 轮回答，每条都带出自哪次协作）'],
       ['断线按序号续接不重不漏，结束后从文件完整回放；记录被截断、损坏、缺失或没写全时如实标明不完整，不声称完整', 'done', '#50 PR A'],
@@ -438,7 +438,8 @@ const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一�
 const pr50Run = '2026-12-27 #50 PR A 真模型功能测试：DABstep 第 5 题经 Task Board 转交、作答（NL，判 1 分），运行中订阅记录、第 20 条后断开再续接，backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-161203'
 const pr50Tests = '2026-12-27 #50 PR A 经 host API 的脚本化回归（backend/host/evaluations_test.go）'
 const pr50BTests = '2026-12-27 #50 PR B 脚本化浏览器与 host 回归（backend/host/observation_browser_test.go、observation_regression_test.go）'
-const pr50BRun = '2026-12-27 #50 PR B 真模型 Edge 浏览器功能测试：backend/host/.runs/TestE2ETaskBoardEvaluatesBrowser/20261227-203336（352 条，DABstep 第 5 题判 1 分）'
+const pr50BOutage = '#50 PR B 评审后的脚本化回归：frontend/src/features/evaluations/watch.test.ts（假时钟）、backend/host/observation_browser_test.go 的 TestE2EObservationBrowserOutage（真实浏览器断网超过 30 秒，不调用模型）'
+const pr50BRun = '2026-12-27 #50 PR B 真模型 Edge 浏览器功能测试：backend/host/.runs/TestE2ETaskBoardEvaluatesBrowser/20261227-203336（352 条，DABstep 第 5 题判 1 分，产品源码 aa84f44）'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
 const entryRun = '2026-12-26 #53 PR 2 功能测试：Semantic Agents 按 Runtime 的操作编码交变更请求，经语义空间里 Knowledge Runtime 的入口实例提交，backend/testbed/.runs/TestE2EKnowledgeRunner/20261226-003721'
@@ -517,9 +518,10 @@ export const sediment = {
       ['看板把题记为「进行中」时，Answerer 可能还没建好这次 Evaluation 的记录（先建目录、打开知识库）。观察者这时订阅不能当成「没有记录」直接报错，要在看板说 Evaluation 没结束期间等记录出现；看板说已结束仍没有记录，才是这次回答没有留下记录。', pr50Tests],
       ['真模型跑下来，一道题会牵出好几次协作：Worker 每次交回（含退回再做）是一次新协作，Task Agents 每次复核又是一次。协作 ID 虽然按规律拼成（如 worker-2-<题>-r1-1），但观测不能靠拆字符串把它们和题对上；要由来源在业务事实里直接说出自哪次协作：Worker 运行组在汇报里给出，复核结论由 Task Agents 给出。另外首次构建在 Semantic Agents 里只是一次协作，却占了整份记录的一半以上（768 条里约 410 条），观察页要能在这一次协作里按轮次和成员展开。', pr50Run],
       ['Answerer 返回后 Harbor 还在判分，判分也可能失败：记录写完只说明回答过程结束了，Evaluation 的状态必须读看板。记录本身是否完整，要看它是否读到了回答结束的那条事件，而不是看文件是否存在：写盘失败后日志只留前缀，服务中断留下的记录没有结尾，旧记录没有结尾也不能当成完整。', pr50Tests],
-      ['SSE 结束只说明答题记录结束。前端独立轮询 Task Board 的终态；脚本化浏览器人为卡住 verifier，分别释放成功和失败，已确认在两条路径中 UI 都先显示「已回答，判分中」与「记录完整」。EventSource 的 error 不提供 HTTP 状态，用概况区分记录缺损/未建立和连接中断，从最后连续的序号续接并有限退避。', pr50BTests],
+      ['SSE 结束只说明答题记录结束。前端独立轮询 Task Board 的终态；脚本化浏览器人为卡住 verifier，分别释放成功和失败，已确认在两条路径中 UI 都先显示「已回答，判分中」与「记录完整」。EventSource 的 error 不提供 HTTP 状态，用概况区分记录缺损/未建立和连接中断，从最后连续的序号续接。', pr50BTests],
+      ['断网和记录损坏要分开重试。原来两者共用 5 次上限，断网超过 15.5 秒，或没有新事件的安静期里断开几次，页面就永久停流。现在网络中断不限次数，从 0.5 秒退避到最多 8 秒；概况读取恢复时立即从最后连续的序号续接。序号缺口、条数不符、格式错误最多重试 5 次，之后明确报错；损坏的记录每次都能连上，所以计数只在收到新事件时清零，连接成功不算。EventSource 异常关闭时另用一次请求读出 HTTP 状态：400、404 停止，代理或服务暂时出错（5xx）继续重连。', pr50BOutage],
       ['同名实例和跨空间协作不能按名称合并。并发 Answerer 以合法登记的独立 Evaluation ID 写入，并发订阅和结束互不影响；超过 1 MiB 的记录在无人读取的慢订阅存在时仍可完成写盘和另一订阅，断开后连续读取 100 次全部一致。旧偶发卡顿未重现，不把压力回归当成已查明根因。', pr50BTests],
-      ['观察页不能以概况轮询的记数作为实时接收的总数：真模型 Edge 观测中，SSE 已收到 140 条而上次概况仅有 129 条。应分别标记连续接收数量和记录快照，不用会因轮询延迟而倒挂的进度比例。浏览器第 22 条断线后直接按 after=22 续接，真实记录 352 条（Task Agents 166、Worker 44、Semantic Agents 140、答题首尾 2），刷新逐条核对身份和内容；本次任务第一次复核就通过，未自然退回，退回要由脚本化验收覆盖，不能宣称真模型已覆盖。', pr50BRun],
+      ['观察页不能以概况轮询的记数作为实时接收的总数：真模型 Edge 观测中，SSE 已收到 140 条而上次概况仅有 129 条。应分别标记连续接收数量和记录快照，不用会因轮询延迟而倒挂的进度比例。浏览器第 22 条断线后直接按 after=22 续接，真实记录 352 条（Task Agents 166、Worker 44、Semantic Agents 140、答题首尾 2），刷新后逐条核对序号、种类和身份；内容没有逐条核对，只在刷新前按种类各抽查一条（模型文字、工具调用、工具结果、A2A 消息、验收）；本次任务第一次复核就通过，未自然退回，退回要由脚本化验收覆盖，不能宣称真模型已覆盖。', pr50BRun],
     ],
   },
   58: {
@@ -669,7 +671,7 @@ export const promptStates = {
 
 // Relations: [status, what exists, what is missing].
 const relationProgress = {
-  2: ['partial', '测试运行的事件流是单个组装的运行观测（backend/host/runs.go）；Evaluation 的三个空间由 host 的 /api/evaluations 观测，只读（#50 PR A）。', 'Evaluation 的观察页（#50 PR B）。'],
+  2: ['partial', '测试运行的事件流是单个组装的运行观测（backend/host/runs.go）；Evaluation 的三个空间由 host 的 /api/evaluations 观测，只读（#50 PR A），观察页在 frontend/src/features/evaluations（#50 PR B）。', '答题 Agent 读不到任务目录的 tests/、solution/ 的隔离，以及在观察页上发现越界读取（#50）。'],
   4: ['todo', '只有取消。', '纠正动作发回 Agent Runtime、写进 Agent 记忆。'],
   6: ['todo', '运行记录已保留在测试运行目录里。', '交给 Producer。'],
   8: ['todo', '', '人类行为记录交给 Producer。'],

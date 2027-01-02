@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client"
-import { eventsURL, getEvaluation, isRecordView, type EvaluationView, type RecordView } from "./api"
+import { eventsURL, getEvaluation, isRecordView, streamRefusal, type EvaluationView, type RecordView } from "./api"
 import { evaluationOver, lastTaken, nothingTaken, take, type Taken, type TraceEvent } from "./record"
 
 export type Connection = "connecting" | "connected" | "reconnecting" | "ended" | "error"
@@ -23,10 +23,18 @@ interface Stream {
 export interface WatchSources {
   overview: typeof getEvaluation
   stream: (url: string) => Stream
+  refusal: typeof streamRefusal
 }
-const sources: WatchSources = { overview: getEvaluation, stream: (url) => new EventSource(url) }
+const sources: WatchSources = {
+  overview: getEvaluation, stream: (url) => new EventSource(url), refusal: streamRefusal,
+}
 const pollEvery = 3000
-const maxRetries = 5
+/** How many times in a row, no new event between, a record may come damaged before the stream is given up. */
+const maxFaults = 5
+const firstRetry = 500
+const slowestRetry = 8000
+/** How long to wait before the nth retry in a row. */
+const retryAfter = (n: number) => Math.min(firstRetry * 2 ** (n - 1), slowestRetry)
 
 export const initialWatch = (id: string): WatchState => ({
   id, taken: nothingTaken, connection: "connecting",
@@ -53,7 +61,13 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
   let request: AbortController | undefined
   let poll: ReturnType<typeof setTimeout> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
-  let retries = 0
+  let probe: AbortController | undefined
+  // Retries since the last new event. A broken connection is retried for as
+  // long as the page is open; a damaged record only so often. Opening a
+  // stream proves neither past, as a damaged record opens each time.
+  let breaks = 0
+  let faults = 0
+  let waitingForNetwork = false
   let streamStopped = false
 
   function change(patch: Partial<WatchState>) {
@@ -65,6 +79,9 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
   function closeStream() {
     if (retry !== undefined) clearTimeout(retry)
     retry = undefined
+    waitingForNetwork = false
+    probe?.abort()
+    probe = undefined
     const old = stream
     stream = undefined
     old?.close()
@@ -89,9 +106,12 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
       const view = await input.overview(id, current.signal)
       if (stopped || current.signal.aborted || request !== current) return
       if (view.id !== id) throw new Error("概况的 Evaluation ID 不匹配")
+      const recovered = state.overviewError !== undefined
       change({ overview: view, overviewError: undefined })
       const reason = noRecordReason(view)
       if (!streamStopped && reason) failStream(reason)
+      // The service answers again: resume now, not when the wait is over.
+      else if (recovered && waitingForNetwork) connect()
     } catch (error) {
       if (stopped || current.signal.aborted || request !== current) return
       const reason = error instanceof Error ? error.message : String(error)
@@ -103,31 +123,54 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
     } finally {
       if (request === current) request = undefined
     }
-    if (!stopped && (!state.overview || !evaluationOver(state.overview.state) || state.overviewError)) {
+    // Followed until the board is done and the stream is: while the stream is
+    // still being resumed, the overview is what tells an unreadable record.
+    if (!stopped && (!state.overview || !evaluationOver(state.overview.state) || state.overviewError || !streamStopped)) {
       poll = setTimeout(refresh, pollEvery)
     }
   }
 
-  function reconnect(reason: string) {
+  function resumeIn(delay: number, reason: string) {
+    change({ connection: "reconnecting", streamError: reason })
+    retry = setTimeout(connect, delay)
+  }
+
+  /** The connection broke, or could not be made: it is resumed however often that happens. */
+  function resumeBroken(reason: string) {
     closeStream()
-    if (stopped || streamStopped) return
-    if (retries >= maxRetries) {
+    waitingForNetwork = true
+    resumeIn(retryAfter(++breaks), reason)
+  }
+
+  /** What came is damaged: it is asked for again, and given up if it stays so. */
+  function resumeDamaged(reason: string) {
+    closeStream()
+    if (faults >= maxFaults) {
       failStream(reason + "；连续重试失败，请刷新页面重新回放。")
       return
     }
-    retries++
-    change({ connection: "reconnecting", streamError: reason })
-    retry = setTimeout(connect, Math.min(500 * 2 ** (retries - 1), 8000))
+    resumeIn(retryAfter(++faults), reason)
+  }
+
+  /** Stops the stream if the service refuses it for good. The next attempt to connect calls the question off. */
+  async function stopIfRefused(url: string) {
+    const current = new AbortController()
+    probe = current
+    const reason = await input.refusal(url, current.signal)
+    if (stopped || probe !== current) return
+    probe = undefined
+    if (reason !== undefined) failStream(reason)
   }
 
   function connect() {
-    retry = undefined
+    closeStream()
     if (stopped || streamStopped) return
+    const url = eventsURL(id, lastTaken(state.taken))
     let current: Stream
     try {
-      current = input.stream(eventsURL(id, lastTaken(state.taken)))
+      current = input.stream(url)
     } catch {
-      reconnect("无法建立事件流")
+      resumeBroken("无法建立事件流")
       return
     }
     stream = current
@@ -137,11 +180,11 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
     }
     current.onerror = () => {
       if (!active()) return
-      // EventSource does not expose the HTTP status. The overview separately
-      // reports missing/unreadable logs; a network break is not a 404.
-      const reason = state.overview && noRecordReason(state.overview)
-      if (reason) failStream(reason)
-      else reconnect(current.readyState === 2 ? "事件流异常关闭，尝试从最后连续序号续接" : "事件流中断，尝试从最后连续序号续接")
+      // Closed for good, it was answered, but not with a stream: refused, or
+      // by a proxy whose service is down. Else the network broke.
+      const answered = current.readyState === 2
+      resumeBroken(answered ? "事件流异常关闭，尝试从最后连续序号续接" : "事件流中断，尝试从最后连续序号续接")
+      if (answered) void stopIfRefused(url)
     }
     current.onmessage = (message) => {
       if (!active()) return
@@ -155,13 +198,13 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
         }
         if (ev.seq > previous + 1) {
           change({ taken })
-          reconnect("记录有序号缺口，从 #" + previous + " 续接")
+          resumeDamaged("记录有序号缺口，从 #" + previous + " 续接")
           return
         }
-        if (lastTaken(taken) > previous) retries = 0
+        if (lastTaken(taken) > previous) breaks = faults = 0
         change({ taken, connection: "connected", streamError: undefined })
       } catch (error) {
-        reconnect(error instanceof Error ? error.message : String(error))
+        resumeDamaged(error instanceof Error ? error.message : String(error))
       }
     }
     current.addEventListener("end", (message) => {
@@ -169,12 +212,14 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
       try {
         const end: unknown = JSON.parse(message.data)
         if (!isRecordView(end) || !["complete", "incomplete"].includes(end.state)) throw new Error("记录结尾无效")
-        if (end.state === "complete" && end.events !== lastTaken(state.taken)) throw new Error("完整记录的条数与已接收事件不一致")
+        const received = lastTaken(state.taken)
+        // A record not all kept may hold fewer events than were streamed, never more.
+        if (end.events > received || (end.state === "complete" && end.events < received)) throw new Error("记录的条数与已接收事件不一致")
         closeStream()
         streamStopped = true
         change({ connection: "ended", end, streamError: undefined })
       } catch (error) {
-        reconnect(error instanceof Error ? error.message : String(error))
+        resumeDamaged(error instanceof Error ? error.message : String(error))
       }
     })
   }

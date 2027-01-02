@@ -60,31 +60,83 @@ try {
     assert.equal(matches.length, 1, "expected exactly one matching submission")
     return matches[0]
   }
-  if (gateZip === "--replay") {
+  // The events the service keeps of the Evaluation, and those the page shows.
+  async function kept(id) {
+    const stream = await fetch(backend + "/api/evaluations/" + encodeURIComponent(id) + "/events")
+    assert(stream.ok)
+    return (await stream.text()).split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6))).filter((event) => Number.isSafeInteger(event.seq))
+  }
+  const snapshot = async () => page.locator("[data-seq]").evaluateAll((rows) =>
+    rows.map((row) => ({
+      seq: Number(row.getAttribute("data-seq")),
+      kind: row.getAttribute("data-event-kind"),
+      space: row.getAttribute("data-event-space"),
+      collaboration: row.getAttribute("data-event-collaboration"),
+      round: row.getAttribute("data-event-round"),
+      agent: row.getAttribute("data-event-agent"),
+      evaluation: row.getAttribute("data-event-evaluation"),
+      text: row.textContent,
+    })).sort((a, b) => a.seq - b.seq),
+  )
+  function compare(rows, events) {
+    assert.equal(rows.length, events.length)
+    for (let i = 0; i < events.length; i++) {
+      assert.equal(rows[i].seq, i + 1)
+      for (const key of ["kind", "space", "collaboration", "round", "agent", "evaluation"]) assert.equal(rows[i][key], events[i][key] ?? "", key + " at " + events[i].seq)
+    }
+  }
+  if (gateZip === "--outage") {
+    const id = zip
+    const attr = (name) => page.locator("[" + name + "]").getAttribute(name)
+    await page.goto(base + "/evaluations/" + encodeURIComponent(id))
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "connected" &&
+      document.querySelector("[data-evaluation-state]")?.getAttribute("data-evaluation-state") === "running" &&
+      Number(document.querySelector("[data-event-count]")?.getAttribute("data-event-count")) === 2, {}, { timeout: 30000 })
+    await page.evaluate(() => { window.neverReloaded = true })
+    const asked = requests.length
+    const began = Date.now()
+    await context.setOffline(true)
+    for (const response of live) response.destroy()
+    await writeFile(path.join(data, "offline"), "the page is cut off after event 2")
+    // Longer than the 15.5 s all five retries of a damaged record take.
+    await page.waitForTimeout(32000)
+    const offlineMs = Date.now() - began
+    const attempts = requests.length - asked
+    assert.equal(await attr("data-connection-state"), "reconnecting", "an outage must not end the stream")
+    assert.equal(await attr("data-event-count"), "2", "what was shown must stay")
+    assert.equal(await attr("data-evaluation-state"), "running", "the last overview read must stay")
+    assert((await page.getByRole("alert").textContent()).includes("保留最后一次读取"))
+    assert(attempts > 5, "only " + attempts + " retries in the outage")
+    await page.screenshot({ path: path.join(data, "outage.png"), animations: "disabled" })
+    // All that is left happened while the page was cut off.
+    const ended = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
+    assert.equal(ended.state, "scored")
+    assert.equal(ended.record.state, "complete")
+    await context.setOffline(false)
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended" &&
+      document.querySelector("[data-evaluation-state]")?.getAttribute("data-evaluation-state") === "scored", {}, { timeout: 30000 })
+    const events = await kept(id)
+    assert.equal(events.length, ended.record.events)
+    assert(events.length > 2)
+    compare(await snapshot(), events)
+    assert.equal(await attr("data-record-state"), "complete")
+    assert.equal(await page.getByRole("alert").count(), 0, "a recovered overview must clear its error")
+    assert(requests.slice(asked).every((q) => q === "?after=2"), "retries must resume after the last contiguous event")
+    assert.equal(await page.evaluate(() => window.neverReloaded), true)
+    assert.equal(errors.length, 0, errors.join("\n"))
+    await page.screenshot({ path: path.join(data, "recovered.png"), animations: "disabled" })
+    await writeFile(path.join(data, "outage.json"), JSON.stringify({ evaluation: id, offlineMs, attempts, events: events.length, pageErrors: errors }, null, 2))
+    console.log("Cut off for " + offlineMs + " ms and " + attempts + " retries, the page resumed after #2 and filled in " + events.length + " events and the final score.")
+  } else if (gateZip === "--replay") {
     const id = zip
     await page.goto(base + "/evaluations/" + encodeURIComponent(id))
     await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
     const overview = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
     assert.equal(overview.state, "scored")
     assert.equal(overview.record.state, "complete")
-    const stream = await fetch(backend + "/api/evaluations/" + encodeURIComponent(id) + "/events")
-    assert(stream.ok)
-    const events = (await stream.text()).split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6))).filter((event) => Number.isSafeInteger(event.seq))
-    const rows = await page.locator("[data-seq]").evaluateAll((nodes) => nodes.map((node) => ({
-      seq: Number(node.getAttribute("data-seq")),
-      kind: node.getAttribute("data-event-kind"),
-      space: node.getAttribute("data-event-space"),
-      collaboration: node.getAttribute("data-event-collaboration"),
-      round: node.getAttribute("data-event-round"),
-      agent: node.getAttribute("data-event-agent"),
-      evaluation: node.getAttribute("data-event-evaluation"),
-    })).sort((a, b) => a.seq - b.seq))
-    assert.equal(rows.length, overview.record.events)
-    assert.equal(rows.length, events.length)
-    for (let i = 0; i < events.length; i++) {
-      assert.equal(rows[i].seq, i + 1)
-      for (const key of ["kind", "space", "collaboration", "round", "agent", "evaluation"]) assert.equal(rows[i][key], events[i][key] ?? "", key + " at " + events[i].seq)
-    }
+    const events = await kept(id)
+    assert.equal(events.length, overview.record.events)
+    compare(await snapshot(), events)
     assert((await page.locator("[data-event-count]").textContent()).includes("记录快照 " + events.length + " 条"))
     assert.equal(errors.length, 0, errors.join("\n"))
     await page.locator("[data-space] > details").evaluateAll((nodes) => {
@@ -168,18 +220,6 @@ try {
   }, before, { timeout: 60000 })
   assert(requests.some((q) => Number(new URLSearchParams(q).get("after")) >= before), "reconnect did not use contiguous cursor")
 
-  const snapshot = async () => page.locator("[data-seq]").evaluateAll((rows) =>
-    rows.map((row) => ({
-      seq: Number(row.getAttribute("data-seq")),
-      kind: row.getAttribute("data-event-kind"),
-      space: row.getAttribute("data-event-space"),
-      collaboration: row.getAttribute("data-event-collaboration"),
-      round: row.getAttribute("data-event-round"),
-      agent: row.getAttribute("data-event-agent"),
-      evaluation: row.getAttribute("data-event-evaluation"),
-      text: row.textContent,
-    })).sort((a, b) => a.seq - b.seq),
-  )
   const expectedSpaces = ["task-agents", "workers", "semantic"]
   await page.waitForFunction((spaces) => spaces.every((space) => document.querySelector('[data-space="' + space + '"] [data-seq]')), expectedSpaces, { timeout: 7200000 })
   await page.locator("[data-space] > details").evaluateAll((nodes) => {
@@ -192,21 +232,10 @@ try {
   const overview = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
   assert.equal(overview.state, "scored", JSON.stringify(overview.reason ?? "not scored"))
   assert.equal(overview.record.state, "complete")
-  const stream = await fetch(backend + "/api/evaluations/" + encodeURIComponent(id) + "/events")
-  assert(stream.ok)
-  const raw = await stream.text()
-  const events = raw.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6))).filter((event) => Number.isSafeInteger(event.seq))
+  const events = await kept(id)
   assert.equal(events.length, overview.record.events)
   const checked = await snapshot()
-  function compare(rows) {
-    assert.equal(rows.length, events.length)
-    for (let i = 0; i < events.length; i++) {
-      const row = rows[i], ev = events[i]
-      assert.equal(row.seq, i + 1)
-      for (const key of ["kind", "space", "collaboration", "round", "agent", "evaluation"]) assert.equal(row[key], ev[key] ?? "", key + " at " + ev.seq)
-    }
-  }
-  compare(checked)
+  compare(checked, events)
   const examples = {}
   for (const kind of ["text", "tool", "tool.result", "a2a.status", "taskagents.returned", "taskagents.accepted"]) {
     const e = events.find((e) => e.kind === kind && e.data)
@@ -226,7 +255,7 @@ try {
   }
   await page.reload()
   await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
-  compare(await snapshot())
+  compare(await snapshot(), events)
   await page.locator("[data-space] > details").evaluateAll((nodes) => {
     for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
   })

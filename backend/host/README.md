@@ -196,9 +196,7 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 
 列表类接口在没有数据时返回 `[]`，不会返回 `null`。
 
-#前端从 Task Board 的「查看过程」进入独立的 [Evaluation 观察页](../../frontend/src/features/evaluations/)，按来源展示三个空间、协作、轮次与任务事实；用最后连续接收的序号续接，在记录流结束后仍读取看板状态直到判分终态。该页只读，纠正与权限隔离不在 #50 PR B。
-
-## 测试运行
+### 测试运行
 
 ```json
 {
@@ -350,4 +348,4 @@ FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates$' -v -timeout 150
                             # 读取 backend/.env 的 CC_* 和 CODEX_*，需要 Docker；服务的数据留在 .runs/<测试>/<时间>/
 ```
 
-观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、真模型浏览器验收各一条命令。
+观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、脚本化断网恢复、真模型浏览器验收各一条命令。

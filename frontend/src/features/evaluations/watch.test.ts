@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApiError } from "@/api/client"
-import type { EvaluationView, RecordView } from "./api"
+import { streamRefusal, type EvaluationView, type RecordView } from "./api"
 import { watchEvaluation, type WatchState } from "./watch"
 
 class FakeStream {
@@ -27,10 +27,15 @@ function harness(initial = view("running")) {
   const streams: FakeStream[] = []
   const changes: WatchState[] = []
   const overview = vi.fn(async () => initial)
+  const refusal = vi.fn<typeof streamRefusal>(async () => undefined)
   const stop = watchEvaluation("e1", (state) => changes.push(state), {
-    overview, stream: (url) => { const s = new FakeStream(url); streams.push(s); return s },
+    overview, refusal, stream: (url) => { const s = new FakeStream(url); streams.push(s); return s },
   })
-  return { streams, changes, overview, stop, current: () => changes[changes.length - 1] }
+  return {
+    streams, changes, overview, refusal, stop,
+    current: () => changes[changes.length - 1],
+    latest: () => streams[streams.length - 1],
+  }
 }
 
 beforeEach(() => vi.useFakeTimers())
@@ -134,6 +139,7 @@ describe("watchEvaluation", () => {
     const stop = watchEvaluation("e1", (state) => changes.push(state), {
       overview: (_id, s) => { signal = s; return new Promise((r) => { resolve = r }) },
       stream: () => stream,
+      refusal: async () => undefined,
     })
     stop()
     expect(signal.aborted).toBe(true)
@@ -144,5 +150,177 @@ describe("watchEvaluation", () => {
     stream.end({ state: "complete", events: 1 })
     await vi.advanceTimersByTimeAsync(0)
     expect(changes).toHaveLength(before)
+  })
+
+  it("resumes a quiet stream however often and long the network breaks, at most 8 s apart", async () => {
+    const h = harness()
+    h.streams[0].event(1)
+    const waits: number[] = []
+    for (let i = 0; i < 20; i++) {
+      h.latest().onopen?.(new Event("open"))
+      h.latest().onerror?.(new Event("error"))
+      expect(h.current().connection).toBe("reconnecting")
+      const before = h.streams.length
+      let waited = 0
+      while (h.streams.length === before) {
+        await vi.advanceTimersByTimeAsync(500)
+        waited += 500
+      }
+      waits.push(waited)
+      expect(h.latest().url).toContain("?after=1")
+    }
+    expect(waits.slice(0, 6)).toEqual([500, 1000, 2000, 4000, 8000, 8000])
+    expect(Math.max(...waits)).toBe(8000)
+    // A new event, and only that, begins the waits anew.
+    h.latest().event(2)
+    h.latest().onerror?.(new Event("error"))
+    const before = h.streams.length
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.streams).toHaveLength(before + 1)
+    expect(h.latest().url).toContain("?after=2")
+    h.stop()
+  })
+
+  it("keeps the last overview through an outage, and on recovery resumes at once and fills in the end", async () => {
+    const h = harness()
+    await vi.advanceTimersByTimeAsync(0)
+    h.streams[0].event(1)
+    h.streams[0].event(2)
+    h.overview.mockRejectedValue(new TypeError("Failed to fetch"))
+    h.latest().onerror?.(new Event("error"))
+    const until = Date.now() + 40_000
+    while (Date.now() < until) {
+      await vi.advanceTimersByTimeAsync(500)
+      if (!h.latest().closed) h.latest().onerror?.(new Event("error"))
+    }
+    expect(h.current()).toMatchObject({ connection: "reconnecting", overviewError: "Failed to fetch", overview: { state: "running" } })
+    expect(h.current().taken.events).toHaveLength(2)
+
+    // Just broken again, its next retry is 8 s away: the overview's recovery comes first.
+    await vi.advanceTimersToNextTimerAsync()
+    while (h.latest().closed) await vi.advanceTimersByTimeAsync(100)
+    h.latest().onerror?.(new Event("error"))
+    const complete = { state: "complete", events: 4 } as const
+    h.overview.mockResolvedValue(view("scored", complete))
+    const before = h.streams.length
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.streams).toHaveLength(before + 1)
+    expect(h.current().overviewError).toBeUndefined()
+    expect(h.current().overview?.state).toBe("scored")
+    expect(h.latest().url).toContain("?after=2")
+    for (const seq of [2, 3, 4]) h.latest().event(seq)
+    h.latest().end(complete)
+    expect(h.current().taken.events.map((e) => e.seq)).toEqual([1, 2, 3, 4])
+    expect(h.current().connection).toBe("ended")
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(vi.getTimerCount()).toBe(0)
+    h.stop()
+  })
+
+  it.each([
+    ["a gap", (s: FakeStream) => s.event(3)],
+    ["a count that does not match", (s: FakeStream) => s.end({ state: "complete", events: 2 })],
+    ["an incomplete record said to hold more than came", (s: FakeStream) => s.end({ state: "incomplete", events: 2 })],
+  ])("gives up on %s after 5 retries, though every stream opens and the network breaks between", async (_name, damage) => {
+    const h = harness()
+    h.latest().event(1)
+    for (let i = 0; i < 5; i++) {
+      h.latest().onopen?.(new Event("open"))
+      damage(h.latest())
+      expect(h.current().connection).toBe("reconnecting")
+      await vi.advanceTimersByTimeAsync(8000)
+      h.latest().onerror?.(new Event("error"))
+      await vi.advanceTimersByTimeAsync(8000)
+    }
+    h.latest().onopen?.(new Event("open"))
+    damage(h.latest())
+    expect(h.current().connection).toBe("error")
+    expect(h.current().streamError).toContain("连续重试失败")
+    const streams = h.streams.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.streams).toHaveLength(streams)
+    h.stop()
+  })
+
+  it("counts a record's damage anew once a new event came", async () => {
+    const h = harness()
+    for (let seq = 1; seq <= 8; seq++) {
+      h.latest().event(seq)
+      h.latest().event(seq + 2)
+      expect(h.current().connection).toBe("reconnecting")
+      await vi.advanceTimersByTimeAsync(500)
+      expect(h.latest().url).toContain("?after=" + seq)
+    }
+    h.stop()
+  })
+
+  it("stops at once when the service refuses the stream, and not when a proxy fails", async () => {
+    const h = harness()
+    h.latest().event(1)
+    h.latest().readyState = 2
+    h.latest().onerror?.(new Event("error"))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.streams).toHaveLength(2)
+    h.refusal.mockResolvedValue("the cursor 1 is past the 0 events there are")
+    h.latest().readyState = 2
+    h.latest().onerror?.(new Event("error"))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.refusal).toHaveBeenLastCalledWith("/api/evaluations/e1/events?after=1", expect.any(AbortSignal))
+    expect(h.current()).toMatchObject({ connection: "error", streamError: "the cursor 1 is past the 0 events there are" })
+    expect(h.streams).toHaveLength(2)
+    h.stop()
+  })
+
+  it("learns that the record became unreadable while the stream is resumed, the board being done", async () => {
+    const h = harness(view("scored", { state: "complete", events: 2 }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.latest().event(1)
+    h.latest().onerror?.(new Event("error"))
+    h.overview.mockResolvedValue(view("scored", { state: "unreadable", events: 0, problem: "read failed" }))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.current()).toMatchObject({ connection: "error", streamError: "read failed" })
+    expect(vi.getTimerCount()).toBe(0)
+    h.stop()
+  })
+
+  it("leaves nothing behind when left while it waits to resume", async () => {
+    const h = harness()
+    await vi.advanceTimersByTimeAsync(0)
+    let answer!: (reason: string) => void
+    h.refusal.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    h.latest().readyState = 2
+    h.latest().onerror?.(new Event("error"))
+    h.stop()
+    expect(h.refusal.mock.calls[0][1].aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    const changes = h.changes.length
+    answer("too late")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.changes).toHaveLength(changes)
+    expect(h.streams).toHaveLength(1)
+  })
+})
+
+describe("streamRefusal", () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const answering = (answer: () => Promise<Response>) => {
+    const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(answer)
+    vi.stubGlobal("fetch", fetched)
+    return fetched
+  }
+
+  it.each([400, 404])("gives the service's reason for %i", async (status) => {
+    answering(async () => new Response(JSON.stringify({ error: "refused" }), { status }))
+    expect(await streamRefusal("/events", new AbortController().signal)).toBe("refused")
+  })
+
+  it("takes a stream, a failing server and a broken network for no refusal, and lets the stream go", async () => {
+    const fetched = answering(async () => new Response("data: {}", { status: 200 }))
+    expect(await streamRefusal("/events", new AbortController().signal)).toBeUndefined()
+    expect(fetched.mock.calls[0][1].signal?.aborted).toBe(true)
+    answering(async () => new Response("", { status: 502 }))
+    expect(await streamRefusal("/events", new AbortController().signal)).toBeUndefined()
+    answering(async () => { throw new TypeError("Failed to fetch") })
+    expect(await streamRefusal("/events", new AbortController().signal)).toBeUndefined()
   })
 })
