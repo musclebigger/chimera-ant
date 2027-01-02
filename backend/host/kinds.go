@@ -15,8 +15,8 @@ import (
 // fine.
 type kind struct {
 	Options []string `json:"options"`
-	// Space, set as the kinds are listed alone: one of spaceKinds, which
-	// takes no credential, model, options, prompt or policy.
+	// Space marks one of spaceKinds, which takes no credential, model,
+	// options, prompt or policy. Only the listing of GET /api/kinds sets it.
 	Space bool `json:"space,omitempty"`
 	// check, if set, says what is wrong with the value of an option.
 	check func(option, value string) error

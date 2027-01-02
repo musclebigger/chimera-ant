@@ -22,7 +22,7 @@ export function SpaceCard({ spec }: { spec: Spec }) {
         </ul>
         {problems.length > 0 && (
           <div className="space-y-1.5 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
-            <p>回执话题和实例对不上。发布和服务启动时不会拦下，到运行时空间才会拒绝：</p>
+            <p>回执话题和实例对不上：</p>
             <ul className="space-y-1">
               {problems.map((problem) => (
                 <li key={problem} className="flex items-start gap-2">

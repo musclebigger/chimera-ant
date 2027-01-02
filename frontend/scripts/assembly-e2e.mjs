@@ -178,6 +178,16 @@ try {
   await shot("not-test-run")
   assert.deepEqual((await kept(semantic)).spec, spec, "published")
 
+  // Not knowing the kinds, the page offers no test run either.
+  await page.route("**/api/kinds", (route) => route.abort())
+  await page.reload()
+  await page.getByRole("tab", { name: "测试运行" }).click()
+  await page.getByText("读取实例类型失败").waitFor({ timeout: 20_000 })
+  await page.getByLabel("Workspace").fill(workspace)
+  assert(await button("开始测试运行").isDisabled(), "a test run is offered")
+  await page.unroute("**/api/kinds")
+  await page.reload()
+
   // Copied, it is the same; without one of the topics, it still publishes.
   await button("复制为新草稿").click()
   await page.getByRole("heading", { name: "semantic 副本" }).waitFor()
@@ -186,6 +196,13 @@ try {
   await button("删除话题 tasks.verify").click()
   await save()
   await publish()
+
+  // Without one of the members, its topic of receipts is left to no one, which the host refuses.
+  await button("复制为新草稿").click()
+  await page.getByRole("heading", { name: "semantic 副本 副本" }).waitFor()
+  await button(`删除实例 ${member}`).click()
+  await page.getByText(`话题 receipts.${member} 没有对应的实例 ${member}`).waitFor()
+  await refused(`collaboration.topics.receipts.${member}: needs a subscriber`)
 
   // What the host refuses of these instances is told, and is not published.
   await create("refused", "总线")

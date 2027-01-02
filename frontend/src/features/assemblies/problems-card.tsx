@@ -5,7 +5,7 @@ import { LoadError } from "@/components/query-state"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 
-/** The readiness check of a draft's saved spec, which testable says can be test-run once ready. */
+/** The readiness check of a draft's saved spec; testable: once ready, it can be test-run, not only published. */
 export function ProblemsCard({ id, dirty, testable }: { id: string; dirty: boolean; testable: boolean }) {
   const problems = useProblems(id)
   return (

@@ -55,7 +55,9 @@ describe("topics of receipts", () => {
   })
 
   it("no longer match once a member is removed or another listens in", () => {
-    expect(receiptProblems(removeHarness(semantic(), "classifier"))).toHaveLength(1)
+    expect(receiptProblems(removeHarness(semantic(), "classifier"))).toEqual([
+      "话题 receipts.classifier 没有对应的实例 classifier：实例改名或删除后，话题名不会跟着改。",
+    ])
     const spec = semantic()
     spec.collaboration.topics!["receipts.classifier"].subscribers.push("runner")
     expect(receiptProblems(spec)).toEqual([expect.stringContaining("由 classifier 订阅")])

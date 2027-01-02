@@ -103,11 +103,15 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
 
   const testBlocked = !testable
     ? `实例 ${provided.join("、")} 由运行空间提供，不调用模型：含有它们的组装只能在 Evaluation 里作为 Semantic Agents 空间运行，不能独立测试运行。`
-    : dirty
-      ? "有未保存的修改。测试运行使用已保存的配置，请先保存。"
-      : !ready
-        ? "组装还没有就绪，请先处理「配置」里检查出的问题。"
-        : undefined
+    : !kinds.data
+      ? kinds.isError
+        ? "读取实例类型失败，不能确定这个组装能不能独立测试运行。"
+        : "正在读取实例类型。"
+      : dirty
+        ? "有未保存的修改。测试运行使用已保存的配置，请先保存。"
+        : !ready
+          ? "组装还没有就绪，请先处理「配置」里检查出的问题。"
+          : undefined
 
   return (
     <>
