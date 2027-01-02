@@ -421,6 +421,11 @@ func TestEmptyListsAreArrays(t *testing.T) {
 	if string(kinds["editor"]) != `{"options":[]}` {
 		t.Errorf("kind without options = %s", kinds["editor"])
 	}
+	for _, name := range spaceKinds {
+		if string(kinds[name]) != `{"options":[],"space":true}` {
+			t.Errorf("%s, which a space provides = %s", name, kinds[name])
+		}
+	}
 }
 
 func TestCancelTestRun(t *testing.T) {

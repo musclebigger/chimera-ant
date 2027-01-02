@@ -5,6 +5,9 @@ import type { CollaborationSpec, CollaborationType, TopicSpec } from "@/api/type
 // it. The backend checks the same rules; these pure edits keep a structure
 // valid as far as they can, and the readiness check reports the rest.
 
+/** What a topic may be called. */
+export const topicName = /^[a-z0-9_.-]+$/
+
 export interface CollaborationTypeInfo {
   label: string
   /** How the agents work together, in a sentence. */

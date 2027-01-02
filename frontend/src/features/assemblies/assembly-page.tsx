@@ -4,7 +4,7 @@ import { Link, useBlocker, useNavigate, useParams } from "react-router"
 import { toast } from "sonner"
 
 import { ApiError } from "@/api/client"
-import { useAssembly, useCreateAssembly, useDeleteAssembly, useProblems, usePublish, useUpdateAssembly } from "@/api/queries"
+import { useAssembly, useCreateAssembly, useDeleteAssembly, useKinds, useProblems, usePublish, useUpdateAssembly } from "@/api/queries"
 import type { Assembly } from "@/api/types"
 import { ConfirmButton } from "@/components/confirm-button"
 import { PageHeader } from "@/components/page-header"
@@ -23,6 +23,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ProblemsCard } from "@/features/assemblies/problems-card"
+import { spaceInstances } from "@/features/assemblies/space"
+import { SpaceCard } from "@/features/assemblies/space-card"
 import { normalizeSpec } from "@/features/assemblies/spec"
 import { SpecForm } from "@/features/assemblies/spec-form"
 import { StatusBadge } from "@/features/assemblies/status-badge"
@@ -58,6 +60,9 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved)
   const published = assembly.status === "published"
   const problems = useProblems(assembly.id)
+  const kinds = useKinds()
+  const provided = spaceInstances(draft.spec, kinds.data ?? {})
+  const testable = provided.length === 0
   const ready = published || problems.data?.length === 0
 
   const update = useUpdateAssembly(assembly.id)
@@ -96,11 +101,13 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
       },
     )
 
-  const testBlocked = dirty
-    ? "有未保存的修改。测试运行使用已保存的配置，请先保存。"
-    : !ready
-      ? "组装还没有就绪，请先处理「配置」里检查出的问题。"
-      : undefined
+  const testBlocked = !testable
+    ? `实例 ${provided.join("、")} 由运行空间提供，不调用模型：含有它们的组装只能在 Evaluation 里作为 Semantic Agents 空间运行，不能独立测试运行。`
+    : dirty
+      ? "有未保存的修改。测试运行使用已保存的配置，请先保存。"
+      : !ready
+        ? "组装还没有就绪，请先处理「配置」里检查出的问题。"
+        : undefined
 
   return (
     <>
@@ -114,7 +121,7 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
         description={
           published && assembly.published_at
             ? `发布于 ${formatTime(assembly.published_at)}，不能再修改。`
-            : "草稿：修改后保存，通过就绪检查后可以测试运行和发布。"
+            : `草稿：修改后保存，通过就绪检查后可以${testable ? "测试运行和" : ""}发布。`
         }
         actions={
           published ? (
@@ -181,7 +188,8 @@ function AssemblyEditor({ assembly }: { assembly: Assembly }) {
           <TabsTrigger value="test">测试运行</TabsTrigger>
         </TabsList>
         <TabsContent value="config" className="mt-4 space-y-4">
-          {!published && <ProblemsCard id={assembly.id} dirty={dirty} />}
+          {!published && <ProblemsCard id={assembly.id} dirty={dirty} testable={testable} />}
+          {!testable && <SpaceCard spec={draft.spec} />}
           <fieldset disabled={published} className="min-w-0">
             <SpecForm
               name={draft.name}

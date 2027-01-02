@@ -80,7 +80,8 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 - 只能出现在总线（`bus`）组装里，各最多一个，两种都有或都没有；`knowledge-runner` 必须是协作的入口；
 - 这样的总线按 [agents/semanticagents](../agents/semanticagents/) 的约定排话题，每个成员有自己的 `receipts.<成员名>` 话题，所以成员名也要符合话题名的写法（小写字母、数字和 `_.-`）；
 - 带它们的组装只能作为 Semantic Agents 空间在 Evaluation 里运行（见下文“Evaluation”），测试运行会拒绝它（400），因为测试运行给不了它们代表的 Knowledge Runner 和 Knowledge Runtime；
-- 目前只能经 API 写进组装：`GET /api/kinds` 不列出这两种类型，前端的组装编辑器还选不了它们。
+- `GET /api/kinds` 列出它们并标明 `"space": true`，前端的组装编辑器据此让人选用，不显示它们不接受的字段，也不提供测试运行；
+- 就绪检查（发布前）只管以上结构规则。话题、提示词合不合约定，在服务用 `-semantic` 指定它启动时才检查；成员缺回执话题，到运行时才会被空间拒绝，编辑器会提示。
 
 "就绪"的检查项包括：至少有一个 agent 实例；实例名不含 `"`、`<`、`>`（agent 之间用名字互相称呼，会出现在 `<send to="名字">` 这样的标签里）；每个实例的类型、凭证存在，模型已填写，选项是该类型支持的、取值合法（由运行空间提供的实例见上文）；引用的 prompt 片段存在；权限路径不越出 workspace，访问方式是 `read` 或 `write`；协作方式符合它的类型的规则（见下文）。
 
@@ -150,7 +151,7 @@ Semantic Agents 的总线里有两个实例不调用模型，由运行这个空�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/kinds` | agent 类型及各自支持的选项，例如 `{"codex": {"options": ["sandbox", "wire_api"]}}`。pi 的 `max_tokens` 是模型单条回复最多输出多少 token（大于 0 的整数，不填时是 pi 的默认值 16384），见 harness 的说明 |
+| GET | `/api/kinds` | 实例类型及各自支持的选项，例如 `{"codex": {"options": ["sandbox", "wire_api"]}}`；由运行空间提供的类型带 `"space": true`，例如 `{"knowledge-runner": {"options": [], "space": true}}`。pi 的 `max_tokens` 是模型单条回复最多输出多少 token（大于 0 的整数，不填时是 pi 的默认值 16384），见 harness 的说明 |
 | GET | `/api/credentials` | 凭证名列表 |
 | GET | `/api/prompts` | 片段名列表 |
 | GET | `/api/prompts/{name}` | 读取片段，返回 `{"name", "text"}` |
@@ -349,3 +350,9 @@ FUWALLS_HARBOR=harbor go test -run '^TestE2ETaskBoardEvaluates$' -v -timeout 150
 ```
 
 观察页的独立 Edge 浏览器回归（先构建 frontend）见 [测试说明](../../frontend/src/features/evaluations/README.md)：脚本化延迟判分、脚本化断网恢复、脚本化 host 重启、真模型浏览器验收各一条命令。
+
+组装编辑器的 Edge 浏览器回归（先在 `frontend` 下 `npm run build`，不调用模型）：从零排出带两种空间实例、五类任务的 Semantic Agents 组装，保存、重开、发布、复制后经 API 读回比对，用 Evaluation 的启动检查验证合约定和缺话题两种情况；不合法的组装发布不了；普通组装照常编辑、脚本化测试运行和发布。
+
+```sh
+FUWALLS_BROWSER=1 go test -run '^TestE2EAssemblyEditorBrowser$' -v -timeout 4m .
+```

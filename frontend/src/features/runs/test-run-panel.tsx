@@ -75,7 +75,7 @@ export function TestRunPanel({ assembly, blocked }: { assembly: Assembly; blocke
         <TestRunView key={shown} runID={shown} onDeleted={() => setSelected(undefined)} />
       ) : (
         <div className="rounded-lg border border-dashed bg-background py-16 text-center text-sm text-muted-foreground">
-          在左边选一个 agent 实例，输入任务，开始测试运行。
+          {blocked ? "没有可以看的测试运行。" : "在左边选一个 agent 实例，输入任务，开始测试运行。"}
         </div>
       )}
     </div>

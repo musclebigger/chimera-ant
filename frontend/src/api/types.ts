@@ -74,6 +74,11 @@ export interface Assembly {
 
 export interface Kind {
   options: string[]
+  /**
+   * Provided by the space the assembly runs as, calling no model: it takes no
+   * credential, model, options, prompt or policy.
+   */
+  space?: boolean
 }
 
 /**

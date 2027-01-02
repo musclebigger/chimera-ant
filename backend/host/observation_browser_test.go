@@ -72,11 +72,18 @@ func runDir(t *testing.T) string {
 	return dir
 }
 
-// startBrowser runs the browser script against the host at url: subject and
-// mode are the script's, its run kept in dir.
+// startBrowser runs the browser script of observation against the host at
+// url: subject and mode are the script's, its run kept in dir.
 func startBrowser(t *testing.T, ctx context.Context, url, subject, dir, mode string) *browserRun {
 	t.Helper()
-	script, err := filepath.Abs(filepath.Join("..", "..", "frontend", "scripts", "evaluation-e2e.mjs"))
+	return startScript(t, ctx, dir, "evaluation-e2e.mjs", url, subject, dir, mode)
+}
+
+// startScript runs the frontend's browser script name with args, its log kept
+// in dir.
+func startScript(t *testing.T, ctx context.Context, dir, name string, args ...string) *browserRun {
+	t.Helper()
+	script, err := filepath.Abs(filepath.Join("..", "..", "frontend", "scripts", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +92,7 @@ func startBrowser(t *testing.T, ctx context.Context, url, subject, dir, mode str
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, "node", script, url, subject, dir, mode)
+	cmd := exec.CommandContext(ctx, "node", append([]string{script}, args...)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		cancel()

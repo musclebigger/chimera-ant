@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { HarnessSpec, Spec } from "@/api/types"
 import {
   addHarness,
+  agentSetup,
   changeKind,
   freeName,
   newSpec,
@@ -80,5 +81,28 @@ describe("spec edits", () => {
     const kinds = { pi: { options: ["api"] }, codex: { options: ["sandbox", "wire_api"] } }
     expect(changeKind(codex, "pi", kinds).options).toEqual({})
     expect(changeKind(codex, "codex", kinds).options).toEqual(codex.options)
+  })
+
+  it("names and drops the whole agent setup for a kind its space provides, keeping the description", () => {
+    const agent: HarnessSpec = {
+      ...harness(),
+      options: { api: "x" },
+      description: "starts the work",
+      prompt: ["p"],
+      warehouse: "notes",
+      policy: { files: [{ path: ".", access: "read" }] },
+    }
+    const kinds = { pi: { options: ["api"] }, "knowledge-runner": { options: [], space: true } }
+    expect(agentSetup(agent)).toEqual(["凭证", "模型", "选项", "提示词", "权限", "数仓"])
+    const provided = changeKind(agent, "knowledge-runner", kinds)
+    expect(provided).toEqual({
+      kind: "knowledge-runner",
+      credential: "",
+      model: "",
+      description: "starts the work",
+      policy: {},
+    })
+    expect(agentSetup(provided)).toEqual([])
+    expect(agentSetup(newSpec("solo", ["a"]).harnesses.a)).toEqual([])
   })
 })
