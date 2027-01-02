@@ -73,7 +73,8 @@ function Panel({ layer }: { layer: Layer }) {
       />
       <Whose layer={layer} />
       {version !== undefined && <HistoryBanner version={version} />}
-      <Outlet />
+      {/* Another version is another page: what was picked at one is not brought forward on the other. */}
+      <Outlet key={version ?? "current"} />
     </div>
   )
 }

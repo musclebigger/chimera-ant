@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -480,6 +481,7 @@ func TestLookingDoesNotHoldUpTheEvaluation(t *testing.T) {
 							t.Error(err)
 						}
 					}
+					io.Copy(io.Discard, resp.Body) // so that the connection is used again
 					resp.Body.Close()
 				}
 				nodes := 0

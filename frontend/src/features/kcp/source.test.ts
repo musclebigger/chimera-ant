@@ -2,7 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { matchRoutes } from "react-router"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { kcpReads, type Layer } from "@/features/kcp/api"
+import { type Diff, type Graph, kcpReads, type Layer, type Listing } from "@/features/kcp/api"
 import { answerRead, nothingYet } from "@/features/kcp/layer"
 import { evaluationSource, recordsUntil, serviceSource } from "@/features/kcp/source"
 import { objectPath } from "@/features/kcp/version"
@@ -105,6 +105,49 @@ describe("a source", () => {
     client.clear()
   })
 
+  // What was read at the latest version, v2, then v1 chosen, not answered yet.
+  it("shows nothing later while an earlier version of an Evaluation's layer is read", async () => {
+    const changing = [
+      (s: typeof a, v?: number) => kcpReads.graph(s, { version: v ?? 2 }),
+      (s: typeof a, v?: number) => kcpReads.objects(s, { kind: "unresolved", version: v }),
+      (s: typeof a, v?: number) => kcpReads.diff(s, { until: v }),
+    ]
+    for (const source of [a, serviceSource]) {
+      for (const reads of changing) {
+        const asked = asking()
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const observer = new QueryObserver<Graph | Listing | Diff>(client, reads(source) as never)
+        const stop = observer.subscribe(() => undefined)
+        await settle()
+        asked[0].answer({ Version: 2 })
+        await settle()
+        observer.setOptions(reads(source, 1) as never)
+        expect(observer.getCurrentResult().data).toEqual(source === a ? undefined : { Version: 2 })
+        stop()
+        client.clear()
+      }
+    }
+  })
+
+  it("keeps what is shown as the layer moves on, and as more of an earlier version is read", async () => {
+    for (const [first, next] of [
+      [kcpReads.graph(a, { version: 2 }), kcpReads.graph(a, { version: 3 })],
+      [kcpReads.diff(a, { until: 1, limit: 30 }), kcpReads.diff(a, { until: 1, limit: 60 })],
+    ]) {
+      const asked = asking()
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const observer = new QueryObserver<Graph | Diff>(client, first as never)
+      const stop = observer.subscribe(() => undefined)
+      await settle()
+      asked[0].answer({ Version: 2 })
+      await settle()
+      observer.setOptions(next as never)
+      expect(observer.getCurrentResult()).toMatchObject({ data: { Version: 2 }, isPlaceholderData: true })
+      stop()
+      client.clear()
+    }
+  })
+
   it("bounds the records beside an earlier version of an Evaluation's layer, and not the service's", () => {
     expect(recordsUntil(a, 3)).toBe(3)
     expect(recordsUntil(a, undefined)).toBeUndefined()
@@ -124,6 +167,14 @@ describe("an Evaluation's layer", () => {
     version: 7,
     answer_read: null,
   }
+
+  it("is read again while it may move on or could not be read", () => {
+    const { refetchInterval } = kcpReads.layer(evaluationSource("aa-1"))
+    const again = (data: Partial<Layer>) => (refetchInterval as (q: unknown) => number | false)({ state: { data: { ...layer, ...data } } })
+    expect(again({})).toBeGreaterThan(0)
+    expect(again({ going: false, layer: "unreadable" })).toBeGreaterThan(0)
+    expect(again({ going: false })).toBe(false)
+  })
 
   it("says why there is nothing to look at, and whether there may be", () => {
     expect(nothingYet(layer)).toBeUndefined()

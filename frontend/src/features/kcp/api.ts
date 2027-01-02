@@ -7,7 +7,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query"
 
 import { request } from "@/api/client"
-import { type KcpSource, useSource } from "@/features/kcp/source"
+import { type KcpSource, recordsUntil, useSource } from "@/features/kcp/source"
 import type { State as TaskState } from "@/features/taskboard/board"
 
 export type Kind =
@@ -460,21 +460,30 @@ const every = (version: number | undefined) => (version === undefined ? live : f
 
 /**
  * What was read last, shown while what is asked now is read: of the same
- * source only, one layer never shown as another.
+ * source only, one layer never shown as another; and beside a version chosen
+ * of an Evaluation's layer, nothing read later than it, unless bound by it too.
  */
 const previousOf =
-  (source: KcpSource) =>
-  <T>(previous: T | undefined, query: { queryKey: readonly unknown[] } | undefined): T | undefined =>
-    query?.queryKey[1] === source.key ? previous : undefined
+  <T extends { Version: number }>(source: KcpSource, version: number | undefined) =>
+  (previous: T | undefined, query: { queryKey: readonly unknown[] } | undefined): T | undefined => {
+    if (!previous || query?.queryKey[1] !== source.key) return undefined
+    const until = recordsUntil(source, version)
+    if (until === undefined || previous.Version <= until) return previous
+    const last = query.queryKey[3] as ObjectsQuery & DiffQuery
+    return (last.version ?? last.until) === until ? previous : undefined
+  }
 
 /** What is read of a source: each under the source's key, and dropped when no longer looked at. */
 export const kcpReads = {
-  /** How an Evaluation's layer stands: only an Evaluation's source has it. */
+  /**
+   * How an Evaluation's layer stands: only an Evaluation's source has it. Read
+   * again while it may move on, or could not be read.
+   */
   layer: (s: KcpSource) =>
     queryOptions({
       queryKey: ["kcp", s.key, "layer"],
       queryFn: ({ signal }) => read<Layer>(s.api, signal),
-      refetchInterval: (q) => (q.state.data?.going === false ? false : live),
+      refetchInterval: (q) => (q.state.data?.going === false && q.state.data.layer !== "unreadable" ? false : live),
     }),
   overview: (s: KcpSource) =>
     queryOptions({
@@ -483,11 +492,11 @@ export const kcpReads = {
       refetchInterval: live,
     }),
   objects: (s: KcpSource, q: ObjectsQuery) =>
-    queryOptions({
+    queryOptions<Listing>({
       queryKey: ["kcp", s.key, "objects", q],
       queryFn: ({ signal }) => read<Listing>(`${s.api}/objects${query({ ...q })}`, signal),
       refetchInterval: every(q.version),
-      placeholderData: previousOf(s),
+      placeholderData: previousOf(s, q.version),
     }),
   // The ID goes in the query, where any string comes back exactly.
   object: (s: KcpSource, kind: Kind, id: string, version?: number) =>
@@ -499,18 +508,18 @@ export const kcpReads = {
   // Proposals keep coming at a version without moving it on (refused ones,
   // ones that changed nothing), so a diff is read again whatever it is bounded by.
   diff: (s: KcpSource, q: DiffQuery) =>
-    queryOptions({
+    queryOptions<Diff>({
       queryKey: ["kcp", s.key, "diff", q],
       queryFn: ({ signal }) => read<Diff>(`${s.api}/diff${query({ ...q })}`, signal),
       refetchInterval: live,
-      placeholderData: previousOf(s),
+      placeholderData: previousOf(s, q.until),
     }),
   graph: (s: KcpSource, q: GraphQuery) =>
-    queryOptions({
+    queryOptions<Graph>({
       queryKey: ["kcp", s.key, "graph", q],
       queryFn: ({ signal }) => read<Graph>(`${s.api}/graph${query({ ...q })}`, signal),
       refetchInterval: every(q.version),
-      placeholderData: previousOf(s),
+      placeholderData: previousOf(s, q.version),
     }),
   runs: (s: KcpSource) =>
     queryOptions({
