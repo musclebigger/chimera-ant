@@ -127,6 +127,32 @@ try {
     await page.screenshot({ path: path.join(data, "recovered.png"), animations: "disabled" })
     await writeFile(path.join(data, "outage.json"), JSON.stringify({ evaluation: id, offlineMs, attempts, events: events.length, pageErrors: errors }, null, 2))
     console.log("Cut off for " + offlineMs + " ms and " + attempts + " retries, the page resumed after #2 and filled in " + events.length + " events and the final score.")
+  } else if (gateZip === "--upstream") {
+    // The connections break between the proxy and the host: the proxy keeps
+    // the page's own stream open, and the page is given no error.
+    const id = zip
+    const shows = (want) => page.waitForFunction((want) => Object.entries(want).every(([name, value]) =>
+      document.querySelector("[" + name + "]")?.getAttribute(name) === value), want, { timeout: 30000 })
+    await page.goto(base + "/evaluations/" + encodeURIComponent(id))
+    await shows({ "data-connection-state": "connected", "data-evaluation-state": "running", "data-event-count": "2" })
+    await page.evaluate(() => { window.neverReloaded = true })
+    await writeFile(path.join(data, "watching"), "the page shows event 2")
+    // Too short a break for the overview to fail.
+    await shows({ "data-connection-state": "connected", "data-evaluation-state": "running", "data-event-count": "3" })
+    await writeFile(path.join(data, "caught-up"), "the page shows event 3")
+    await page.getByRole("alert").waitFor({ timeout: 30000 })
+    assert.equal(await page.locator("[data-event-count]").getAttribute("data-event-count"), "3")
+    await writeFile(path.join(data, "down"), "the overview failed")
+    await shows({ "data-connection-state": "ended", "data-evaluation-state": "scored", "data-record-state": "complete" })
+    const events = await kept(id)
+    assert(events.length > 3)
+    compare(await snapshot(), events)
+    assert.equal(await page.getByRole("alert").count(), 0)
+    assert(requests.includes("?after=2") && requests.includes("?after=3"), "resumed by " + requests.join(" "))
+    assert.equal(await page.evaluate(() => window.neverReloaded), true)
+    assert.equal(errors.length, 0, errors.join("\n"))
+    await page.screenshot({ path: path.join(data, "recovered.png"), animations: "disabled" })
+    console.log("With the host gone behind the proxy twice, the page resumed by " + requests.slice(1).join(" ") + " and filled in " + events.length + " events and the final score.")
   } else if (gateZip === "--replay") {
     const id = zip
     await page.goto(base + "/evaluations/" + encodeURIComponent(id))
@@ -146,7 +172,6 @@ try {
     await writeFile(path.join(data, "browser-final-replay.json"), JSON.stringify({ evaluation: id, events: events.length, replayMatches: true, pageErrors: errors }, null, 2))
     console.log("Final frontend replayed all " + events.length + " actual events.")
   } else if (gateZip) {
-
     for (const test of [{ zip, name: "gated-success", terminal: "scored" }, { zip: gateZip, name: "gated-failure", terminal: "failed" }]) {
       await page.goto(base + "/taskboard")
       await page.locator("#taskboard-zip").setInputFiles(test.zip)
@@ -186,87 +211,87 @@ try {
     assert.equal(errors.length, 0, errors.join("\n"))
     console.log("Browser observed answered/record-complete before both released verifier outcomes.")
   } else {
-  await page.goto(base + "/taskboard")
-  await page.locator("#taskboard-zip").setInputFiles(zip)
-  await page.locator("#taskboard-by").fill("browser-e2e")
-  await page.locator("#taskboard-name").fill("DABstep browser acceptance")
-  const responsePromise = page.waitForResponse((r) => r.url().includes("/api/taskboard/submissions?") && r.request().method() === "POST", { timeout: 600000 })
-  await page.getByRole("button", { name: "提交", exact: true }).click()
-  const response = await responsePromise
-  assert(response.ok(), "submission failed: " + response.status())
-  const submission = await submissionNamed("DABstep browser acceptance", "browser-e2e")
-  assert.equal(typeof submission.id, "string")
-  await writeFile(path.join(data, "browser-submission.json"), JSON.stringify({ id: submission.id }))
-  await page.getByRole("link", { name: "查看过程" }).click({ timeout: 120000 })
-  await page.waitForURL("**/evaluations/*")
-  const id = decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1))
-  assert(id)
-  const count = async () => Number(await page.locator("[data-event-count]").getAttribute("data-event-count"))
-  const conn = () => page.locator("[data-connection-state]").getAttribute("data-connection-state")
-  await page.waitForFunction(() => Number(document.querySelector("[data-event-count]")?.getAttribute("data-event-count")) >= 20, { }, { timeout: 600000 })
-  assert.equal(await conn(), "connected", "real stream must still be live when disconnected")
-  const before = await count()
-  assert(live.size > 0, "no live proxy connection to disconnect")
-  await context.setOffline(true)
-  // Chromium may leave an already-open local TCP stream alive when it
-  // emulates offline. Tear down *only this test proxy's* existing response
-  // so a real transport failure occurs, not a mocked EventSource callback.
-  for (const response of live) response.destroy()
-  await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "reconnecting", {}, { timeout: 10000 })
-  await context.setOffline(false)
-  await page.waitForFunction((n) => {
-    const state = document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state")
-    return ["connected", "ended"].includes(state) && Number(document.querySelector("[data-event-count]")?.getAttribute("data-event-count")) >= n
-  }, before, { timeout: 60000 })
-  assert(requests.some((q) => Number(new URLSearchParams(q).get("after")) >= before), "reconnect did not use contiguous cursor")
+    await page.goto(base + "/taskboard")
+    await page.locator("#taskboard-zip").setInputFiles(zip)
+    await page.locator("#taskboard-by").fill("browser-e2e")
+    await page.locator("#taskboard-name").fill("DABstep browser acceptance")
+    const responsePromise = page.waitForResponse((r) => r.url().includes("/api/taskboard/submissions?") && r.request().method() === "POST", { timeout: 600000 })
+    await page.getByRole("button", { name: "提交", exact: true }).click()
+    const response = await responsePromise
+    assert(response.ok(), "submission failed: " + response.status())
+    const submission = await submissionNamed("DABstep browser acceptance", "browser-e2e")
+    assert.equal(typeof submission.id, "string")
+    await writeFile(path.join(data, "browser-submission.json"), JSON.stringify({ id: submission.id }))
+    await page.getByRole("link", { name: "查看过程" }).click({ timeout: 120000 })
+    await page.waitForURL("**/evaluations/*")
+    const id = decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1))
+    assert(id)
+    const count = async () => Number(await page.locator("[data-event-count]").getAttribute("data-event-count"))
+    const conn = () => page.locator("[data-connection-state]").getAttribute("data-connection-state")
+    await page.waitForFunction(() => Number(document.querySelector("[data-event-count]")?.getAttribute("data-event-count")) >= 20, { }, { timeout: 600000 })
+    assert.equal(await conn(), "connected", "real stream must still be live when disconnected")
+    const before = await count()
+    assert(live.size > 0, "no live proxy connection to disconnect")
+    await context.setOffline(true)
+    // Chromium may leave an already-open local TCP stream alive when it
+    // emulates offline. Tear down *only this test proxy's* existing response
+    // so a real transport failure occurs, not a mocked EventSource callback.
+    for (const response of live) response.destroy()
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "reconnecting", {}, { timeout: 10000 })
+    await context.setOffline(false)
+    await page.waitForFunction((n) => {
+      const state = document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state")
+      return ["connected", "ended"].includes(state) && Number(document.querySelector("[data-event-count]")?.getAttribute("data-event-count")) >= n
+    }, before, { timeout: 60000 })
+    assert(requests.some((q) => Number(new URLSearchParams(q).get("after")) >= before), "reconnect did not use contiguous cursor")
 
-  const expectedSpaces = ["task-agents", "workers", "semantic"]
-  await page.waitForFunction((spaces) => spaces.every((space) => document.querySelector('[data-space="' + space + '"] [data-seq]')), expectedSpaces, { timeout: 7200000 })
-  await page.locator("[data-space] > details").evaluateAll((nodes) => {
-    for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
-  })
-  await page.screenshot({ path: path.join(data, "browser-live.png"), animations: "disabled" })
-  assert.equal(await conn(), "connected", "three spaces must be visible before recording is complete")
-  await page.waitForFunction(() => ["scored", "unscored", "failed"].includes(document.querySelector("[data-evaluation-state]")?.getAttribute("data-evaluation-state")), {}, { timeout: 7200000 })
-  await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
-  const overview = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
-  assert.equal(overview.state, "scored", JSON.stringify(overview.reason ?? "not scored"))
-  assert.equal(overview.record.state, "complete")
-  const events = await kept(id)
-  assert.equal(events.length, overview.record.events)
-  const checked = await snapshot()
-  compare(checked, events)
-  const examples = {}
-  for (const kind of ["text", "tool", "tool.result", "a2a.status", "taskagents.returned", "taskagents.accepted"]) {
-    const e = events.find((e) => e.kind === kind && e.data)
-    if (!e) { examples[kind] = "not naturally emitted"; continue }
-    const row = checked[e.seq - 1]
-    let expected
-    if (kind === "text") expected = e.data
-    else {
-      const parsed = JSON.parse(e.data)
-      if (kind === "tool") expected = parsed.name
-      if (kind === "tool.result") expected = parsed.output || parsed.name
-      if (kind === "a2a.status") expected = parsed.status?.message?.parts?.map((p) => p.text ?? "").join("") || "A2A"
-      if (kind.startsWith("taskagents.")) expected = parsed.detail || parsed.collaboration || (kind.endsWith("accepted") ? "验收" : "退回")
+    const expectedSpaces = ["task-agents", "workers", "semantic"]
+    await page.waitForFunction((spaces) => spaces.every((space) => document.querySelector('[data-space="' + space + '"] [data-seq]')), expectedSpaces, { timeout: 7200000 })
+    await page.locator("[data-space] > details").evaluateAll((nodes) => {
+      for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
+    })
+    await page.screenshot({ path: path.join(data, "browser-live.png"), animations: "disabled" })
+    assert.equal(await conn(), "connected", "three spaces must be visible before recording is complete")
+    await page.waitForFunction(() => ["scored", "unscored", "failed"].includes(document.querySelector("[data-evaluation-state]")?.getAttribute("data-evaluation-state")), {}, { timeout: 7200000 })
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
+    const overview = await (await fetch(backend + "/api/evaluations/" + encodeURIComponent(id))).json()
+    assert.equal(overview.state, "scored", JSON.stringify(overview.reason ?? "not scored"))
+    assert.equal(overview.record.state, "complete")
+    const events = await kept(id)
+    assert.equal(events.length, overview.record.events)
+    const checked = await snapshot()
+    compare(checked, events)
+    const examples = {}
+    for (const kind of ["text", "tool", "tool.result", "a2a.status", "taskagents.returned", "taskagents.accepted"]) {
+      const e = events.find((e) => e.kind === kind && e.data)
+      if (!e) { examples[kind] = "not naturally emitted"; continue }
+      const row = checked[e.seq - 1]
+      let expected
+      if (kind === "text") expected = e.data
+      else {
+        const parsed = JSON.parse(e.data)
+        if (kind === "tool") expected = parsed.name
+        if (kind === "tool.result") expected = parsed.output || parsed.name
+        if (kind === "a2a.status") expected = parsed.status?.message?.parts?.map((p) => p.text ?? "").join("") || "A2A"
+        if (kind.startsWith("taskagents.")) expected = parsed.detail || parsed.collaboration || (kind.endsWith("accepted") ? "验收" : "退回")
+      }
+      assert(row.text.includes(expected), "rendered content differs for " + kind + " #" + e.seq)
+      examples[kind] = e.seq
     }
-    assert(row.text.includes(expected), "rendered content differs for " + kind + " #" + e.seq)
-    examples[kind] = e.seq
-  }
-  await page.reload()
-  await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
-  compare(await snapshot(), events)
-  await page.locator("[data-space] > details").evaluateAll((nodes) => {
-    for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
-  })
-  await page.screenshot({ path: path.join(data, "browser-replay.png"), animations: "disabled" })
-  assert.equal(errors.length, 0, errors.join("\n"))
-  await writeFile(path.join(data, "browser-result.json"), JSON.stringify({
-    evaluation: id, submission: submission.id, events: events.length, disconnectedAfter: before,
-    resumedRequests: requests, spaces: expectedSpaces, examples, finalState: overview.state,
-    replayMatches: true, pageErrors: errors,
-  }, null, 2))
-  console.log("Browser watched " + events.length + " events, disconnected after " + before + ", all identities and replay match.")
+    await page.reload()
+    await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.getAttribute("data-connection-state") === "ended", {}, { timeout: 60000 })
+    compare(await snapshot(), events)
+    await page.locator("[data-space] > details").evaluateAll((nodes) => {
+      for (const node of nodes) if (node instanceof HTMLDetailsElement) node.open = true
+    })
+    await page.screenshot({ path: path.join(data, "browser-replay.png"), animations: "disabled" })
+    assert.equal(errors.length, 0, errors.join("\n"))
+    await writeFile(path.join(data, "browser-result.json"), JSON.stringify({
+      evaluation: id, submission: submission.id, events: events.length, disconnectedAfter: before,
+      resumedRequests: requests, spaces: expectedSpaces, examples, finalState: overview.state,
+      replayMatches: true, pageErrors: errors,
+    }, null, 2))
+    console.log("Browser watched " + events.length + " events, disconnected after " + before + ", all identities and replay match.")
   }
 } finally {
   for (const response of live) response.destroy()

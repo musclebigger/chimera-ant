@@ -283,6 +283,105 @@ describe("watchEvaluation", () => {
     h.stop()
   })
 
+  it("resumes a stream that seems open when the overview recovers, as behind a proxy whose service was gone", async () => {
+    const h = harness()
+    await vi.advanceTimersByTimeAsync(0)
+    h.latest().onopen?.(new Event("open"))
+    h.latest().event(1)
+    h.overview.mockRejectedValueOnce(new ApiError(500, "proxy"))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.current()).toMatchObject({ connection: "connected", overviewError: "proxy" })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.streams).toHaveLength(2)
+    expect(h.streams[0].closed).toBe(true)
+    expect(h.latest().url).toContain("?after=1")
+    expect(h.current().connection).toBe("reconnecting")
+    h.stop()
+  })
+
+  it.each([
+    ["the record's end", { state: "incomplete", events: 1 }],
+    ["events", { state: "live", events: 3 }],
+  ] as const)("resumes an open stream that does not bring %s the service has, the overview never failing", async (_name, record) => {
+    const h = harness()
+    await vi.advanceTimersByTimeAsync(0)
+    h.latest().event(1)
+    h.overview.mockResolvedValue(view("running", record))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.streams).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(h.streams).toHaveLength(2)
+    expect(h.latest().url).toContain("?after=1")
+    h.stop()
+  })
+
+  it("leaves a stream alone that is quiet with nothing more to bring, or slow but bringing it", async () => {
+    const quiet = harness(view("running", { state: "live", events: 1 }))
+    quiet.latest().event(1)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(quiet.streams).toHaveLength(1)
+    quiet.stop()
+    const slow = harness(view("scored", { state: "complete", events: 100 }))
+    for (let seq = 1; seq <= 20; seq++) {
+      slow.latest().event(seq)
+      await vi.advanceTimersByTimeAsync(2900)
+    }
+    expect(slow.streams).toHaveLength(1)
+    slow.stop()
+  })
+
+  it("does not cut short a damaged record's wait when the overview recovers", async () => {
+    const h = harness()
+    await vi.advanceTimersByTimeAsync(0)
+    for (const wait of [500, 1000, 2000, 4000]) {
+      h.latest().event(2)
+      await vi.advanceTimersByTimeAsync(wait)
+    }
+    expect(h.streams).toHaveLength(5)
+    h.overview.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    h.latest().event(2) // the next retry is 8 s away
+    await vi.advanceTimersByTimeAsync(7900)
+    expect(h.current().overviewError).toBeUndefined()
+    expect(h.streams).toHaveLength(5)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.streams).toHaveLength(6)
+    h.stop()
+  })
+
+  it("does not count anew for an event already taken", async () => {
+    const h = harness()
+    h.latest().event(1)
+    for (const wait of [500, 1000, 2000, 4000, 8000]) {
+      h.latest().event(1)
+      h.latest().event(3)
+      expect(h.current().connection).toBe("reconnecting")
+      await vi.advanceTimersByTimeAsync(wait)
+    }
+    h.latest().event(1)
+    h.latest().event(3)
+    expect(h.current().connection).toBe("error")
+    h.stop()
+  })
+
+  it("asks why only for a stream closed for good, and drops an answer that comes after it was resumed", async () => {
+    const h = harness()
+    h.latest().onerror?.(new Event("error"))
+    expect(h.refusal).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(500)
+    let answer!: (reason: string) => void
+    h.refusal.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    h.latest().readyState = 2
+    h.latest().onerror?.(new Event("error"))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.streams).toHaveLength(3)
+    answer("too late")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.current().connection).toBe("reconnecting")
+    h.latest().event(1)
+    expect(h.current()).toMatchObject({ connection: "connected", taken: { events: [{ seq: 1 }] } })
+    h.stop()
+  })
+
   it("leaves nothing behind when left while it waits to resume", async () => {
     const h = harness()
     await vi.advanceTimersByTimeAsync(0)

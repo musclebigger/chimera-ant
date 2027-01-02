@@ -255,7 +255,7 @@ const objectProgress = {
       ['运行事件记录（events.jsonl）', 'done', 'backend/host/runs.go'],
       ['实时推送（SSE），任何时候订阅都能回放全过程', 'done', 'backend/host/runs.go'],
       ['事件内容：轮次状态、模型文字、工具调用与结果、A2A 消息', 'done', ''],
-      ['查看界面', 'done', '#50 PR B：独立 Evaluation 观察页、Task Board 跳转、实时与历史记录；真模型 Edge 浏览器验收在产品源码 aa84f44 上通过，352 条事件的序号、种类和身份一致；其后的改动只有脚本化回归和对这次运行记录的回放，没有再跑真模型。'],
+      ['查看界面', 'done', '#50 PR B：独立 Evaluation 观察页、Task Board 跳转、实时与历史记录；真模型 Edge 浏览器验收在产品源码 aa84f44 上通过，352 条事件的序号、种类和身份一致；其后的产品改动只经脚本化回归和对这次运行记录的回放验证，没有再跑真模型。'],
       ['覆盖 Task Agents、Semantic Agents、Worker 同时运行', 'done', '#50 PR B：DABstep 第 5 题经真实 Task Board、三个空间同时在页面可见，22 条后断线续接、完整回放 352 条，Harbor 判 1 分（真模型，产品源码 aa84f44）。'],
       ['统一事件契约：Evaluation、空间、协作、轮次、Agent 实例、序号、种类、时间、内容；来源说不出的字段留空，不猜', 'done', '#50 PR A，backend/oversight/agenttrace；协作 ID 由 runner 给，空间和 Evaluation 由 host 给，序号由日志写入层按写入顺序给'],
       ['Task Agents 的业务事实（决定、首次构建、派发、汇报、退回再做、验收、放弃、失败）单独上报，不混进协作的 A2A 消息，每条带出自哪次协作', 'done', '#50 PR A，taskagents.Evaluation.Facts；Worker 的协作由 workers 在 Report.Collaboration 里给出；真模型跑通：backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-165808（派发、汇报、退回、再汇报、验收、首次构建、第 2 轮回答，每条都带出自哪次协作）'],
@@ -438,7 +438,7 @@ const boardRun = '2026-12-25 #42 功能测试：DABstep 第 49、5 题作为一�
 const pr50Run = '2026-12-27 #50 PR A 真模型功能测试：DABstep 第 5 题经 Task Board 转交、作答（NL，判 1 分），运行中订阅记录、第 20 条后断开再续接，backend/host/.runs/TestE2ETaskBoardEvaluates/20261227-161203'
 const pr50Tests = '2026-12-27 #50 PR A 经 host API 的脚本化回归（backend/host/evaluations_test.go）'
 const pr50BTests = '2026-12-27 #50 PR B 脚本化浏览器与 host 回归（backend/host/observation_browser_test.go、observation_regression_test.go）'
-const pr50BOutage = '#50 PR B 评审后的脚本化回归：frontend/src/features/evaluations/watch.test.ts（假时钟）、backend/host/observation_browser_test.go 的 TestE2EObservationBrowserOutage（真实浏览器断网超过 30 秒，不调用模型）'
+const pr50BOutage = '#50 PR B 评审后的脚本化回归：frontend/src/features/evaluations/watch.test.ts（假时钟）、backend/host/observation_browser_test.go 的 TestE2EObservationBrowserOutage（真实浏览器断网超过 30 秒）和 TestE2EObservationBrowserHostRestart（代理后面的 host 断开、重启），都不调用模型'
 const pr50BRun = '2026-12-27 #50 PR B 真模型 Edge 浏览器功能测试：backend/host/.runs/TestE2ETaskBoardEvaluatesBrowser/20261227-203336（352 条，DABstep 第 5 题判 1 分，产品源码 aa84f44）'
 const boardSurvey = '2026-12-25 #42 PR B 开工前的调查'
 const taskpackRun = '2026-12-23 #37 功能测试：真模型（Claude Code 接 deepseek-v4.1-flash）只用任务包的工具答 DABstep 的简单开发题，backend/entry/taskpack 的 TestE2EAnAgentAnswersWithThePackage'
@@ -520,6 +520,7 @@ export const sediment = {
       ['Answerer 返回后 Harbor 还在判分，判分也可能失败：记录写完只说明回答过程结束了，Evaluation 的状态必须读看板。记录本身是否完整，要看它是否读到了回答结束的那条事件，而不是看文件是否存在：写盘失败后日志只留前缀，服务中断留下的记录没有结尾，旧记录没有结尾也不能当成完整。', pr50Tests],
       ['SSE 结束只说明答题记录结束。前端独立轮询 Task Board 的终态；脚本化浏览器人为卡住 verifier，分别释放成功和失败，已确认在两条路径中 UI 都先显示「已回答，判分中」与「记录完整」。EventSource 的 error 不提供 HTTP 状态，用概况区分记录缺损/未建立和连接中断，从最后连续的序号续接。', pr50BTests],
       ['断网和记录损坏要分开重试。原来两者共用 5 次上限，断网超过 15.5 秒，或没有新事件的安静期里断开几次，页面就永久停流。现在网络中断不限次数，从 0.5 秒退避到最多 8 秒；概况读取恢复时立即从最后连续的序号续接。序号缺口、条数不符、格式错误最多重试 5 次，之后明确报错；损坏的记录每次都能连上，所以计数只在收到新事件时清零，连接成功不算。EventSource 异常关闭时另用一次请求读出 HTTP 状态：400、404 停止，代理或服务暂时出错（5xx）继续重连。', pr50BOutage],
+      ['不能只靠 EventSource 的 error 发现断线。浏览器和 host 之间有代理时（Vite），host 一侧断开，代理仍让浏览器的连接开着，页面没有任何错误，会一直显示「已连接」，缺的事件和结尾永远不来。要用独立轮询的概况来核对：概况从失败中恢复就续接；概况连续两次说还有事件或记录已写完，而流什么都没送来，也续接。安静的流还要先发一行 SSE 注释，否则代理扣着响应头，续接成功了页面仍显示重连中。', pr50BOutage],
       ['同名实例和跨空间协作不能按名称合并。并发 Answerer 以合法登记的独立 Evaluation ID 写入，并发订阅和结束互不影响；超过 1 MiB 的记录在无人读取的慢订阅存在时仍可完成写盘和另一订阅，断开后连续读取 100 次全部一致。旧偶发卡顿未重现，不把压力回归当成已查明根因。', pr50BTests],
       ['观察页不能以概况轮询的记数作为实时接收的总数：真模型 Edge 观测中，SSE 已收到 140 条而上次概况仅有 129 条。应分别标记连续接收数量和记录快照，不用会因轮询延迟而倒挂的进度比例。浏览器第 22 条断线后直接按 after=22 续接，真实记录 352 条（Task Agents 166、Worker 44、Semantic Agents 140、答题首尾 2），刷新后逐条核对序号、种类和身份；内容没有逐条核对，只在刷新前按种类各抽查一条（模型文字、工具调用、工具结果、A2A 消息、验收）；本次任务第一次复核就通过，未自然退回，退回要由脚本化验收覆盖，不能宣称真模型已覆盖。', pr50BRun],
     ],

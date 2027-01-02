@@ -106,6 +106,9 @@ func streamLog(w http.ResponseWriter, r *http.Request, log *eventLog, next int, 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
+	// A comment, which subscribers skip: a proxy may hold the answer back until
+	// its first byte, and a quiet stream would not seem open.
+	fmt.Fprint(w, ": open\n")
 	for {
 		events, closed, changed := log.since(next)
 		for _, ev := range events {

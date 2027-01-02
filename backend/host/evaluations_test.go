@@ -556,7 +556,7 @@ func TestATestRunsStreamReplaysFromTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := w.Body.String()
-	if strings.Count(body, `data: {"seq"`) != 3 || strings.Contains(body, "id: ") || !strings.HasSuffix(body, "event: end\ndata: {}\n\n") {
+	if !strings.HasPrefix(body, ": open\n") || strings.Count(body, `data: {"seq"`) != 3 || strings.Contains(body, "id: ") || !strings.HasSuffix(body, "event: end\ndata: {}\n\n") {
 		t.Errorf("the stream:\n%s", body)
 	}
 }

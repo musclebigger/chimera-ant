@@ -67,7 +67,9 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
   // stream proves neither past, as a damaged record opens each time.
   let breaks = 0
   let faults = 0
-  let waitingForNetwork = false
+  let waitingAfterDamage = false
+  /** The open stream, and what was taken, when a poll last found the service to have more. */
+  let behind: { stream: Stream; taken: number } | undefined
   let streamStopped = false
 
   function change(patch: Partial<WatchState>) {
@@ -79,7 +81,7 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
   function closeStream() {
     if (retry !== undefined) clearTimeout(retry)
     retry = undefined
-    waitingForNetwork = false
+    waitingAfterDamage = false
     probe?.abort()
     probe = undefined
     const old = stream
@@ -99,6 +101,19 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
     return undefined
   }
 
+  /**
+   * Whether the open stream brings nothing though the service has more for it,
+   * events or the record's end, as two polls in a row found: a connection
+   * broken behind a proxy gives no error.
+   */
+  function stalled({ record }: EvaluationView) {
+    const before = behind
+    const taken = lastTaken(state.taken)
+    const more = record.events > taken || record.state === "complete" || record.state === "incomplete"
+    behind = stream && more ? { stream, taken } : undefined
+    return behind !== undefined && before?.stream === behind.stream && before.taken === taken
+  }
+
   async function refresh() {
     const current = new AbortController()
     request = current
@@ -110,8 +125,13 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
       change({ overview: view, overviewError: undefined })
       const reason = noRecordReason(view)
       if (!streamStopped && reason) failStream(reason)
-      // The service answers again: resume now, not when the wait is over.
-      else if (recovered && waitingForNetwork) connect()
+      // The service answers again: resume now, whether a retry is waited for
+      // or the stream seems open, as a proxy may keep it open with its
+      // service gone. Only a damaged record keeps its wait.
+      else if (recovered && !streamStopped && !waitingAfterDamage) {
+        change({ connection: "reconnecting", streamError: "服务恢复，从最后连续序号续接" })
+        connect()
+      } else if (stalled(view)) resumeBroken("事件流没有继续送达，尝试从最后连续序号续接")
     } catch (error) {
       if (stopped || current.signal.aborted || request !== current) return
       const reason = error instanceof Error ? error.message : String(error)
@@ -138,7 +158,6 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
   /** The connection broke, or could not be made: it is resumed however often that happens. */
   function resumeBroken(reason: string) {
     closeStream()
-    waitingForNetwork = true
     resumeIn(retryAfter(++breaks), reason)
   }
 
@@ -149,6 +168,7 @@ export function watchEvaluation(id: string, publish: (state: WatchState) => void
       failStream(reason + "；连续重试失败，请刷新页面重新回放。")
       return
     }
+    waitingAfterDamage = true
     resumeIn(retryAfter(++faults), reason)
   }
 
